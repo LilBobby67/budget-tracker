@@ -1,0 +1,162 @@
+"""GitHub Releases updater (no UI, no Flet). Safe to import on every platform.
+
+Only the program is replaced on update. User data (budget_data.json, monthly_data/, backups/...)
+is never touched. Every download is verified against the SHA-256 published with the release.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import re
+import subprocess
+import sys
+import tempfile
+import urllib.request
+from typing import Callable, Dict, Optional, Tuple
+
+from app_version import APP_VERSION
+
+REPO = "LilBobby67/budget-tracker"
+API_LATEST = f"https://api.github.com/repos/{REPO}/releases/latest"
+EXE_ASSET = "BudgetTracker.exe"
+APK_ASSET = "BudgetTracker.apk"
+SUMS_ASSET = "SHA256SUMS.txt"
+USER_AGENT = "BudgetTracker-Updater"
+
+
+class UpdateError(Exception):
+    """Raised for any network/verification failure (message is safe to show to the user)."""
+
+
+def parse_version(text: str) -> Tuple[int, ...]:
+    nums = re.findall(r"\d+", str(text or ""))
+    return tuple(int(n) for n in nums[:4]) or (0,)
+
+
+def is_newer(remote: str, local: str = APP_VERSION) -> bool:
+    a, b = parse_version(remote), parse_version(local)
+    n = max(len(a), len(b))
+    return a + (0,) * (n - len(a)) > b + (0,) * (n - len(b))
+
+
+def _get(url: str, timeout: float):
+    req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT, "Accept": "application/vnd.github+json"})
+    return urllib.request.urlopen(req, timeout=timeout)
+
+
+def check_latest(timeout: float = 8.0) -> Dict[str, str]:
+    """Return info about the latest release: version, tag, notes, exe_url, apk_url, sums_url."""
+    try:
+        with _get(API_LATEST, timeout) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+    except Exception as err:  # offline, DNS, rate limit, bad JSON...
+        raise UpdateError(str(err)) from err
+    urls = {a.get("name"): a.get("browser_download_url", "") for a in data.get("assets", [])}
+    tag = str(data.get("tag_name", ""))
+    return {
+        "version": tag.lstrip("vV"),
+        "tag": tag,
+        "notes": str(data.get("body") or ""),
+        "page": str(data.get("html_url") or f"https://github.com/{REPO}/releases"),
+        "exe_url": urls.get(EXE_ASSET, ""),
+        "apk_url": urls.get(APK_ASSET, ""),
+        "sums_url": urls.get(SUMS_ASSET, ""),
+    }
+
+
+def parse_checksums(text: str) -> Dict[str, str]:
+    """Parse `sha256sum`-style lines: '<hash>  <filename>'."""
+    out: Dict[str, str] = {}
+    for line in text.splitlines():
+        m = re.match(r"^([0-9a-fA-F]{64})\s+\*?(.+?)\s*$", line)
+        if m:
+            out[m.group(2)] = m.group(1).lower()
+    return out
+
+
+def fetch_expected_sha256(sums_url: str, asset_name: str, timeout: float = 15.0) -> str:
+    if not sums_url:
+        raise UpdateError("Release has no checksum file; refusing to install.")
+    try:
+        with _get(sums_url, timeout) as resp:
+            sums = parse_checksums(resp.read().decode("utf-8", "replace"))
+    except Exception as err:
+        raise UpdateError(str(err)) from err
+    if asset_name not in sums:
+        raise UpdateError("Checksum for the download is missing; refusing to install.")
+    return sums[asset_name]
+
+
+def download_verified(
+    url: str,
+    dest: str,
+    expected_sha256: str,
+    progress: Optional[Callable[[int, int], None]] = None,
+    timeout: float = 30.0,
+) -> None:
+    """Download to `dest` (via a .part file) and verify the SHA-256; deletes the file on mismatch."""
+    part = dest + ".part"
+    h = hashlib.sha256()
+    try:
+        with _get(url, timeout) as resp, open(part, "wb") as f:
+            total = int(resp.headers.get("Content-Length") or 0)
+            done = 0
+            while True:
+                chunk = resp.read(256 * 1024)
+                if not chunk:
+                    break
+                f.write(chunk)
+                h.update(chunk)
+                done += len(chunk)
+                if progress:
+                    progress(done, total)
+    except Exception as err:
+        _silent_remove(part)
+        raise UpdateError(str(err)) from err
+    if h.hexdigest().lower() != expected_sha256.lower():
+        _silent_remove(part)
+        raise UpdateError("Downloaded file failed its integrity check.")
+    os.replace(part, dest)
+
+
+def _silent_remove(path: str) -> None:
+    try:
+        os.remove(path)
+    except OSError:
+        pass
+
+
+def can_self_update() -> bool:
+    """True only for the installed Windows .exe (not when running from source)."""
+    return os.name == "nt" and bool(getattr(sys, "frozen", False))
+
+
+def current_exe_path() -> str:
+    return os.path.abspath(sys.executable)
+
+
+def launch_windows_swap(new_exe: str, target_exe: Optional[str] = None) -> None:
+    """Start a detached helper that waits for this process to exit, swaps the exe, and relaunches it."""
+    target = target_exe or current_exe_path()
+    bat = os.path.join(tempfile.gettempdir(), "budget_tracker_update.bat")
+    script = (
+        "@echo off\r\n"
+        f'set "NEW={new_exe}"\r\n'
+        f'set "TARGET={target}"\r\n'
+        "for /l %%i in (1,1,90) do (\r\n"
+        '  move /y "%NEW%" "%TARGET%" >nul 2>&1 && goto done\r\n'
+        "  timeout /t 1 /nobreak >nul\r\n"
+        ")\r\n"
+        "exit /b 1\r\n"
+        ":done\r\n"
+        'start "" "%TARGET%"\r\n'
+        '(goto) 2>nul & del "%~f0"\r\n'
+    )
+    with open(bat, "w", encoding="ascii", errors="replace", newline="") as f:
+        f.write(script)
+    env = dict(os.environ)
+    env["PYINSTALLER_RESET_ENVIRONMENT"] = "1"  # let the relaunched onefile exe unpack itself afresh
+    flags = 0x00000008 | 0x00000200 | 0x08000000  # DETACHED_PROCESS | NEW_PROCESS_GROUP | NO_WINDOW
+    subprocess.Popen(["cmd", "/c", bat], creationflags=flags, env=env, close_fds=True)

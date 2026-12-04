@@ -45,6 +45,8 @@ if __name__ == "__main__":
 import flet as ft
 import flet.canvas as cv
 
+from update_ui import build_update_section
+
 from budget_data_manager import (
     APPEARANCE_MODES,
     BudgetDataManager,
@@ -6448,6 +6450,8 @@ def main(page: ft.Page):
                 ],
                 spacing=8,
             ),
+            ft.Divider(height=1, color=p["border"]),
+            build_update_section(page, p, t, mobile=False, fs=fsc),
         ])
 
         dlg = ft.AlertDialog(

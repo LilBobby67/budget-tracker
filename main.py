@@ -48,7 +48,8 @@ def _load_desktop_main():
     return module.main
 
 
-_preload_real_flet_desktop_runtime()
+if sys.platform not in ("android", "ios") and os.environ.get("FLET_PLATFORM", "").lower() not in ("android", "ios"):
+    _preload_real_flet_desktop_runtime()
 
 import flet as ft
 

@@ -14,6 +14,8 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 
 import flet as ft
 
+from update_ui import build_update_section
+
 from budget_data_manager import (
     APPEARANCE_MODES,
     BudgetDataManager,
@@ -6591,6 +6593,8 @@ def main(page: ft.Page):
                     ft.Divider(height=10, color=p["border"]),
                     ft.Text(t("settings_sec_theme"), size=13, weight=ft.FontWeight.BOLD, color=p["primary"]),
                     ft.ResponsiveRow(swatch_tiles, spacing=8, run_spacing=8),
+                    ft.Divider(height=10, color=p["border"]),
+                    build_update_section(page, p, t, mobile=True),
                 ],
                 scroll=ft.ScrollMode.ADAPTIVE,
                 spacing=10,
