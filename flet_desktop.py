@@ -61,6 +61,9 @@ from budget_data_manager import (
     SAVINGS_HORIZONS,
     SAVINGS_SOURCES,
     SORT_OPTIONS,
+    TODO_PAY_NONE,
+    TODO_PAY_ON_COMPLETE,
+    TODO_PAY_SCHEDULED,
     UI_SCALE_DEFAULT,
     UI_SCALE_MAX,
     UI_SCALE_MIN,
@@ -116,6 +119,7 @@ CATEGORY_ICONS: Dict[str, Any] = {
     "Entertainment": ft.Icons.THEATERS_ROUNDED,
     "Health": ft.Icons.FITNESS_CENTER_ROUNDED,
     "Education": ft.Icons.SCHOOL_ROUNDED,
+    "Tasks": ft.Icons.CHECKLIST_ROUNDED,
     "Other": ft.Icons.CATEGORY_ROUNDED,
 }
 
@@ -130,6 +134,7 @@ CATEGORY_COLORS: Dict[str, str] = {
     "Entertainment": "#6366F1",
     "Health": "#14B8A6",
     "Education": "#84CC16",
+    "Tasks": "#E11D48",
     "Other": "#64748B",
 }
 
@@ -1142,6 +1147,13 @@ def main(page: ft.Page):
         "rec_start": date.today().isoformat(),
         "rec_end": "",
         "rec_comment": "",
+        # To-do tab form
+        "editing_todo_id": None,
+        "todo_title": "",
+        "todo_note": "",
+        "todo_amount": "",
+        "todo_mode": TODO_PAY_ON_COMPLETE,
+        "todo_due": date.today().isoformat(),
         # Impulse inline form state
         "wish_desc": "",
         "wish_price": "",
@@ -1810,9 +1822,9 @@ def main(page: ft.Page):
     tab_bar_slot = ft.Container()
     tab_slots: List[ft.Container] = [
         ft.Container(visible=(i == 0), padding=ft.Padding(6, 6, 12, 12))
-        for i in range(5)
+        for i in range(6)
     ]
-    tab_versions: List[int] = [-1] * 5
+    tab_versions: List[int] = [-1] * 6
     tab_stack = ft.Stack(controls=tab_slots, expand=True, fit=ft.StackFit.EXPAND)
 
     # --- Actions: Scale, Save, Period Switch, View File, Export CSV, Early Payday ---
@@ -2640,6 +2652,7 @@ def main(page: ft.Page):
             (2, t("tab_impulse")),
             (3, t("tab_savings")),
             (4, t("tab_analytics")),
+            (5, f"✅ {t('todo_tab')}"),
         ]
         btns: List[ft.Control] = []
         for idx, lbl in tabs_meta:
@@ -4135,7 +4148,7 @@ def main(page: ft.Page):
         # --- RIGHT COLUMN: Folder-grouped Scheduled Recurring Bills ---
         active_total = sum(
             float(b.get("price", 0.0))
-            for b in data_mgr.recurring_bills
+            for b in data_mgr.visible_recurring_bills
             if is_recurring_bill_active(
                 b,
                 data_mgr.active_display_month,
@@ -4144,7 +4157,7 @@ def main(page: ft.Page):
             )
         )
         rec_rows: List[ft.Control] = []
-        if not data_mgr.recurring_bills:
+        if not data_mgr.visible_recurring_bills:
             rec_rows.append(
                 ft.Container(
                     padding=40,
@@ -4153,8 +4166,8 @@ def main(page: ft.Page):
                 )
             )
         else:
-            has_groups, buckets = data_mgr.bucket_recurring_items(data_mgr.recurring_bills, is_entries=False)
-            iter_buckets = buckets if has_groups else [(UNGROUPED_REC_GROUP_KEY, "", data_mgr.recurring_bills)]
+            has_groups, buckets = data_mgr.bucket_recurring_items(data_mgr.visible_recurring_bills, is_entries=False)
+            iter_buckets = buckets if has_groups else [(UNGROUPED_REC_GROUP_KEY, "", data_mgr.visible_recurring_bills)]
             for gk, g_name, bills in iter_buckets:
                 if has_groups:
                     g_sum = sum(float(b.get("price", 0.0)) for b in bills)
@@ -4260,7 +4273,7 @@ def main(page: ft.Page):
                     ft.Row(
                         [
                             ft.Text(
-                                t("rec_list_header", count=len(data_mgr.recurring_bills)),
+                                t("rec_list_header", count=len(data_mgr.visible_recurring_bills)),
                                 size=fsc(13.5),
                                 weight=ft.FontWeight.BOLD,
                                 color=p["text"],
@@ -6639,6 +6652,318 @@ def main(page: ft.Page):
 
         _render_ob()
 
+    # =========================================================================
+    # TAB 6: TO-DO LIST
+    # =========================================================================
+
+    def reset_todo_form():
+        state["editing_todo_id"] = None
+        state["todo_title"] = ""
+        state["todo_note"] = ""
+        state["todo_amount"] = ""
+        state["todo_mode"] = TODO_PAY_ON_COMPLETE
+        state["todo_due"] = date.today().isoformat()
+
+    def _parse_todo_amount(raw: str) -> float:
+        raw = (raw or "").replace(",", ".").strip()
+        if not raw:
+            return 0.0
+        return float(raw)
+
+    def load_todo_for_edit(task: Dict[str, Any]):
+        if data_mgr.view_mode:
+            return
+        state["editing_todo_id"] = task["id"]
+        state["todo_title"] = str(task.get("title", ""))
+        state["todo_note"] = str(task.get("note", ""))
+        amt = float(task.get("amount", 0.0) or 0.0)
+        state["todo_amount"] = f"{amt:.2f}" if amt > 0 else ""
+        state["todo_mode"] = task.get("pay_mode") if task.get("pay_mode") in (TODO_PAY_ON_COMPLETE, TODO_PAY_SCHEDULED) else TODO_PAY_ON_COMPLETE
+        state["todo_due"] = str(task.get("due_date") or date.today().isoformat())
+        render_active_tab(push=True)
+
+    def on_toggle_todo(task_id: int):
+        if data_mgr.view_mode:
+            return
+        res = data_mgr.toggle_todo(task_id)
+        if res is None:
+            return
+        render_data_change()
+        title = res["task"].get("title", "")
+        if res["charged"] > 0:
+            show_toast(t("todo_toast_charged", desc=title, amount=fmt_money(res["charged"])), kind="info")
+        elif res["refunded"] > 0:
+            show_toast(t("todo_toast_refunded", desc=title, amount=fmt_money(res["refunded"])), kind="info")
+        elif res["entry_kept"]:
+            show_toast(t("todo_toast_kept"), kind="warn")
+
+    def confirm_delete_todo(task: Dict[str, Any]):
+        p = pal()
+        paid_note = t("todo_del_paid_note") if task.get("done") and float(task.get("amount", 0) or 0) > 0 else ""
+
+        def _do(_e):
+            page.pop_dialog()
+            data_mgr.delete_todo(task["id"])
+            if state["editing_todo_id"] == task["id"]:
+                reset_todo_form()
+            render_data_change()
+            show_toast(t("todo_toast_deleted"), kind="warn")
+
+        page.show_dialog(
+            ft.AlertDialog(
+                modal=True,
+                bgcolor=p["surface"],
+                title=ft.Text(t("todo_del_title"), size=fsc(15), weight=ft.FontWeight.BOLD, color=p["text"]),
+                content=ft.Container(
+                    width=380,
+                    content=ft.Text(
+                        (t("todo_del_msg", title=task.get("title", "")) + (" " + paid_note if paid_note else "")),
+                        size=fsc(13),
+                        color=p["text"],
+                    ),
+                ),
+                actions=[
+                    ft.TextButton(content=ft.Text(t("todo_btn_cancel"), size=fsc(12)), on_click=lambda _e: page.pop_dialog()),
+                    ft.FilledButton(content=ft.Text("✓", size=fsc(12)), bgcolor=p["danger"], color="#FFFFFF", on_click=_do),
+                ],
+            )
+        )
+
+    def build_todo_tab() -> ft.Control:
+        p = pal()
+        lang = data_mgr.language
+        cur = data_mgr.currency
+        vm = data_mgr.view_mode
+        is_edit = state["editing_todo_id"] is not None
+        edit_task = next((x for x in data_mgr.todo_tasks if x.get("id") == state["editing_todo_id"]), None) if is_edit else None
+        money_locked = bool(edit_task and edit_task.get("done"))
+
+        title_tf = make_textfield(
+            value=state["todo_title"],
+            hint_text=t("todo_ph_title"),
+            label=t("todo_lbl_title"),
+            disabled=vm,
+            on_change=lambda e: state.__setitem__("todo_title", e.control.value or ""),
+        )
+        note_tf = make_textfield(
+            value=state["todo_note"],
+            label=t("todo_lbl_note"),
+            disabled=vm,
+            on_change=lambda e: state.__setitem__("todo_note", e.control.value or ""),
+        )
+        mode_dd = make_dropdown(
+            options=[
+                ft.DropdownOption(key=TODO_PAY_ON_COMPLETE, text=t("todo_pay_complete")),
+                ft.DropdownOption(key=TODO_PAY_SCHEDULED, text=t("todo_pay_scheduled")),
+            ],
+            value=state["todo_mode"],
+            label=t("todo_lbl_mode"),
+            disabled=vm or money_locked,
+            on_select=lambda e: (state.__setitem__("todo_mode", e.control.value or TODO_PAY_ON_COMPLETE), _refresh_money(True)),
+        )
+        due_h = make_date_field(
+            label=t("todo_lbl_due"),
+            value=state["todo_due"],
+            disabled=vm or money_locked,
+            on_change_cb=lambda v: state.__setitem__("todo_due", v or date.today().isoformat()),
+        )
+        hint_txt = ft.Text("", size=fsc(10.5), color=p["muted"])
+        money_col = ft.Column([mode_dd, due_h.control, hint_txt], spacing=8)
+
+        def _refresh_money(push: bool):
+            try:
+                has_amt = _parse_todo_amount(state["todo_amount"]) > 0
+            except ValueError:
+                has_amt = False
+            sched = state["todo_mode"] == TODO_PAY_SCHEDULED
+            money_col.visible = has_amt
+            due_h.control.visible = sched
+            hint_txt.value = t("todo_hint_scheduled") if sched else t("todo_hint_complete")
+            if push:
+                try:
+                    money_col.update()
+                except Exception:
+                    pass
+
+        amount_tf = make_textfield(
+            value=state["todo_amount"],
+            label=t("todo_lbl_amount", cur=cur),
+            disabled=vm or money_locked,
+            on_change=lambda e: (state.__setitem__("todo_amount", e.control.value or ""), _refresh_money(True)),
+        )
+        _refresh_money(False)
+
+        def on_submit_todo(_e=None):
+            if vm:
+                return
+            title = (state["todo_title"] or "").strip()
+            if not title:
+                show_alert(t("todo_add_header"), t("todo_err_title"))
+                return
+            try:
+                amount = _parse_todo_amount(state["todo_amount"])
+                if amount < 0:
+                    raise ValueError
+            except ValueError:
+                show_alert(t("todo_add_header"), t("todo_err_amount"))
+                return
+            mode = state["todo_mode"] if amount > 0 else TODO_PAY_NONE
+            due = (state["todo_due"] or "").strip()
+            if amount > 0 and mode == TODO_PAY_SCHEDULED and not validate_iso_date(due):
+                show_alert(t("todo_add_header"), t("todo_err_due"))
+                return
+            payload = {"title": title, "note": state["todo_note"], "amount": amount, "pay_mode": mode, "due_date": due}
+            try:
+                if state["editing_todo_id"] is not None:
+                    data_mgr.update_todo(state["editing_todo_id"], payload)
+                else:
+                    data_mgr.add_todo(payload)
+            except ValueError as err:
+                show_alert(t("todo_add_header"), str(err))
+                return
+            reset_todo_form()
+            render_data_change()
+            show_toast(t("todo_toast_added"), kind="ok")
+
+        form_items: List[ft.Control] = [
+            ft.Text(
+                t("todo_edit_header") if is_edit else t("todo_add_header"),
+                size=fsc(13.5),
+                weight=ft.FontWeight.BOLD,
+                color=p["primary"] if is_edit else p["text"],
+            ),
+            title_tf,
+            amount_tf,
+            money_col,
+            note_tf,
+            ft.FilledButton(
+                content=ft.Text(t("todo_btn_save") if is_edit else t("todo_btn_add"), size=fsc(12.5), weight=ft.FontWeight.BOLD),
+                bgcolor=p["success"] if is_edit else p["primary"],
+                color="#FFFFFF" if is_edit else contrast_text_for_bg(p["primary"]),
+                disabled=vm,
+                width=float("inf"),
+                style=ft.ButtonStyle(shape=ft.RoundedRectangleBorder(radius=9), padding=ft.Padding.symmetric(vertical=10)),
+                on_click=on_submit_todo,
+            ),
+        ]
+        if is_edit:
+            form_items.append(
+                ft.TextButton(
+                    content=ft.Text(t("todo_btn_cancel"), size=fsc(11.5), color=p["danger"]),
+                    on_click=lambda _e: (reset_todo_form(), render_active_tab(push=True)),
+                )
+            )
+        left_col = ft.Container(
+            width=sc(360),
+            content=make_card(
+                padding=14,
+                border_color=p["primary"] if is_edit else p["border"],
+                content=ft.Column(form_items, spacing=8, scroll=ft.ScrollMode.AUTO),
+            ),
+        )
+
+        # --- list ---
+        open_tasks, done_tasks = data_mgr.todo_sections()
+        pending = data_mgr.todo_pending_total()
+        today = date.today()
+
+        def make_todo_row(task: Dict[str, Any]) -> ft.Control:
+            done = bool(task.get("done"))
+            amount = float(task.get("amount", 0.0) or 0.0)
+            mode = task.get("pay_mode", TODO_PAY_NONE)
+            badges: List[ft.Control] = []
+            if amount > 0:
+                if mode == TODO_PAY_SCHEDULED:
+                    due_dt = parse_iso_date(task.get("due_date", ""))
+                    due_txt = format_loc_short_date(lang, due_dt, include_year=True) if due_dt else task.get("due_date", "")
+                    if done:
+                        badges.append(make_pill(t("todo_badge_paid"), _with_alpha(p["success"], 0.16), p["success"], font_size=10))
+                    elif due_dt and due_dt < today:
+                        badges.append(make_pill(t("todo_badge_overdue", date=due_txt), _with_alpha(p["danger"], 0.16), p["danger"], font_size=10))
+                    else:
+                        badges.append(make_pill(t("todo_badge_due", date=due_txt), p["badge_bill_bg"], p["badge_bill_fg"], font_size=10))
+                else:
+                    if done:
+                        badges.append(make_pill(t("todo_badge_spent"), _with_alpha(p["success"], 0.16), p["success"], font_size=10))
+                    else:
+                        badges.append(make_pill(t("todo_badge_complete"), p["badge_want_bg"], p["badge_want_fg"], font_size=10))
+            note = str(task.get("note", "") or "").strip()
+            title_style = ft.TextStyle(decoration=ft.TextDecoration.LINE_THROUGH) if done else None
+            text_col = [
+                ft.Text(
+                    str(task.get("title", "")),
+                    size=fsc(13),
+                    weight=ft.FontWeight.W_600,
+                    color=p["muted"] if done else p["text"],
+                    style=title_style,
+                ),
+            ]
+            if badges:
+                text_col.append(ft.Row(badges, spacing=6))
+            if note:
+                text_col.append(ft.Text(note, size=fsc(10.5), italic=True, color=p["muted"], max_lines=2, overflow=ft.TextOverflow.ELLIPSIS))
+            right: List[ft.Control] = []
+            if amount > 0:
+                right.append(ft.Text(fmt_money(amount), size=fsc(13.5), weight=ft.FontWeight.BOLD, color=p["muted"] if done else p["text"]))
+            right.extend([
+                ft.IconButton(icon=ft.Icons.EDIT_OUTLINED, icon_size=ic_sc(16), icon_color=p["muted"], disabled=vm, on_click=lambda _e, tk=task: load_todo_for_edit(tk)),
+                ft.IconButton(icon=ft.Icons.DELETE_OUTLINE_ROUNDED, icon_size=ic_sc(16), icon_color=p["danger"], disabled=vm, on_click=lambda _e, tk=task: confirm_delete_todo(tk)),
+            ])
+            return ft.Container(
+                bgcolor=p["surface_alt"],
+                border=ft.Border.all(1, p["success"] if done else p["border"]),
+                border_radius=10,
+                padding=ft.Padding(4, 6, 6, 6),
+                opacity=0.8 if done else 1.0,
+                content=ft.Row(
+                    [
+                        ft.IconButton(
+                            icon=ft.Icons.CHECK_CIRCLE if done else ft.Icons.RADIO_BUTTON_UNCHECKED,
+                            icon_size=ic_sc(24),
+                            icon_color=p["success"] if done else p["muted"],
+                            disabled=vm,
+                            on_click=lambda _e, tid=task["id"]: on_toggle_todo(tid),
+                        ),
+                        ft.Column(text_col, spacing=3, expand=True),
+                        ft.Row(right, spacing=4, tight=True, vertical_alignment=ft.CrossAxisAlignment.CENTER),
+                    ],
+                    spacing=4,
+                    vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                ),
+            )
+
+        rows: List[ft.Control] = []
+        if not data_mgr.todo_tasks:
+            rows.append(
+                ft.Container(
+                    padding=40,
+                    alignment=ft.Alignment.CENTER,
+                    content=ft.Text(t("todo_empty"), size=fsc(13), color=p["muted"], text_align=ft.TextAlign.CENTER),
+                )
+            )
+        else:
+            rows.append(ft.Text(t("todo_open_hdr", count=len(open_tasks)), size=fsc(12), weight=ft.FontWeight.BOLD, color=p["muted"]))
+            rows.extend(make_todo_row(tk) for tk in open_tasks)
+            if done_tasks:
+                rows.append(ft.Container(height=4))
+                rows.append(ft.Text(t("todo_done_hdr", count=len(done_tasks)), size=fsc(12), weight=ft.FontWeight.BOLD, color=p["muted"]))
+                rows.extend(make_todo_row(tk) for tk in done_tasks)
+
+        header_items: List[ft.Control] = [
+            ft.Text(f"✅ {t('todo_tab')}", size=fsc(14), weight=ft.FontWeight.BOLD, color=p["text"], expand=True),
+        ]
+        if pending > 0:
+            header_items.append(make_pill(t("todo_pending", amount=fmt_money(pending)), p["badge_want_bg"], p["badge_want_fg"], font_size=11))
+        right_col = ft.Column(
+            [
+                make_card(padding=ft.Padding(14, 10, 14, 10), content=ft.Row(header_items, vertical_alignment=ft.CrossAxisAlignment.CENTER)),
+                make_card(padding=10, expand=True, content=ft.ListView(controls=rows, spacing=6, expand=True)),
+            ],
+            spacing=8,
+            expand=True,
+        )
+        return ft.Row([left_col, ft.Container(width=10), right_col], spacing=0, expand=True, vertical_alignment=ft.CrossAxisAlignment.STRETCH)
+
     # --- Render & Shell Assembly ---
 
     def build_tab_by_index(idx: int, summary: Optional[Dict[str, Any]] = None) -> ft.Control:
@@ -6650,6 +6975,8 @@ def main(page: ft.Page):
             return build_impulse_tab(summary=summary)
         if idx == 3:
             return build_savings_tab(summary=summary)
+        if idx == 5:
+            return build_todo_tab()
         return build_analytics_tab(summary=summary)
 
     def render_active_tab(summary: Optional[Dict[str, Any]] = None, push: bool = False):
@@ -6792,6 +7119,9 @@ def main(page: ft.Page):
                 changed = True
             if state["editing_rec_id"] is not None:
                 reset_rec_form()
+                changed = True
+            if state["editing_todo_id"] is not None:
+                reset_todo_form()
                 changed = True
             if state["editing_extra_inc_id"] is not None:
                 state["editing_extra_inc_id"] = None

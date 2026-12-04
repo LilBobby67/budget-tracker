@@ -52,8 +52,15 @@ CATEGORIES = [
     "Entertainment",
     "Health",
     "Education",
+    "Tasks",
     "Other",
 ]
+
+# To-do list payments
+TODO_CATEGORY = "Tasks"  # expense category used for task payments / debts
+TODO_PAY_NONE = "none"  # plain task, no money
+TODO_PAY_ON_COMPLETE = "on_complete"  # amount is spent (subtracted) when the task is completed
+TODO_PAY_SCHEDULED = "scheduled"  # amount is due on a date; handled like a one-time recurring bill
 
 EXPENSE_TYPES = ["Everyday Expense", "Monthly Bill"]
 NECESSITY_LEVELS = ["Essential", "Unnecessary"]
@@ -1533,6 +1540,7 @@ class BudgetDataManager:
         self.presets: List[Dict[str, Any]] = []
         self.wishlist: List[Dict[str, Any]] = []
         self.recurring_bills: List[Dict[str, Any]] = []
+        self.todo_tasks: List[Dict[str, Any]] = []
         self.savings_entries: List[Dict[str, Any]] = []
         self.savings_goal: float = 0.0
         self.savings_apy: float = 4.0
@@ -2052,6 +2060,7 @@ class BudgetDataManager:
             "presets",
             "wishlist",
             "recurring_bills",
+            "todo_tasks",
             "sidebar_card_order",
             "sidebar_card_heights",
             "last_active_month",
@@ -2113,6 +2122,10 @@ class BudgetDataManager:
                     self.wishlist = cfg.get("wishlist", []) if isinstance(cfg.get("wishlist"), list) else []
                     self.recurring_bills = (
                         cfg.get("recurring_bills", []) if isinstance(cfg.get("recurring_bills"), list) else []
+                    )
+                    self.todo_tasks = (
+                        [t for t in cfg["todo_tasks"] if isinstance(t, dict)]
+                        if isinstance(cfg.get("todo_tasks"), list) else []
                     )
                     self.savings_entries = (
                         cfg.get("savings_entries", []) if isinstance(cfg.get("savings_entries"), list) else []
@@ -2177,6 +2190,7 @@ class BudgetDataManager:
         self.presets = copy.deepcopy(DEFAULT_PRESETS)
         self.wishlist = []
         self.recurring_bills = []
+        self.todo_tasks = []
         self.savings_entries = []
         self.savings_goal = 0.0
         self.savings_apy = 4.0
@@ -2300,6 +2314,7 @@ class BudgetDataManager:
             "presets": self.presets,
             "wishlist": self.wishlist,
             "recurring_bills": self.recurring_bills,
+            "todo_tasks": self.todo_tasks,
             "savings_entries": self.savings_entries,
             "savings_goal": self.savings_goal,
             "savings_apy": self.savings_apy,
@@ -3054,6 +3069,15 @@ class BudgetDataManager:
             return None
         target["paid"] = not bool(target.get("paid", False))
         self.save_current_month()
+        # Keep a linked to-do task in step with its bill entry.
+        bill = next((b for b in self.recurring_bills if b.get("id") == target.get("recurring_id")), None)
+        if bill is not None and bill.get("todo_id") is not None:
+            bill["paid"] = bool(target["paid"])
+            task = self._todo_by_id(bill["todo_id"])
+            if task is not None:
+                task["done"] = bool(target["paid"])
+                task["done_date"] = date.today().isoformat() if task["done"] else ""
+            self.save_config()
         return target
 
     # --- Recurring Bills & Auto-Sync ---
@@ -3101,6 +3125,8 @@ class BudgetDataManager:
                     "date": b_date,
                     "recurring_group": b_group,
                 }
+                if bill.get("todo_id") is not None:
+                    updates["paid"] = bool(bill.get("paid", False))
                 for k, v in updates.items():
                     if entry.get(k) != v:
                         entry[k] = v
@@ -3120,7 +3146,7 @@ class BudgetDataManager:
                     "comment": b_comm,
                     "recurring_id": bid,
                     "recurring_group": b_group,
-                    "paid": False,
+                    "paid": bool(bill.get("paid", False)) if bill.get("todo_id") is not None else False,
                 }
                 self.entries.insert(0, new_entry)
                 existing_by_rec[bid] = new_entry
@@ -3220,6 +3246,181 @@ class BudgetDataManager:
             "recurring_group": str(bill.get("group", "") or "").strip(),
             "paid": False,
         })
+
+    # --- To-Do List (plain tasks, spend-on-completion tasks, dated payments) ---
+
+    @property
+    def visible_recurring_bills(self) -> List[Dict[str, Any]]:
+        """Recurring bills the user manages directly (excludes payments owned by a to-do task)."""
+        return [b for b in self.recurring_bills if b.get("todo_id") is None]
+
+    def _todo_by_id(self, task_id: Any) -> Optional[Dict[str, Any]]:
+        return next((t for t in self.todo_tasks if t.get("id") == task_id), None)
+
+    def _todo_bill(self, task: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+        bid = task.get("bill_id")
+        if bid is None:
+            return None
+        return next((b for b in self.recurring_bills if b.get("id") == bid), None)
+
+    @staticmethod
+    def _clean_todo_money(data: Dict[str, Any]) -> Tuple[float, str, str]:
+        """Return (amount, pay_mode, due_date) with consistent values."""
+        try:
+            amount = round(max(0.0, float(data.get("amount", 0.0) or 0.0)), 2)
+        except (TypeError, ValueError):
+            amount = 0.0
+        mode = str(data.get("pay_mode", TODO_PAY_NONE) or TODO_PAY_NONE)
+        if amount <= 0 or mode not in (TODO_PAY_ON_COMPLETE, TODO_PAY_SCHEDULED):
+            return 0.0, TODO_PAY_NONE, ""
+        due = str(data.get("due_date", "") or "").strip()
+        if mode == TODO_PAY_SCHEDULED:
+            if parse_iso_date(due) is None:
+                raise ValueError("A scheduled payment needs a valid due date (YYYY-MM-DD).")
+            return amount, mode, due
+        return amount, mode, ""
+
+    def _sync_todo_bill(self, task: Dict[str, Any]) -> None:
+        """Create/update/remove the one-time bill that backs a scheduled task."""
+        bill = self._todo_bill(task)
+        if task["pay_mode"] != TODO_PAY_SCHEDULED:
+            if bill is not None:
+                self.delete_recurring_bill(bill["id"], remove_from_month=True)
+            task["bill_id"] = None
+            return
+        payload = {
+            "description": task["title"],
+            "price": task["amount"],
+            "category": TODO_CATEGORY,
+            "necessity": "Essential",
+            "start_date": task["due_date"],
+            "end_date": task["due_date"],
+            "comment": task.get("note", ""),
+        }
+        if bill is None:
+            bill = self.add_recurring_bill(payload)
+            bill["todo_id"] = task["id"]
+            task["bill_id"] = bill["id"]
+        else:
+            self.update_recurring_bill(bill["id"], payload)
+        bill["paid"] = bool(task.get("done", False))
+        self.save_config()
+        self.sync_recurring_bills_for_current_month()
+
+    def add_todo(self, data: Dict[str, Any]) -> Dict[str, Any]:
+        title = str(data.get("title", "") or "").strip()
+        if not title:
+            raise ValueError("A task needs a title.")
+        amount, mode, due = self._clean_todo_money(data)
+        task: Dict[str, Any] = {
+            "id": next_id(self.todo_tasks),
+            "title": title,
+            "note": str(data.get("note", "") or "").strip(),
+            "done": False,
+            "created": date.today().isoformat(),
+            "done_date": "",
+            "amount": amount,
+            "pay_mode": mode,
+            "due_date": due,
+            "bill_id": None,
+            "entry_id": None,
+            "entry_month": "",
+        }
+        self.todo_tasks.insert(0, task)
+        self._sync_todo_bill(task)
+        self.save_config()
+        return task
+
+    def update_todo(self, task_id: int, data: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+        task = self._todo_by_id(task_id)
+        if task is None or self.view_mode:
+            return None
+        title = str(data.get("title", task["title"]) or "").strip()
+        if not title:
+            raise ValueError("A task needs a title.")
+        task["title"] = title
+        task["note"] = str(data.get("note", task.get("note", "")) or "").strip()
+        # Money settings are locked once a task is done (the payment already happened / was marked paid).
+        if not task.get("done"):
+            amount, mode, due = self._clean_todo_money(data)
+            task["amount"], task["pay_mode"], task["due_date"] = amount, mode, due
+        self._sync_todo_bill(task)
+        self.save_config()
+        return task
+
+    def toggle_todo(self, task_id: int) -> Optional[Dict[str, Any]]:
+        """Complete / re-open a task. Returns {'task', 'done', 'charged', 'refunded', 'entry_kept'}."""
+        task = self._todo_by_id(task_id)
+        if task is None or self.view_mode:
+            return None
+        new_done = not bool(task.get("done", False))
+        amount = float(task.get("amount", 0.0) or 0.0)
+        result = {"task": task, "done": new_done, "charged": 0.0, "refunded": 0.0, "entry_kept": False}
+        mode = task.get("pay_mode", TODO_PAY_NONE)
+        if mode == TODO_PAY_ON_COMPLETE:
+            if new_done:
+                if not task.get("entry_id"):
+                    entry = self.add_entry({
+                        "date": date.today().isoformat(),
+                        "description": task["title"],
+                        "category": TODO_CATEGORY,
+                        "type": "Everyday Expense",
+                        "necessity": "Essential",
+                        "price": amount,
+                        "comment": task.get("note", ""),
+                    })
+                    task["entry_id"] = entry["id"]
+                    task["entry_month"] = self.current_month
+                    result["charged"] = amount
+            elif task.get("entry_id"):
+                in_this_month = task.get("entry_month") == self.current_month and any(
+                    e.get("id") == task["entry_id"] for e in self.entries
+                )
+                if in_this_month:
+                    self.delete_entry(task["entry_id"])
+                    task["entry_id"] = None
+                    task["entry_month"] = ""
+                    result["refunded"] = amount
+                else:
+                    result["entry_kept"] = True  # charged in another period; leave that history alone
+        elif mode == TODO_PAY_SCHEDULED:
+            bill = self._todo_bill(task)
+            if bill is not None:
+                bill["paid"] = new_done
+            changed = False
+            for e in self.entries:
+                if task.get("bill_id") is not None and e.get("recurring_id") == task["bill_id"]:
+                    e["paid"] = new_done
+                    changed = True
+            if changed:
+                self.save_current_month()
+        task["done"] = new_done
+        task["done_date"] = date.today().isoformat() if new_done else ""
+        self.save_config()
+        return result
+
+    def delete_todo(self, task_id: int) -> Optional[Dict[str, Any]]:
+        task = self._todo_by_id(task_id)
+        if task is None or self.view_mode:
+            return None
+        if task.get("bill_id") is not None:
+            # Unpaid scheduled payment disappears from this period; a paid one stays as history.
+            self.delete_recurring_bill(task["bill_id"], remove_from_month=not task.get("done"))
+        self.todo_tasks = [t for t in self.todo_tasks if t.get("id") != task_id]
+        self.save_config()
+        return task
+
+    def todo_sections(self) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
+        """(open, done). Open: dated payments first (soonest due), then newest. Done: most recent first."""
+        open_t = [t for t in self.todo_tasks if not t.get("done")]
+        done_t = [t for t in self.todo_tasks if t.get("done")]
+        open_t.sort(key=lambda t: (0, t.get("due_date", "")) if t.get("pay_mode") == TODO_PAY_SCHEDULED else (1, ""))
+        done_t.sort(key=lambda t: t.get("done_date", ""), reverse=True)
+        return open_t, done_t
+
+    def todo_pending_total(self) -> float:
+        """Money still to be paid by open tasks."""
+        return round(sum(float(t.get("amount", 0.0) or 0.0) for t in self.todo_tasks if not t.get("done")), 2)
 
     # --- Recurring Bill Folders / Groups ---
 
