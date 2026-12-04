@@ -1,0 +1,23 @@
+# --- PERSONAL DATA: never commit ---
+budget_data.json
+budget_config.json
+monthly_data/
+backups/
+*.csv
+
+# --- signing keys / secrets: never commit ---
+*.keystore
+*.jks
+*.pem
+.env
+
+# --- build output & environments ---
+dist/
+build/
+exe_build/
+.venv/
+__pycache__/
+*.pyc
+*.spec
+.idea/
+.pytest_cache/

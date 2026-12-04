@@ -1,0 +1,3873 @@
+"""Shared Data Manager for Budget Tracker.
+
+Handles configuration, monthly data archives, rolling backups, month rollover,
+color themes, recurring bill auto-sync & paid tracking, presets, wishlist cooldowns,
+daily budget & work-hours math, and analytics across both PC (Desktop) and Mobile (Android / Flet) apps.
+"""
+
+import calendar
+import copy
+import csv
+from datetime import date, datetime, timedelta
+from functools import lru_cache
+import json
+import os
+import re
+import shutil
+import sys
+from typing import Any, Dict, List, Optional, Tuple, Union
+
+from translations import (
+    COOLDOWN_HOURS_ORDER,
+    INCOME_TAGS,
+    canon_income_tag,
+    format_short_date,
+    normalize_lang,
+    tr,
+    tr_category,
+    tr_necessity,
+    tr_type,
+)
+
+LEGACY_DATA_FILE = "budget_data.json"
+CONFIG_FILE = "budget_config.json"
+MONTHLY_DIR = "monthly_data"
+BACKUP_DIR = "backups"
+MAX_ROLLING_BACKUPS = 5
+WORK_HOURS_PER_MONTH = 168.0
+WORK_HOURS_PER_DAY = 8.0
+WORK_HOURS_MODES = ("auto", "manual")
+DEFAULT_SALARY_DAY = 1
+MONTH_FILE_RE = re.compile(r"^budget_(\d{4}-\d{2}(?:-\d{2})?)\.json$")
+MONTH_KEY_RE = re.compile(r"^\d{4}-\d{2}(?:-\d{2})?$")
+
+CATEGORIES = [
+    "Food",
+    "Gaming",
+    "Housing",
+    "Utilities",
+    "Subscriptions",
+    "Transport",
+    "Shopping",
+    "Entertainment",
+    "Health",
+    "Education",
+    "Other",
+]
+
+EXPENSE_TYPES = ["Everyday Expense", "Monthly Bill"]
+NECESSITY_LEVELS = ["Essential", "Unnecessary"]
+SORT_OPTIONS = ["Newest Date", "Oldest Date", "Highest Price", "Lowest Price"]
+COOLDOWN_OPTIONS = {
+    "24 Hours": 24,
+    "48 Hours": 48,
+    "72 Hours": 72,
+    "7 Days": 168,
+}
+CURRENCIES = ["€", "$", "£", "¥", "zł", "CHF", "C$", "A$"]
+APPEARANCE_MODES = ("System", "Dark", "Light")
+UI_SCALE_MIN = 0.75
+UI_SCALE_MAX = 1.50
+UI_SCALE_STEP = 0.05
+UI_SCALE_DEFAULT = 1.00
+SAVINGS_SOURCES = [
+    "General",
+    "Emergency Fund",
+    "Investments",
+    "Travel",
+    "Big Purchase",
+    "Bonus / Gift",
+]
+SAVINGS_HORIZONS = (1, 3, 5, 10)
+DEFAULT_SIDEBAR_CARD_ORDER = ["salary", "spent", "balance", "savings", "daily", "burn", "want", "resisted"]
+UNGROUPED_REC_GROUP_KEY = "__ungrouped__"
+
+
+def normalize_ui_scale(val: Any) -> float:
+    """Clamp and snap UI/text scale to 5% steps within [0.75, 1.50]."""
+    try:
+        v = float(val)
+    except (TypeError, ValueError):
+        return UI_SCALE_DEFAULT
+    v = max(UI_SCALE_MIN, min(UI_SCALE_MAX, v))
+    return round(round(v / UI_SCALE_STEP) * UI_SCALE_STEP, 2)
+
+DEFAULT_PRESETS = [
+    {
+        "id": 1,
+        "label": "🎮 Steam Game",
+        "description": "Steam Game",
+        "price": 29.99,
+        "category": "Gaming",
+        "type": "Everyday Expense",
+        "necessity": "Unnecessary",
+    },
+    {
+        "id": 2,
+        "label": "🍔 Fast Food / Delivery",
+        "description": "Food Delivery / Takeout",
+        "price": 18.00,
+        "category": "Food",
+        "type": "Everyday Expense",
+        "necessity": "Unnecessary",
+    },
+    {
+        "id": 3,
+        "label": "☕ Coffee / Snack",
+        "description": "Coffee & Snack",
+        "price": 5.50,
+        "category": "Food",
+        "type": "Everyday Expense",
+        "necessity": "Unnecessary",
+    },
+    {
+        "id": 4,
+        "label": "🛍️ Online Impulse Buy",
+        "description": "Online Impulse Purchase",
+        "price": 35.00,
+        "category": "Shopping",
+        "type": "Everyday Expense",
+        "necessity": "Unnecessary",
+    },
+    {
+        "id": 5,
+        "label": "🎬 Streaming Sub",
+        "description": "Streaming Subscription",
+        "price": 12.99,
+        "category": "Subscriptions",
+        "type": "Monthly Bill",
+        "necessity": "Unnecessary",
+    },
+    {
+        "id": 6,
+        "label": "🛒 Groceries",
+        "description": "Weekly Groceries",
+        "price": 65.00,
+        "category": "Food",
+        "type": "Everyday Expense",
+        "necessity": "Essential",
+    },
+    {
+        "id": 7,
+        "label": "⛽ Fuel / Gas",
+        "description": "Fuel / Gas",
+        "price": 50.00,
+        "category": "Transport",
+        "type": "Everyday Expense",
+        "necessity": "Essential",
+    },
+    {
+        "id": 8,
+        "label": "🏠 Rent / Mortgage",
+        "description": "Monthly Rent",
+        "price": 800.00,
+        "category": "Housing",
+        "type": "Monthly Bill",
+        "necessity": "Essential",
+    },
+    {
+        "id": 9,
+        "label": "💡 Utilities / Internet",
+        "description": "Electricity & Internet",
+        "price": 75.00,
+        "category": "Utilities",
+        "type": "Monthly Bill",
+        "necessity": "Essential",
+    },
+    {
+        "id": 10,
+        "label": "🏋️ Gym / Health",
+        "description": "Gym Membership",
+        "price": 35.00,
+        "category": "Health",
+        "type": "Monthly Bill",
+        "necessity": "Essential",
+    },
+]
+
+# ---------------------------------------------------------------------------
+# Color Themes (100% synced with budget_app.py)
+# ---------------------------------------------------------------------------
+
+BASE_UI_THEME: Dict[str, Tuple[str, str]] = {
+    "bg": ("#F1F5F9", "#0F172A"),
+    "surface": ("#FFFFFF", "#1E293B"),
+    "surface_alt": ("#F8FAFC", "#162032"),
+    "surface_hover": ("#F1F5F9", "#273549"),
+    "border": ("#E2E8F0", "#334155"),
+    "border_strong": ("#CBD5E1", "#475569"),
+    "text": ("#0F172A", "#F1F5F9"),
+    "muted": ("#64748B", "#94A3B8"),
+    "primary": ("#4F46E5", "#6366F1"),
+    "primary_hover": ("#4338CA", "#4F46E5"),
+    "secondary": ("#E2E8F0", "#334155"),
+    "secondary_hover": ("#CBD5E1", "#475569"),
+    "secondary_text": ("#1E293B", "#F1F5F9"),
+    "entry_bg": ("#F8FAFC", "#0F172A"),
+    "entry_border": ("#CBD5E1", "#334155"),
+    "option_bg": ("#F1F5F9", "#273549"),
+    "option_btn": ("#E2E8F0", "#334155"),
+    "option_btn_hover": ("#CBD5E1", "#475569"),
+    "seg_bg": ("#E2E8F0", "#0F172A"),
+    "seg_unselected": ("#E2E8F0", "#0F172A"),
+    "seg_unselected_hover": ("#CBD5E1", "#1E293B"),
+    "progress_track": ("#E2E8F0", "#334155"),
+    "ghost_hover": ("#E2E8F0", "#334155"),
+    "success": ("#059669", "#10B981"),
+    "success_hover": ("#047857", "#059669"),
+    "teal": ("#0D9488", "#0F766E"),
+    "teal_hover": ("#0F766E", "#115E59"),
+    "warning": ("#D97706", "#F59E0B"),
+    "warning_btn": ("#D97706", "#B45309"),
+    "warning_btn_hover": ("#B45309", "#92400E"),
+    "danger": ("#E11D48", "#F43F5E"),
+    "danger_hover": ("#BE123C", "#E11D48"),
+    "rec_bg": ("#F5F3FF", "#231B3E"),
+    "rec_border": ("#A78BFA", "#7C3AED"),
+    "rec_accent": ("#6D28D9", "#C4B5FD"),
+    "rec_paid_bg": ("#ECFDF5", "#0B2922"),
+    "rec_paid_border": ("#34D399", "#059669"),
+    "rec_paid_accent": ("#047857", "#6EE7B7"),
+    "btn_paid_bg": ("#D1FAE5", "#065F46"),
+    "btn_paid_hover": ("#A7F3D0", "#047857"),
+    "btn_paid_fg": ("#065F46", "#A7F3D0"),
+    "btn_unpaid_bg": ("#EDE9FE", "#3B1F7A"),
+    "btn_unpaid_hover": ("#DDD6FE", "#4C1D95"),
+    "btn_unpaid_fg": ("#6D28D9", "#DDD6FE"),
+    "badge_want_bg": ("#FEF3C7", "#451A03"),
+    "badge_want_fg": ("#B45309", "#FBBF24"),
+    "badge_need_bg": ("#F1F5F9", "#334155"),
+    "badge_need_fg": ("#475569", "#CBD5E1"),
+    "badge_rec_bg": ("#EDE9FE", "#3B1F7A"),
+    "badge_rec_fg": ("#6D28D9", "#DDD6FE"),
+    "badge_bill_bg": ("#DBEAFE", "#172554"),
+    "badge_bill_fg": ("#1D4ED8", "#93C5FD"),
+    "badge_day_bg": ("#D1FAE5", "#064E3B"),
+    "badge_day_fg": ("#047857", "#6EE7B7"),
+    "chip_want_bg": ("#FFFBEB", "#3B2309"),
+    "chip_want_hover": ("#FEF3C7", "#52300C"),
+    "chip_want_fg": ("#92400E", "#FDE68A"),
+    "chip_want_border": ("#FDE68A", "#78350F"),
+    "chip_need_bg": ("#EEF2FF", "#1E293B"),
+    "chip_need_hover": ("#E0E7FF", "#334155"),
+    "chip_need_fg": ("#3730A3", "#C7D2FE"),
+    "chip_need_border": ("#C7D2FE", "#475569"),
+    "toast_ok_bg": ("#DCFCE7", "#064E3B"),
+    "toast_ok_fg": ("#166534", "#A7F3D0"),
+    "toast_info_bg": ("#E0E7FF", "#1E1B4B"),
+    "toast_info_fg": ("#3730A3", "#C7D2FE"),
+    "toast_warn_bg": ("#FEF3C7", "#451A03"),
+    "toast_warn_fg": ("#92400E", "#FDE68A"),
+}
+
+_SOFT_LIGHT_SEMANTICS: Dict[str, Tuple[str, str]] = {
+    "success": ("#2C7A5B", "#10B981"),
+    "success_hover": ("#23634A", "#059669"),
+    "teal": ("#2A7B76", "#0F766E"),
+    "teal_hover": ("#22635F", "#115E59"),
+    "warning": ("#B06A22", "#F59E0B"),
+    "warning_btn": ("#B06A22", "#B45309"),
+    "warning_btn_hover": ("#945619", "#92400E"),
+    "danger": ("#B83B54", "#F43F5E"),
+    "danger_hover": ("#9B2E44", "#E11D48"),
+    "rec_bg": ("#E3DDF0", "#231B3E"),
+    "rec_border": ("#9D8AC4", "#7C3AED"),
+    "rec_accent": ("#5B3E90", "#C4B5FD"),
+    "rec_paid_bg": ("#D8EAE2", "#0B2922"),
+    "rec_paid_border": ("#6CA890", "#059669"),
+    "rec_paid_accent": ("#23634A", "#6EE7B7"),
+    "btn_paid_bg": ("#CBE3D7", "#065F46"),
+    "btn_paid_hover": ("#B7D6C7", "#047857"),
+    "btn_paid_fg": ("#1E543F", "#A7F3D0"),
+    "btn_unpaid_bg": ("#DDD5EB", "#3B1F7A"),
+    "btn_unpaid_hover": ("#CEC3E2", "#4C1D95"),
+    "btn_unpaid_fg": ("#533686", "#DDD6FE"),
+    "badge_want_bg": ("#EAE0C8", "#451A03"),
+    "badge_want_fg": ("#8A541A", "#FBBF24"),
+    "badge_need_bg": ("#DCE2E8", "#334155"),
+    "badge_need_fg": ("#455464", "#CBD5E1"),
+    "badge_rec_bg": ("#DDD5EB", "#3B1F7A"),
+    "badge_rec_fg": ("#533686", "#DDD6FE"),
+    "badge_bill_bg": ("#D2DFEE", "#172554"),
+    "badge_bill_fg": ("#295182", "#93C5FD"),
+    "badge_day_bg": ("#CCE3D8", "#064E3B"),
+    "badge_day_fg": ("#215E46", "#6EE7B7"),
+    "chip_want_bg": ("#EDE4D0", "#3B2309"),
+    "chip_want_hover": ("#E4D7BC", "#52300C"),
+    "chip_want_fg": ("#7D4B19", "#FDE68A"),
+    "chip_want_border": ("#D1BE96", "#78350F"),
+    "toast_ok_bg": ("#CDE3D8", "#064E3B"),
+    "toast_ok_fg": ("#1E543F", "#A7F3D0"),
+    "toast_warn_bg": ("#EAE0C8", "#451A03"),
+    "toast_warn_fg": ("#7D4B19", "#FDE68A"),
+}
+
+
+def _make_theme_palette(overrides: Dict[str, Tuple[str, str]], soft_light: bool = False) -> Dict[str, Tuple[str, str]]:
+    palette = copy.deepcopy(BASE_UI_THEME)
+    if soft_light:
+        palette.update(_SOFT_LIGHT_SEMANTICS)
+    palette.update(overrides)
+    return palette
+
+
+COLOR_THEME_ORDER = [
+    "classic",
+    "mint_light",
+    "peach_light",
+    "sky_light",
+    "lavender_light",
+    "rose_dark",
+    "gold_dark",
+]
+
+LEGACY_THEME_ALIASES = {
+    "ocean_dark": "sky_light",
+    "forest_dark": "mint_light",
+}
+
+COLOR_THEMES: Dict[str, Dict[str, Any]] = {
+    "classic": {
+        "label_key": "theme_classic",
+        "default_appearance": "System",
+        "swatches": ("#F1F5F9", "#4F46E5", "#1E293B"),
+        "palette": copy.deepcopy(BASE_UI_THEME),
+    },
+    "mint_light": {
+        "label_key": "theme_mint_light",
+        "default_appearance": "Light",
+        "swatches": ("#DCE7E1", "#2B7A62", "#5C9A86"),
+        "palette": _make_theme_palette(
+            {
+                "bg": ("#DCE7E1", "#081A14"),
+                "surface": ("#E8F0EC", "#102820"),
+                "surface_alt": ("#E1EBE6", "#0C2019"),
+                "surface_hover": ("#D2E0D8", "#18382C"),
+                "border": ("#BACDC3", "#1F4436"),
+                "border_strong": ("#9BB6A8", "#2E5E4B"),
+                "text": ("#1B352C", "#ECFDF5"),
+                "muted": ("#516B60", "#86B8A3"),
+                "primary": ("#2B7A62", "#10B981"),
+                "primary_hover": ("#22634F", "#059669"),
+                "secondary": ("#CEE0D7", "#1F4436"),
+                "secondary_hover": ("#BDD3C8", "#2E5E4B"),
+                "secondary_text": ("#1E4035", "#ECFDF5"),
+                "entry_bg": ("#EEF4F1", "#081A14"),
+                "entry_border": ("#AEC3B8", "#1F4436"),
+                "option_bg": ("#DFEBE4", "#18382C"),
+                "option_btn": ("#C9DCD2", "#1F4436"),
+                "option_btn_hover": ("#B5CEC1", "#2E5E4B"),
+                "seg_bg": ("#CFDCD5", "#081A14"),
+                "seg_unselected": ("#CFDCD5", "#081A14"),
+                "seg_unselected_hover": ("#C0D2C9", "#102820"),
+                "progress_track": ("#C9DCD2", "#1F4436"),
+                "ghost_hover": ("#CFDCD5", "#1F4436"),
+                "chip_need_bg": ("#D8E7DF", "#133025"),
+                "chip_need_hover": ("#C8DDD2", "#1D4637"),
+                "chip_need_fg": ("#1E5242", "#A7F3D0"),
+                "chip_need_border": ("#A7C3B5", "#2E5E4B"),
+                "toast_info_bg": ("#CEE3D8", "#064E3B"),
+                "toast_info_fg": ("#1E5242", "#A7F3D0"),
+            },
+            soft_light=True,
+        ),
+    },
+    "peach_light": {
+        "label_key": "theme_peach_light",
+        "default_appearance": "Light",
+        "swatches": ("#EAE0D7", "#B85D34", "#C98952"),
+        "palette": _make_theme_palette(
+            {
+                "bg": ("#EAE0D7", "#1C120D"),
+                "surface": ("#F3ECE6", "#2B1B14"),
+                "surface_alt": ("#EEE5DD", "#231610"),
+                "surface_hover": ("#E2D4C8", "#3B261C"),
+                "border": ("#D1BFB0", "#4E3326"),
+                "border_strong": ("#BDA490", "#694534"),
+                "text": ("#3A2419", "#FFF7ED"),
+                "muted": ("#735A4C", "#C9A28A"),
+                "primary": ("#B85D34", "#F97316"),
+                "primary_hover": ("#9C4C28", "#EA580C"),
+                "secondary": ("#E0D0C2", "#4E3326"),
+                "secondary_hover": ("#D3BEA9", "#694534"),
+                "secondary_text": ("#462617", "#FFF7ED"),
+                "entry_bg": ("#F6F0EB", "#1C120D"),
+                "entry_border": ("#C7B2A0", "#4E3326"),
+                "option_bg": ("#ECE2D9", "#3B261C"),
+                "option_btn": ("#DDD0C3", "#4E3326"),
+                "option_btn_hover": ("#CEBDAE", "#694534"),
+                "seg_bg": ("#DFCFC1", "#1C120D"),
+                "seg_unselected": ("#DFCFC1", "#1C120D"),
+                "seg_unselected_hover": ("#D2BFAF", "#2B1B14"),
+                "progress_track": ("#DDD0C3", "#4E3326"),
+                "ghost_hover": ("#DFCFC1", "#4E3326"),
+                "chip_need_bg": ("#E8D9CC", "#352117"),
+                "chip_need_hover": ("#DDC9B8", "#4B3022"),
+                "chip_need_fg": ("#7C3A1E", "#FDBA74"),
+                "chip_need_border": ("#C8AE98", "#694534"),
+                "toast_info_bg": ("#E5D2C2", "#431407"),
+                "toast_info_fg": ("#7C3A1E", "#FDBA74"),
+            },
+            soft_light=True,
+        ),
+    },
+    "sky_light": {
+        "label_key": "theme_sky_light",
+        "default_appearance": "Light",
+        "swatches": ("#DCE5EE", "#2B6EA3", "#5B95C2"),
+        "palette": _make_theme_palette(
+            {
+                "bg": ("#DCE5EE", "#0A1726"),
+                "surface": ("#E8EFF6", "#13263D"),
+                "surface_alt": ("#E1EAF2", "#0E1E31"),
+                "surface_hover": ("#D1DFEC", "#1B3452"),
+                "border": ("#BACBDE", "#234366"),
+                "border_strong": ("#9BB3CD", "#325B87"),
+                "text": ("#1B2F44", "#F0F9FF"),
+                "muted": ("#52687E", "#8BB0D4"),
+                "primary": ("#2B6EA3", "#38BDF8"),
+                "primary_hover": ("#225A87", "#0EA5E9"),
+                "secondary": ("#CEDCEB", "#234366"),
+                "secondary_hover": ("#BCCFE3", "#325B87"),
+                "secondary_text": ("#1C3D5A", "#F0F9FF"),
+                "entry_bg": ("#EEF3F8", "#0A1726"),
+                "entry_border": ("#AFC2D6", "#234366"),
+                "option_bg": ("#DFE9F2", "#1B3452"),
+                "option_btn": ("#CADAE9", "#234366"),
+                "option_btn_hover": ("#B6CBE0", "#325B87"),
+                "seg_bg": ("#CFDDED", "#0A1726"),
+                "seg_unselected": ("#CFDDED", "#0A1726"),
+                "seg_unselected_hover": ("#C0D2E6", "#13263D"),
+                "progress_track": ("#CADAE9", "#234366"),
+                "ghost_hover": ("#CFDDED", "#234366"),
+                "chip_need_bg": ("#D8E5F2", "#142D47"),
+                "chip_need_hover": ("#C7D9EC", "#1E4063"),
+                "chip_need_fg": ("#1E4D73", "#7DD3FC"),
+                "chip_need_border": ("#A6C0DA", "#325B87"),
+                "toast_info_bg": ("#CEE0F0", "#0C4A6E"),
+                "toast_info_fg": ("#1E4D73", "#BAE6FD"),
+            },
+            soft_light=True,
+        ),
+    },
+    "lavender_light": {
+        "label_key": "theme_lavender_light",
+        "default_appearance": "Light",
+        "swatches": ("#E4E0EC", "#6E4EA8", "#9D6CA8"),
+        "palette": _make_theme_palette(
+            {
+                "bg": ("#E4E0EC", "#160F24"),
+                "surface": ("#EEEBF4", "#231938"),
+                "surface_alt": ("#E8E4F0", "#1C142E"),
+                "surface_hover": ("#DBD4E8", "#30234D"),
+                "border": ("#C7BED8", "#3D2D61"),
+                "border_strong": ("#AEA1C7", "#543F82"),
+                "text": ("#2C1F42", "#F5F3FF"),
+                "muted": ("#63567A", "#A898C4"),
+                "primary": ("#6E4EA8", "#A78BFA"),
+                "primary_hover": ("#5B3E90", "#8B5CF6"),
+                "secondary": ("#D9D1E8", "#3D2D61"),
+                "secondary_hover": ("#C9BEDE", "#543F82"),
+                "secondary_text": ("#392259", "#F5F3FF"),
+                "entry_bg": ("#F2F0F7", "#160F24"),
+                "entry_border": ("#BDB2D2", "#3D2D61"),
+                "option_bg": ("#E7E2F0", "#30234D"),
+                "option_btn": ("#D6CEE6", "#3D2D61"),
+                "option_btn_hover": ("#C4B8DB", "#543F82"),
+                "seg_bg": ("#DAD2E8", "#160F24"),
+                "seg_unselected": ("#DAD2E8", "#160F24"),
+                "seg_unselected_hover": ("#CBC1DF", "#231938"),
+                "progress_track": ("#D6CEE6", "#3D2D61"),
+                "ghost_hover": ("#DAD2E8", "#3D2D61"),
+                "chip_need_bg": ("#E1DAEE", "#281C42"),
+                "chip_need_hover": ("#D3C9E6", "#39295C"),
+                "chip_need_fg": ("#4C307D", "#DDD6FE"),
+                "chip_need_border": ("#B7A9D4", "#543F82"),
+                "toast_info_bg": ("#D9D0EB", "#2E1065"),
+                "toast_info_fg": ("#4C307D", "#DDD6FE"),
+            },
+            soft_light=True,
+        ),
+    },
+    "rose_dark": {
+        "label_key": "theme_rose_dark",
+        "default_appearance": "Dark",
+        "swatches": ("#170C12", "#EC4899", "#26141E"),
+        "palette": _make_theme_palette(
+            {
+                "bg": ("#F0E3E9", "#170C12"),
+                "surface": ("#F8F0F4", "#26141E"),
+                "surface_alt": ("#F3E8EE", "#1E1018"),
+                "surface_hover": ("#E7D5DE", "#351C2A"),
+                "border": ("#D4B8C6", "#4B273B"),
+                "border_strong": ("#BA96A8", "#693753"),
+                "text": ("#351526", "#FFF1F6"),
+                "muted": ("#755264", "#C794AD"),
+                "primary": ("#BE185D", "#EC4899"),
+                "primary_hover": ("#9D174D", "#DB2777"),
+                "secondary": ("#E5D1DC", "#4B273B"),
+                "secondary_hover": ("#D7BCCB", "#693753"),
+                "secondary_text": ("#4A1933", "#FFF1F6"),
+                "entry_bg": ("#FAF4F7", "#170C12"),
+                "entry_border": ("#CBAAB9", "#4B273B"),
+                "option_bg": ("#EFE0E8", "#351C2A"),
+                "option_btn": ("#E1CBD7", "#4B273B"),
+                "option_btn_hover": ("#D1B5C4", "#693753"),
+                "seg_bg": ("#E4CFD9", "#170C12"),
+                "seg_unselected": ("#E4CFD9", "#170C12"),
+                "seg_unselected_hover": ("#D7BDCA", "#26141E"),
+                "progress_track": ("#E1CBD7", "#4B273B"),
+                "ghost_hover": ("#E4CFD9", "#4B273B"),
+                "chip_need_bg": ("#ECD9E3", "#321827"),
+                "chip_need_hover": ("#E0C7D4", "#472237"),
+                "chip_need_fg": ("#831843", "#FBCFE8"),
+                "chip_need_border": ("#CFA7BC", "#693753"),
+                "toast_info_bg": ("#EAD3DF", "#500724"),
+                "toast_info_fg": ("#831843", "#FBCFE8"),
+            },
+            soft_light=True,
+        ),
+    },
+    "gold_dark": {
+        "label_key": "theme_gold_dark",
+        "default_appearance": "Dark",
+        "swatches": ("#121214", "#CA8A04", "#1E1E22"),
+        "palette": _make_theme_palette(
+            {
+                "bg": ("#ECE9E0", "#121214"),
+                "surface": ("#F7F5EF", "#1C1C20"),
+                "surface_alt": ("#F1EFE7", "#16161A"),
+                "surface_hover": ("#E3DFD3", "#27272D"),
+                "border": ("#CEC8B8", "#34343C"),
+                "border_strong": ("#B5AD98", "#4A4A55"),
+                "text": ("#1F1D18", "#F5F3EC"),
+                "muted": ("#615C4F", "#A5A196"),
+                "primary": ("#9A6B06", "#CA8A04"),
+                "primary_hover": ("#7D5604", "#A16207"),
+                "secondary": ("#DFDACB", "#303038"),
+                "secondary_hover": ("#D0C9B5", "#44444F"),
+                "secondary_text": ("#2E291C", "#F5F3EC"),
+                "entry_bg": ("#FAF9F5", "#121214"),
+                "entry_border": ("#C4BDA9", "#34343C"),
+                "option_bg": ("#E9E5DA", "#27272D"),
+                "option_btn": ("#DBD5C5", "#303038"),
+                "option_btn_hover": ("#CBC3AF", "#44444F"),
+                "seg_bg": ("#DFDACB", "#121214"),
+                "seg_unselected": ("#DFDACB", "#121214"),
+                "seg_unselected_hover": ("#D2CCB9", "#1C1C20"),
+                "progress_track": ("#DBD5C5", "#34343C"),
+                "ghost_hover": ("#DFDACB", "#303038"),
+                "chip_need_bg": ("#E8E2CF", "#27241A"),
+                "chip_need_hover": ("#DCD4BC", "#383322"),
+                "chip_need_fg": ("#6B4A04", "#FDE68A"),
+                "chip_need_border": ("#C7BA96", "#5C4D24"),
+                "toast_info_bg": ("#E6DEC7", "#33280B"),
+                "toast_info_fg": ("#6B4A04", "#FDE68A"),
+            },
+            soft_light=True,
+        ),
+    },
+}
+
+
+def resolve_theme_palette(color_theme: str, is_dark: bool) -> Dict[str, str]:
+    """Return flat {token: hex_color} dict for the chosen theme and dark/light state."""
+    theme_def = COLOR_THEMES.get(color_theme, COLOR_THEMES["classic"])
+    idx = 1 if is_dark else 0
+    return {k: v[idx] for k, v in theme_def["palette"].items()}
+
+
+def hex_rel_luminance(hex_color: str) -> float:
+    h = hex_color.lstrip("#")
+    if len(h) != 6:
+        return 0.5
+    r, g, b = (int(h[i : i + 2], 16) / 255.0 for i in (0, 2, 4))
+
+    def _lin(c: float) -> float:
+        return c / 12.92 if c <= 0.03928 else ((c + 0.055) / 1.055) ** 2.4
+
+    return 0.2126 * _lin(r) + 0.7152 * _lin(g) + 0.0722 * _lin(b)
+
+
+def contrast_text_for_bg(bg_hex: str) -> str:
+    """Return high-contrast text color (#FFFFFF or #0F172A) for a background hex."""
+    lum = hex_rel_luminance(bg_hex)
+    return "#0F172A" if lum > 0.42 else "#FFFFFF"
+
+
+# ---------------------------------------------------------------------------
+# Pure Helpers
+# ---------------------------------------------------------------------------
+
+def _dir_is_writable(path: str) -> bool:
+    """Verify directory exists and actually allows creating files (reliable on Windows UAC/Program Files)."""
+    if not path or not os.path.isdir(path):
+        return False
+    probe = os.path.join(path, f".bt_write_probe_{os.getpid()}.tmp")
+    try:
+        with open(probe, "w", encoding="utf-8") as f:
+            f.write("")
+        return True
+    except OSError:
+        return False
+    finally:
+        try:
+            if os.path.exists(probe):
+                os.remove(probe)
+        except OSError:
+            pass
+
+
+def resolve_storage_dir(is_mobile: bool = False) -> str:
+    """Resolve writable data directory.
+
+    - On Android/iOS (Flet packaged app): uses FLET_APP_STORAGE_DATA so user data
+      persists across APK updates and never hits read-only bundle paths.
+    - When packaged as a desktop executable (`sys.frozen` or Flet desktop bundle):
+      stores data right next to `sys.executable` if writable, otherwise falls back
+      to `FLET_APP_STORAGE_DATA` (never inside a temporary extraction directory).
+    - When running from Python source on PC: uses the project directory so
+      `flet_desktop.py`, `flet_app.py`, and `budget_app.py` share data seamlessly.
+    """
+    app_storage = os.environ.get("FLET_APP_STORAGE_DATA", "").strip()
+    if is_mobile and app_storage:
+        os.makedirs(app_storage, exist_ok=True)
+        return app_storage
+
+    exe_name = os.path.basename(sys.executable or "").lower()
+    is_packaged_exe = bool(getattr(sys, "frozen", False)) or (
+        not is_mobile
+        and bool(exe_name)
+        and not exe_name.startswith(("python", "pypy"))
+        and exe_name.endswith(".exe")
+    )
+    if is_packaged_exe:
+        exe_dir = os.path.dirname(os.path.abspath(sys.executable))
+        if _dir_is_writable(exe_dir):
+            return exe_dir
+        if app_storage:
+            os.makedirs(app_storage, exist_ok=True)
+            return app_storage
+        fallback = os.path.join(os.path.expanduser("~"), "BudgetTrackerData")
+        os.makedirs(fallback, exist_ok=True)
+        return fallback
+
+    script_dir = os.path.dirname(os.path.abspath(__file__))
+    if _dir_is_writable(script_dir):
+        return script_dir
+    if app_storage:
+        os.makedirs(app_storage, exist_ok=True)
+        return app_storage
+    return os.getcwd()
+
+
+def next_id(items: List[Dict[str, Any]]) -> int:
+    """Generate a unique integer ID."""
+    max_id = 0
+    for item in items:
+        try:
+            val = int(item.get("id", 0))
+            if val > max_id:
+                max_id = val
+        except (TypeError, ValueError):
+            continue
+    return max_id + 1
+
+
+def format_hours(val: Any) -> str:
+    """Format monthly work hours cleanly (e.g. 168.0 -> '168', 160.5 -> '160.5')."""
+    try:
+        num = float(val)
+        if num <= 0:
+            num = WORK_HOURS_PER_MONTH
+    except (TypeError, ValueError):
+        num = WORK_HOURS_PER_MONTH
+    if num.is_integer():
+        return str(int(num))
+    return f"{num:.2f}".rstrip("0").rstrip(".")
+
+
+def normalize_salary_day(val: Any) -> int:
+    """Normalize payday day-of-month to an integer in [1, 31] (default 1)."""
+    try:
+        d = int(val)
+    except (TypeError, ValueError):
+        return DEFAULT_SALARY_DAY
+    return max(1, min(31, d))
+
+
+def clamped_payday(year: int, month: int, salary_day: int) -> date:
+    """Return the payday date in (year, month), clamping day to the month's length."""
+    sd = normalize_salary_day(salary_day)
+    last = calendar.monthrange(year, month)[1]
+    return date(year, month, min(sd, last))
+
+
+def add_months_payday(ref_date: date, months: int, salary_day: int) -> date:
+    """Shift ref_date's (year, month) by `months` and snap to clamped salary_day."""
+    total = (ref_date.year * 12 + (ref_date.month - 1)) + months
+    ny, nm0 = divmod(total, 12)
+    return clamped_payday(ny, nm0 + 1, salary_day)
+
+
+def next_payday_after(ref_date: date, salary_day: int) -> date:
+    """Return the first payday strictly after ref_date (used for first-start partial period)."""
+    sd = normalize_salary_day(salary_day)
+    cand = clamped_payday(ref_date.year, ref_date.month, sd)
+    if cand > ref_date:
+        return cand
+    return add_months_payday(date(ref_date.year, ref_date.month, 1), 1, sd)
+
+
+def period_bounds_for_date(ref_date: date, salary_day: int) -> Tuple[date, date, date]:
+    """Return (period_start, period_end, planned_next_payday) containing ref_date.
+
+    Periods always end the day before the next planned payday (no overlap):
+    e.g., salary_day=10 -> Dec 10 – Jan 9 (planned_next_payday = Jan 10).
+    """
+    sd = normalize_salary_day(salary_day)
+    this_pd = clamped_payday(ref_date.year, ref_date.month, sd)
+    if ref_date >= this_pd:
+        p_start = this_pd
+        planned_next = add_months_payday(this_pd, 1, sd)
+    else:
+        p_start = add_months_payday(this_pd, -1, sd)
+        planned_next = this_pd
+    p_end = planned_next - timedelta(days=1)
+    return p_start, p_end, planned_next
+
+
+def period_key_for_start(start_dt: date, salary_day: int = DEFAULT_SALARY_DAY, is_early: bool = False) -> str:
+    """Return 'YYYY-MM' for standard 1st-of-month periods, or 'YYYY-MM-DD' for custom/early payday periods."""
+    if normalize_salary_day(salary_day) == 1 and start_dt.day == 1 and not is_early:
+        return start_dt.strftime("%Y-%m")
+    return start_dt.isoformat()
+
+
+def is_full_calendar_month(start_dt: date, end_dt: date) -> bool:
+    """True when [start_dt, end_dt] is an exact calendar month (1st to last day)."""
+    return (
+        start_dt.day == 1
+        and start_dt.year == end_dt.year
+        and start_dt.month == end_dt.month
+        and end_dt.day == calendar.monthrange(start_dt.year, start_dt.month)[1]
+    )
+
+
+def format_period_label(start_dt: date, end_dt: date, lang: str = "en", compact: bool = False) -> str:
+    """Format a budget period nicely (e.g. '2026-12' for full calendar month, or 'Dec 10 – Jan 9')."""
+    if is_full_calendar_month(start_dt, end_dt):
+        return start_dt.strftime("%Y-%m")
+    if compact:
+        return f"{format_short_date(lang, start_dt, False)} – {format_short_date(lang, end_dt, False)}"
+    if start_dt.year != end_dt.year:
+        return f"{format_short_date(lang, start_dt, True)} – {format_short_date(lang, end_dt, True)}"
+    return f"{format_short_date(lang, start_dt, False)} – {format_short_date(lang, end_dt, True)}"
+
+
+def workday_month_for_period(
+    month_key: Optional[str] = None,
+    period_start: Optional[date] = None,
+    period_end: Optional[date] = None,
+    planned_next_payday: Optional[date] = None,
+) -> str:
+    """Determine the canonical YYYY-MM calendar month used for automatic workday hours."""
+    if period_start is not None and period_end is not None:
+        if period_start.year == period_end.year and period_start.month == period_end.month:
+            return period_start.strftime("%Y-%m")
+        if planned_next_payday is not None:
+            prev_pd = add_months_payday(planned_next_payday, -1, 1)
+            return prev_pd.strftime("%Y-%m")
+        return period_start.strftime("%Y-%m")
+    if isinstance(month_key, str) and MONTH_KEY_RE.match(month_key.strip()):
+        return month_key.strip()[:7]
+    return date.today().strftime("%Y-%m")
+
+
+def count_month_workdays(month_key: Optional[str] = None) -> int:
+    """Count Monday–Friday weekdays in the given YYYY-MM (or YYYY-MM-DD's month)."""
+    today = date.today()
+    year, month = today.year, today.month
+    if isinstance(month_key, str) and MONTH_KEY_RE.match(month_key.strip()):
+        try:
+            ym = month_key.strip()[:7]
+            y_s, m_s = ym.split("-")
+            y_i, m_i = int(y_s), int(m_s)
+            if 1 <= m_i <= 12 and 1900 <= y_i <= 9999:
+                year, month = y_i, m_i
+        except ValueError:
+            pass
+    _, days_in_month = calendar.monthrange(year, month)
+    return sum(1 for d in range(1, days_in_month + 1) if date(year, month, d).weekday() < 5)
+
+
+def calc_auto_work_hours(month_key: Optional[str] = None) -> float:
+    """Calculate automatic monthly work hours as (Mon–Fri weekdays in month) * 8h."""
+    return float(count_month_workdays(month_key) * WORK_HOURS_PER_DAY)
+
+
+def parse_iso_date(date_str: str) -> Optional[date]:
+    """Parse YYYY-MM-DD into a date object, or return None."""
+    if not isinstance(date_str, str) or len(date_str) != 10 or date_str[4] != "-" or date_str[7] != "-":
+        return None
+    try:
+        return date.fromisoformat(date_str)
+    except ValueError:
+        return None
+
+
+def validate_iso_date(date_str: str) -> bool:
+    return parse_iso_date(date_str) is not None
+
+
+@lru_cache(maxsize=128)
+def _default_month_bounds(month_key: str) -> Tuple[date, date]:
+    """Return default (start_date, end_date) for 'YYYY-MM' or 'YYYY-MM-DD'."""
+    key = month_key.strip()
+    if len(key) == 10:
+        d = parse_iso_date(key)
+        if d is not None:
+            p_end = add_months_payday(d, 1, d.day) - timedelta(days=1)
+            return d, p_end
+    ym = key[:7]
+    year, month = map(int, ym.split("-"))
+    last_day = calendar.monthrange(year, month)[1]
+    return date(year, month, 1), date(year, month, last_day)
+
+
+def month_bounds(
+    month_key: str,
+    period_start: Optional[date] = None,
+    period_end: Optional[date] = None,
+) -> Tuple[date, date]:
+    """Return inclusive (period_start, period_end) for a period key or explicit bounds."""
+    if period_start is not None and period_end is not None:
+        return period_start, period_end
+    return _default_month_bounds(month_key)
+
+
+def is_recurring_bill_active(
+    bill: Dict[str, Any],
+    month_key: str,
+    period_start: Optional[date] = None,
+    period_end: Optional[date] = None,
+) -> bool:
+    """Check if a recurring bill applies to the specified budget period."""
+    start_dt = parse_iso_date(bill.get("start_date", ""))
+    if start_dt is None:
+        return False
+    m_start, m_end = month_bounds(month_key, period_start, period_end)
+    if start_dt > m_end:
+        return False
+    end_str = (bill.get("end_date") or "").strip()
+    if end_str:
+        end_dt = parse_iso_date(end_str)
+        if end_dt is None or end_dt < m_start:
+            return False
+    return True
+
+
+def recurring_bill_status(
+    bill: Dict[str, Any],
+    month_key: str,
+    lang: str = "en",
+    period_start: Optional[date] = None,
+    period_end: Optional[date] = None,
+) -> Tuple[str, str]:
+    """Return localized (status_text, hex_color) matching budget_app.py."""
+    start_dt = parse_iso_date(bill.get("start_date", ""))
+    if start_dt is None:
+        return tr(lang, "rec_status_invalid"), "#EF4444"
+    m_start, m_end = month_bounds(month_key, period_start, period_end)
+    if start_dt > m_end:
+        return tr(lang, "rec_status_starts", date=bill.get("start_date", "")), "#3B82F6"
+    end_str = (bill.get("end_date") or "").strip()
+    if end_str:
+        end_dt = parse_iso_date(end_str)
+        if end_dt is not None:
+            if end_dt < m_start:
+                return tr(lang, "rec_status_finished", date=end_str), "#6B7280"
+            months_left = (end_dt.year - m_start.year) * 12 + (end_dt.month - m_start.month) + 1
+            if months_left <= 1:
+                return tr(lang, "rec_status_active_1"), "#10B981"
+            return tr(lang, "rec_status_active_n", n=months_left), "#10B981"
+    return tr(lang, "rec_status_ongoing"), "#10B981"
+
+
+def billing_date_for_month(
+    start_date_str: str,
+    month_key: str,
+    period_start: Optional[date] = None,
+    period_end: Optional[date] = None,
+) -> str:
+    """Compute the billing date falling inside [period_start, period_end] for a recurring bill."""
+    m_start, m_end = month_bounds(month_key, period_start, period_end)
+    start_dt = parse_iso_date(start_date_str)
+    day = start_dt.day if start_dt is not None else 1
+
+    # Check m_start's calendar month first
+    last_s = calendar.monthrange(m_start.year, m_start.month)[1]
+    cand_s = date(m_start.year, m_start.month, min(day, last_s))
+    if m_start <= cand_s <= m_end:
+        return cand_s.isoformat()
+
+    # Check m_end's calendar month (covers cross-month payday periods like Dec 10 – Jan 9 for a bill due on the 5th)
+    last_e = calendar.monthrange(m_end.year, m_end.month)[1]
+    cand_e = date(m_end.year, m_end.month, min(day, last_e))
+    if m_start <= cand_e <= m_end:
+        return cand_e.isoformat()
+
+    # Fallback: clamp inside period bounds
+    if cand_s < m_start:
+        return m_start.isoformat()
+    return m_end.isoformat()
+
+
+def format_cooldown_remaining(
+    created_iso: str,
+    cooldown_hours: int,
+    now: Optional[datetime] = None,
+    lang: str = "en",
+) -> Tuple[int, str]:
+    """Return (remaining_seconds, localized_status_string) matching budget_app.py."""
+    try:
+        created_dt = datetime.fromisoformat(created_iso)
+    except (ValueError, TypeError):
+        return 0, tr(lang, "cooldown_ready_short")
+
+    unlock_dt = created_dt + timedelta(hours=int(cooldown_hours or 48))
+    delta = unlock_dt - (now if now is not None else datetime.now())
+    rem_sec = int(delta.total_seconds())
+    if rem_sec <= 0:
+        return 0, tr(lang, "cooldown_done")
+
+    hours, rem = divmod(rem_sec, 3600)
+    minutes = rem // 60
+    if hours >= 24:
+        days, rem_h = divmod(hours, 24)
+        return rem_sec, tr(lang, "cooldown_wait_dh", d=days, h=rem_h)
+    if hours > 0:
+        return rem_sec, tr(lang, "cooldown_wait_hm", h=hours, m=minutes)
+    return rem_sec, tr(lang, "cooldown_wait_m", m=max(1, minutes))
+
+
+def _shift_ym(year: int, month: int, delta_months: int) -> Tuple[int, int]:
+    total = year * 12 + (month - 1) + delta_months
+    return total // 12, (total % 12) + 1
+
+
+def months_to_target(
+    current_balance: float,
+    monthly_contrib: float,
+    annual_rate_pct: float,
+    target: float,
+    max_months: int = 600,
+) -> Optional[int]:
+    """Return estimated number of months to reach `target` savings, or None if unreachable."""
+    bal = max(0.0, float(current_balance or 0.0))
+    tgt = float(target or 0.0)
+    if tgt <= 0:
+        return None
+    if bal >= tgt:
+        return 0
+    m_add = max(0.0, float(monthly_contrib or 0.0))
+    r = max(0.0, float(annual_rate_pct or 0.0)) / 100.0 / 12.0
+    if m_add <= 0.0 and (r <= 0.0 or bal <= 0.0):
+        return None
+    for m in range(1, max_months + 1):
+        bal = bal * (1.0 + r) + m_add
+        if bal >= tgt - 1e-6:
+            return m
+    return None
+
+
+def project_savings_growth(
+    current_balance: float,
+    monthly_contrib: float,
+    extra_monthly: float,
+    annual_rate_pct: float,
+    years: int,
+) -> Dict[str, Any]:
+    """Compute month-by-month compound savings projections for 3 paces (0/mo, same pace, boosted pace)."""
+    bal0 = max(0.0, float(current_balance or 0.0))
+    m_same = max(0.0, float(monthly_contrib or 0.0))
+    extra = max(0.0, float(extra_monthly or 0.0))
+    m_boost = m_same + extra
+    apy = max(0.0, min(50.0, float(annual_rate_pct or 0.0)))
+    yrs = max(1, min(40, int(years or 5)))
+    total_months = yrs * 12
+    r = apy / 100.0 / 12.0
+
+    months_x = list(range(total_months + 1))
+    no_contrib = [round(bal0, 2)]
+    same_pace = [round(bal0, 2)]
+    boosted_pace = [round(bal0, 2)]
+
+    b_no = bal0
+    b_same = bal0
+    b_boost = bal0
+    for _ in range(total_months):
+        b_no = b_no * (1.0 + r)
+        b_same = b_same * (1.0 + r) + m_same
+        b_boost = b_boost * (1.0 + r) + m_boost
+        no_contrib.append(round(b_no, 2))
+        same_pace.append(round(b_same, 2))
+        boosted_pace.append(round(b_boost, 2))
+
+    same_principal = round(bal0 + m_same * total_months, 2)
+    boost_principal = round(bal0 + m_boost * total_months, 2)
+    same_end = same_pace[-1]
+    boost_end = boosted_pace[-1]
+    same_interest = round(max(0.0, same_end - same_principal), 2)
+    boost_interest = round(max(0.0, boost_end - boost_principal), 2)
+    extra_gain = round(max(0.0, boost_end - same_end), 2)
+
+    return {
+        "years": yrs,
+        "apy": apy,
+        "monthly_same": round(m_same, 2),
+        "extra_monthly": round(extra, 2),
+        "monthly_boost": round(m_boost, 2),
+        "months": months_x,
+        "no_contrib": no_contrib,
+        "same_pace": same_pace,
+        "boosted_pace": boosted_pace,
+        "same_end": same_end,
+        "boost_end": boost_end,
+        "no_contrib_end": no_contrib[-1],
+        "same_principal": same_principal,
+        "boost_principal": boost_principal,
+        "same_interest": same_interest,
+        "boost_interest": boost_interest,
+        "extra_gain": extra_gain,
+    }
+
+
+def compute_savings_stats(
+    savings_entries: List[Dict[str, Any]],
+    monthly_essential_cost: float = 0.0,
+    savings_goal: float = 0.0,
+    annual_rate_pct: float = 4.0,
+    ref_date: Optional[date] = None,
+) -> Dict[str, Any]:
+    """Aggregate standalone savings balance, monthly contribution series, streak, runway, and goal ETA."""
+    today = ref_date if ref_date is not None else date.today()
+    cur_ym = f"{today.year:04d}-{today.month:02d}"
+
+    total_dep = 0.0
+    total_wd = 0.0
+    pace_dep = 0.0
+    pace_count = 0
+    dep_count = 0
+    wd_count = 0
+    month_dep: Dict[str, float] = {}
+    month_wd: Dict[str, float] = {}
+    earliest_ym: Optional[str] = None
+    pace_earliest_ym: Optional[str] = None
+
+    for item in savings_entries or []:
+        try:
+            amt = max(0.0, float(item.get("amount", 0.0) or 0.0))
+        except (TypeError, ValueError):
+            continue
+        etype = "withdraw" if str(item.get("type", "deposit")).lower() == "withdraw" else "deposit"
+        is_init = bool(item.get("is_initial", False))
+        d_str = str(item.get("date", "") or "")
+        ym = d_str[:7] if len(d_str) >= 7 and d_str[4] == "-" else cur_ym
+        if earliest_ym is None or ym < earliest_ym:
+            earliest_ym = ym
+        if etype == "withdraw":
+            total_wd += amt
+            wd_count += 1
+            pace_count += 1
+            if pace_earliest_ym is None or ym < pace_earliest_ym:
+                pace_earliest_ym = ym
+            month_wd[ym] = month_wd.get(ym, 0.0) + amt
+        else:
+            total_dep += amt
+            dep_count += 1
+            month_dep[ym] = month_dep.get(ym, 0.0) + amt
+            if not is_init:
+                pace_dep += amt
+                pace_count += 1
+                if pace_earliest_ym is None or ym < pace_earliest_ym:
+                    pace_earliest_ym = ym
+
+    total_balance = round(total_dep - total_wd, 2)
+    this_dep = round(month_dep.get(cur_ym, 0.0), 2)
+    this_wd = round(month_wd.get(cur_ym, 0.0), 2)
+    this_net = round(this_dep - this_wd, 2)
+
+    # Build contiguous trailing monthly series (6 to 12 months ending at cur_ym)
+    all_yms = sorted(set(month_dep.keys()) | set(month_wd.keys()) | {cur_ym})
+    span_months = 6
+    if earliest_ym:
+        try:
+            ey, em = int(earliest_ym[:4]), int(earliest_ym[5:7])
+            diff = (today.year - ey) * 12 + (today.month - em) + 1
+            span_months = max(6, min(12, diff))
+        except (ValueError, IndexError):
+            span_months = 6
+
+    monthly_series: List[Tuple[str, float, float, float]] = []
+    for offset in range(-(span_months - 1), 1):
+        yy, mm = _shift_ym(today.year, today.month, offset)
+        ym = f"{yy:04d}-{mm:02d}"
+        d_v = round(month_dep.get(ym, 0.0), 2)
+        w_v = round(month_wd.get(ym, 0.0), 2)
+        monthly_series.append((ym, round(d_v - w_v, 2), d_v, w_v))
+
+    # Active-span monthly average (excluding one-time onboarding starting balance)
+    active_months = 0
+    if pace_earliest_ym and pace_count > 0:
+        try:
+            ey, em = int(pace_earliest_ym[:4]), int(pace_earliest_ym[5:7])
+            active_months = max(1, (today.year - ey) * 12 + (today.month - em) + 1)
+        except (ValueError, IndexError):
+            active_months = max(1, len(set(month_dep.keys()) | set(month_wd.keys())))
+    raw_avg_monthly = round((pace_dep - total_wd) / active_months, 2) if active_months > 0 else 0.0
+    avg_monthly = max(0.0, raw_avg_monthly)
+
+    # Best month (net positive)
+    best_month: Optional[Tuple[str, float]] = None
+    for ym in all_yms:
+        net = round(month_dep.get(ym, 0.0) - month_wd.get(ym, 0.0), 2)
+        if net > 0 and (best_month is None or net > best_month[1]):
+            best_month = (ym, net)
+
+    # Consecutive positive-saving-month streak (counting back from cur_ym, or previous month if cur_ym has no activity yet)
+    streak = 0
+    start_offset = 0 if (month_dep.get(cur_ym, 0.0) - month_wd.get(cur_ym, 0.0)) > 0 else -1
+    for step in range(0, 60):
+        yy, mm = _shift_ym(today.year, today.month, start_offset - step)
+        ym = f"{yy:04d}-{mm:02d}"
+        if (month_dep.get(ym, 0.0) - month_wd.get(ym, 0.0)) > 0:
+            streak += 1
+        else:
+            break
+
+    ess_cost = max(0.0, float(monthly_essential_cost or 0.0))
+    runway_months = round(max(0.0, total_balance) / ess_cost, 1) if ess_cost > 0 else None
+
+    goal = max(0.0, float(savings_goal or 0.0))
+    goal_pct = min(100.0, max(0.0, (total_balance / goal) * 100.0)) if goal > 0 else 0.0
+    goal_eta_months = (
+        months_to_target(total_balance, avg_monthly, annual_rate_pct, goal) if goal > 0 else None
+    )
+
+    return {
+        "total_balance": total_balance,
+        "total_deposited": round(total_dep, 2),
+        "total_withdrawn": round(total_wd, 2),
+        "deposit_count": dep_count,
+        "withdraw_count": wd_count,
+        "this_month_net": this_net,
+        "this_month_deposits": this_dep,
+        "this_month_withdrawals": this_wd,
+        "monthly_series": monthly_series,
+        "avg_monthly": avg_monthly,
+        "raw_avg_monthly": raw_avg_monthly,
+        "active_months": active_months,
+        "best_month": best_month,
+        "streak_months": streak,
+        "runway_months": runway_months,
+        "essential_cost": round(ess_cost, 2),
+        "goal": round(goal, 2),
+        "goal_pct": round(goal_pct, 1),
+        "goal_eta_months": goal_eta_months,
+    }
+
+
+def _extract_period_ym(period_key: str, data: Optional[Dict[str, Any]] = None) -> Optional[Tuple[int, int]]:
+    """Determine (year, month) for a period record using period_start or its key."""
+    if isinstance(data, dict):
+        ps = parse_iso_date(str(data.get("period_start", "") or ""))
+        if ps is not None:
+            return ps.year, ps.month
+    k = str(period_key or "")
+    if len(k) >= 7 and k[4] == "-":
+        try:
+            yy, mm = int(k[:4]), int(k[5:7])
+            if 1 <= mm <= 12:
+                return yy, mm
+        except ValueError:
+            pass
+    return None
+
+
+def sum_extra_incomes(items: Optional[List[Dict[str, Any]]]) -> float:
+    """Return total positive amount across a period's separately stored extra_incomes list."""
+    if not isinstance(items, list):
+        return 0.0
+    total = 0.0
+    for it in items:
+        if not isinstance(it, dict):
+            continue
+        try:
+            amt = float(it.get("amount", 0.0) or 0.0)
+        except (TypeError, ValueError):
+            continue
+        if amt > 0:
+            total += amt
+    return round(total, 2)
+
+
+def period_carryover(data: Dict[str, Any]) -> float:
+    try:
+        return round(max(0.0, float(data.get("carryover", 0.0) or 0.0)), 2)
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def period_base_salary(data: Dict[str, Any], fallback: float = 0.0) -> float:
+    try:
+        salary = float(data.get("salary", fallback) or 0.0)
+    except (TypeError, ValueError):
+        salary = float(fallback or 0.0)
+    carryover = period_carryover(data)
+    try:
+        base_salary = float(data.get("base_salary"))
+    except (TypeError, ValueError):
+        base_salary = None
+
+    if base_salary is not None:
+        if carryover > 0 and abs(salary - base_salary - carryover) < 0.01:
+            salary = base_salary
+    elif carryover > 0:
+        salary = max(0.0, salary - carryover)
+    return round(max(0.0, salary), 2)
+
+
+_YEAR_PERIOD_FILE_CACHE: Dict[str, Tuple[int, int, Dict[str, Any]]] = {}
+_YEAR_PERIOD_CACHE_MAX = 256
+
+
+def _load_period_file_cached(fpath: str) -> Optional[Dict[str, Any]]:
+    """Read & cache a monthly JSON dict keyed by (mtime_ns, size) to eliminate repeated disk I/O."""
+    try:
+        st = os.stat(fpath)
+    except OSError:
+        _YEAR_PERIOD_FILE_CACHE.pop(fpath, None)
+        return None
+    cached = _YEAR_PERIOD_FILE_CACHE.get(fpath)
+    if cached is not None and cached[0] == st.st_mtime_ns and cached[1] == st.st_size:
+        return cached[2]
+    try:
+        with open(fpath, "r", encoding="utf-8") as f:
+            loaded = json.load(f)
+    except (OSError, json.JSONDecodeError, ValueError):
+        return None
+    if not isinstance(loaded, dict):
+        return None
+    if len(_YEAR_PERIOD_FILE_CACHE) >= _YEAR_PERIOD_CACHE_MAX:
+        _YEAR_PERIOD_FILE_CACHE.clear()
+    _YEAR_PERIOD_FILE_CACHE[fpath] = (st.st_mtime_ns, st.st_size, loaded)
+    return loaded
+
+
+def compute_year_analytics(
+    monthly_dir: str,
+    target_year: int,
+    active_month_key: Optional[str] = None,
+    active_override: Optional[Dict[str, Any]] = None,
+    savings_entries: Optional[List[Dict[str, Any]]] = None,
+) -> Dict[str, Any]:
+    """Aggregate 12-month financial analytics for `target_year` across all stored period files.
+
+    Carryover is stored separately from base salary and is excluded from annual income.
+    Extra / side income entries stored separately in `extra_incomes` are added to fresh
+    period income.
+    """
+    yr = int(target_year)
+    available_years = {yr}
+    period_files: Dict[str, str] = {}
+
+    if monthly_dir and os.path.isdir(monthly_dir):
+        try:
+            for fname in os.listdir(monthly_dir):
+                m = MONTH_FILE_RE.match(fname)
+                if m:
+                    period_files[m.group(1)] = os.path.join(monthly_dir, fname)
+        except OSError:
+            pass
+
+    if active_month_key:
+        period_files.setdefault(active_month_key, os.path.join(monthly_dir, f"budget_{active_month_key}.json"))
+
+    monthly: List[Dict[str, Any]] = [
+        {
+            "month": m_num,
+            "income": 0.0,
+            "spent": 0.0,
+            "net": 0.0,
+            "essential": 0.0,
+            "wants": 0.0,
+            "bills": 0.0,
+            "everyday_essential": 0.0,
+            "everyday_want": 0.0,
+            "resisted": 0.0,
+            "vault_net": 0.0,
+            "entry_count": 0,
+            "has_data": False,
+        }
+        for m_num in range(1, 13)
+    ]
+
+    category_totals: Dict[str, float] = {}
+    want_by_category: Dict[str, float] = {}
+
+    for pkey, fpath in period_files.items():
+        data: Optional[Dict[str, Any]] = None
+        if active_month_key and pkey == active_month_key and active_override is not None:
+            data = active_override
+        else:
+            data = _load_period_file_cached(fpath)
+
+        ym = _extract_period_ym(pkey, data)
+        if ym is None:
+            continue
+        py, pm = ym
+        available_years.add(py)
+        if py != yr or data is None:
+            continue
+
+        bucket = monthly[pm - 1]
+        extra_inc_list = data.get("extra_incomes", [])
+        extra_inc_total = sum_extra_incomes(extra_inc_list)
+        fresh_income = period_base_salary(data) + extra_inc_total
+        bucket["income"] += fresh_income
+
+        entries = data.get("entries", [])
+        if not isinstance(entries, list):
+            entries = []
+        resisted_list = data.get("resisted", [])
+        if not isinstance(resisted_list, list):
+            resisted_list = []
+
+        if fresh_income > 0 or entries or resisted_list or (isinstance(extra_inc_list, list) and extra_inc_list):
+            bucket["has_data"] = True
+
+        for item in entries:
+            if not isinstance(item, dict):
+                continue
+            try:
+                price = float(item.get("price", 0.0) or 0.0)
+            except (TypeError, ValueError):
+                continue
+            cat = str(item.get("category", "Other") or "Other")
+            nec = str(item.get("necessity", "Essential") or "Essential")
+            etype = str(item.get("type", "Everyday Expense") or "Everyday Expense")
+
+            bucket["spent"] += price
+            bucket["entry_count"] += 1
+            if price > 0:
+                category_totals[cat] = category_totals.get(cat, 0.0) + price
+
+            if nec == "Unnecessary":
+                bucket["wants"] += price
+                if price > 0:
+                    want_by_category[cat] = want_by_category.get(cat, 0.0) + price
+                if etype == "Everyday Expense":
+                    bucket["everyday_want"] += price
+            else:
+                bucket["essential"] += price
+                if etype == "Everyday Expense":
+                    bucket["everyday_essential"] += price
+
+            if etype == "Monthly Bill":
+                bucket["bills"] += price
+
+        for r_item in resisted_list:
+            if not isinstance(r_item, dict):
+                continue
+            try:
+                bucket["resisted"] += max(0.0, float(r_item.get("price", 0.0) or 0.0))
+            except (TypeError, ValueError):
+                continue
+
+    # Standalone Savings Vault activity in target_year
+    vault_dep = 0.0
+    vault_wd = 0.0
+    for s_item in savings_entries or []:
+        if not isinstance(s_item, dict):
+            continue
+        dt_s = parse_iso_date(str(s_item.get("date", "") or ""))
+        if dt_s is None:
+            continue
+        available_years.add(dt_s.year)
+        if dt_s.year != yr:
+            continue
+        try:
+            amt = max(0.0, float(s_item.get("amount", 0.0) or 0.0))
+        except (TypeError, ValueError):
+            continue
+        if str(s_item.get("type", "deposit")).lower() == "withdraw":
+            vault_wd += amt
+            monthly[dt_s.month - 1]["vault_net"] -= amt
+        else:
+            vault_dep += amt
+            monthly[dt_s.month - 1]["vault_net"] += amt
+
+    # Finalize monthly net & yearly totals
+    total_income = 0.0
+    total_spent = 0.0
+    total_essential = 0.0
+    total_wants = 0.0
+    total_bills = 0.0
+    total_everyday_essential = 0.0
+    total_everyday_want = 0.0
+    total_resisted = 0.0
+    total_entries = 0
+    tracked_months = 0
+    spending_months = 0
+    income_months = 0
+    peak_month: Optional[Tuple[int, float]] = None
+    lowest_month: Optional[Tuple[int, float]] = None
+
+    for b in monthly:
+        for k in (
+            "income", "spent", "essential", "wants",
+            "bills", "everyday_essential", "everyday_want", "resisted", "vault_net",
+        ):
+            b[k] = round(b[k], 2)
+        b["net"] = round(b["income"] - b["spent"], 2)
+
+        total_income += b["income"]
+        total_spent += b["spent"]
+        total_essential += b["essential"]
+        total_wants += b["wants"]
+        total_bills += b["bills"]
+        total_everyday_essential += b["everyday_essential"]
+        total_everyday_want += b["everyday_want"]
+        total_resisted += b["resisted"]
+        total_entries += b["entry_count"]
+
+        if b["has_data"]:
+            tracked_months += 1
+        if b["income"] > 0:
+            income_months += 1
+        if b["spent"] > 0:
+            spending_months += 1
+            if peak_month is None or b["spent"] > peak_month[1]:
+                peak_month = (b["month"], b["spent"])
+            if lowest_month is None or b["spent"] < lowest_month[1]:
+                lowest_month = (b["month"], b["spent"])
+
+    total_income = round(total_income, 2)
+    total_spent = round(total_spent, 2)
+    total_net = round(total_income - total_spent, 2)
+    savings_rate_pct = round((total_net / total_income) * 100.0, 1) if total_income > 0 else None
+
+    spend_denom = spending_months if spending_months > 0 else tracked_months
+    avg_monthly_spent = round(total_spent / spend_denom, 2) if spend_denom > 0 else 0.0
+    avg_monthly_income = round(total_income / income_months, 2) if income_months > 0 else 0.0
+    annualized_spent_pace = round(avg_monthly_spent * 12.0, 2)
+
+    category_totals = {k: round(v, 2) for k, v in category_totals.items()}
+    want_by_category = {k: round(v, 2) for k, v in want_by_category.items()}
+
+    return {
+        "year": yr,
+        "available_years": sorted(available_years),
+        "monthly": monthly,
+        "tracked_months": tracked_months,
+        "spending_months": spending_months,
+        "income_months": income_months,
+        "total_income": total_income,
+        "total_spent": total_spent,
+        "total_net": total_net,
+        "savings_rate_pct": savings_rate_pct,
+        "total_essential": round(total_essential, 2),
+        "total_wants": round(total_wants, 2),
+        "total_bills": round(total_bills, 2),
+        "total_everyday_essential": round(total_everyday_essential, 2),
+        "total_everyday_want": round(total_everyday_want, 2),
+        "total_resisted": round(total_resisted, 2),
+        "total_entries": total_entries,
+        "avg_monthly_spent": avg_monthly_spent,
+        "avg_monthly_income": avg_monthly_income,
+        "annualized_spent_pace": annualized_spent_pace,
+        "category_totals": category_totals,
+        "want_by_category": want_by_category,
+        "peak_month": peak_month,
+        "lowest_month": lowest_month,
+        "vault_deposits": round(vault_dep, 2),
+        "vault_withdrawals": round(vault_wd, 2),
+        "vault_net": round(vault_dep - vault_wd, 2),
+    }
+
+
+# ---------------------------------------------------------------------------
+# BudgetDataManager
+# ---------------------------------------------------------------------------
+
+class BudgetDataManager:
+    def __init__(self, base_dir: Optional[str] = None, is_mobile: bool = False):
+        self.base_dir = base_dir if base_dir is not None else resolve_storage_dir(is_mobile=is_mobile)
+        self.monthly_dir = os.path.join(self.base_dir, MONTHLY_DIR)
+        self.backup_dir = os.path.join(self.base_dir, BACKUP_DIR)
+        os.makedirs(self.monthly_dir, exist_ok=True)
+        os.makedirs(self.backup_dir, exist_ok=True)
+        self._months_list_cache: Optional[Tuple[int, str, List[str]]] = None
+        self._backup_stems_ready: set = set()
+
+        # Global Config State
+        self.default_salary: float = 0.0
+        self.default_want_limit: float = 0.0
+        self.default_work_hours: float = WORK_HOURS_PER_MONTH
+        self.work_hours_mode: str = "auto"
+        self.salary_day: int = DEFAULT_SALARY_DAY
+        self.active_period_start: str = ""
+        self.active_period_end: str = ""
+        self.planned_next_payday: str = ""
+        self.currency: str = "€"
+        self.language: str = "en"
+        self.color_theme: str = "classic"
+        self.theme_mode: str = "System"
+        self.ui_scale: float = UI_SCALE_DEFAULT
+        self.mindful_check: bool = True
+        self.recurring_bills_collapsed: bool = False
+        self.extra_income_collapsed: bool = False
+        self.recurring_groups: List[str] = []
+        self.collapsed_recurring_groups: List[str] = []
+        self.presets: List[Dict[str, Any]] = []
+        self.wishlist: List[Dict[str, Any]] = []
+        self.recurring_bills: List[Dict[str, Any]] = []
+        self.savings_entries: List[Dict[str, Any]] = []
+        self.savings_goal: float = 0.0
+        self.savings_apy: float = 4.0
+        self.savings_proj_years: int = 5
+        self.savings_proj_extra: float = 100.0
+        self.sidebar_card_order: List[str] = list(DEFAULT_SIDEBAR_CARD_ORDER)
+        self.sidebar_card_heights: Dict[str, int] = {}
+        self.last_active_month: str = date.today().strftime("%Y-%m")
+        self.onboarding_completed: bool = True
+        self._extra_config_keys: Dict[str, Any] = {}
+
+        # Current Active / Displayed Period State
+        p_s, p_e, p_next = period_bounds_for_date(date.today(), DEFAULT_SALARY_DAY)
+        self.current_month: str = period_key_for_start(p_s, DEFAULT_SALARY_DAY)
+        self.active_display_month: str = self.current_month
+        self.period_start: date = p_s
+        self.period_end: date = p_e
+        self.display_planned_next_payday: date = p_next
+        self._period_bounds_cache: Dict[str, Tuple[date, date]] = {}
+        self.view_mode: bool = False
+        self.viewed_file_path: Optional[str] = None
+        self.salary: float = 0.0
+        self.carryover: float = 0.0
+        self.is_initial_period: bool = False
+        self.work_hours_per_month: float = WORK_HOURS_PER_MONTH
+        self.want_limit: float = 0.0
+        self.entries: List[Dict[str, Any]] = []
+        self.extra_incomes: List[Dict[str, Any]] = []
+        self.resisted: List[Dict[str, Any]] = []
+        self.dismissed_recurring_ids: List[int] = []
+        self.rollover_notice: Optional[Tuple[str, str]] = None
+
+        self._init_storage_and_load()
+
+    @property
+    def config_path(self) -> str:
+        return os.path.join(self.base_dir, CONFIG_FILE)
+
+    @property
+    def legacy_path(self) -> str:
+        return os.path.join(self.base_dir, LEGACY_DATA_FILE)
+
+    def get_month_file_path(self, month_key: str) -> str:
+        return os.path.join(self.monthly_dir, f"budget_{month_key}.json")
+
+    def get_period_bounds(self, period_key: Optional[str] = None) -> Tuple[date, date]:
+        """Return inclusive (start_date, end_date) for any saved or active period key."""
+        key = period_key or self.active_display_month
+        if key == self.active_display_month:
+            return self.period_start, self.period_end
+        if key == self.current_month:
+            s = parse_iso_date(self.active_period_start)
+            e = parse_iso_date(self.active_period_end)
+            if s is not None and e is not None:
+                return s, e
+        if key in self._period_bounds_cache:
+            return self._period_bounds_cache[key]
+        path = self.get_month_file_path(key)
+        if os.path.exists(path):
+            try:
+                with open(path, "r", encoding="utf-8") as f:
+                    data = json.load(f)
+                if isinstance(data, dict):
+                    s = parse_iso_date(str(data.get("period_start", "")))
+                    e = parse_iso_date(str(data.get("period_end", "")))
+                    if s is not None and e is not None:
+                        self._period_bounds_cache[key] = (s, e)
+                        return s, e
+            except (json.JSONDecodeError, OSError):
+                pass
+        bounds = month_bounds(key)
+        self._period_bounds_cache[key] = bounds
+        return bounds
+
+    def format_period(self, period_key: Optional[str] = None, compact: bool = False) -> str:
+        """Return localized human-readable label for a period (e.g. '2026-12' or 'Dec 10 – Jan 9')."""
+        s, e = self.get_period_bounds(period_key)
+        return format_period_label(s, e, lang=self.language, compact=compact)
+
+    def get_workday_month(self) -> str:
+        """Return the YYYY-MM month used for automatic work-hours calculation of the displayed period."""
+        return workday_month_for_period(
+            self.active_display_month,
+            period_start=self.period_start,
+            period_end=self.period_end,
+            planned_next_payday=self.display_planned_next_payday,
+        )
+
+    def list_available_months(self) -> List[str]:
+        """List all available period keys in chronological ascending order."""
+        try:
+            dir_mtime = os.stat(self.monthly_dir).st_mtime_ns
+        except OSError:
+            dir_mtime = -1
+        cached = self._months_list_cache
+        if cached is not None and cached[0] == dir_mtime and cached[1] == self.current_month:
+            return list(cached[2])
+
+        months = set()
+        if dir_mtime != -1:
+            try:
+                for fname in os.listdir(self.monthly_dir):
+                    m = MONTH_FILE_RE.match(fname)
+                    if m:
+                        months.add(m.group(1))
+            except OSError:
+                pass
+        months.add(self.current_month)
+        result = sorted(list(months), key=lambda k: (self.get_period_bounds(k)[0], k))
+        self._months_list_cache = (dir_mtime, self.current_month, result)
+        return list(result)
+
+    # --- Atomic JSON & Rolling Backups (matching budget_app.py) ---
+
+    def _next_backup_path(self, stem: str) -> str:
+        os.makedirs(self.backup_dir, exist_ok=True)
+        stamp = datetime.now().strftime("%Y%m%d_%H%M%S_%f")
+        candidate = os.path.join(self.backup_dir, f"{stem}_{stamp}.json")
+        idx = 1
+        while os.path.exists(candidate):
+            candidate = os.path.join(self.backup_dir, f"{stem}_{stamp}_{idx:02d}.json")
+            idx += 1
+        return candidate
+
+    def _prune_backups(self, stem: str):
+        if not os.path.isdir(self.backup_dir):
+            return
+        prefix = f"{stem}_"
+        try:
+            matching = sorted(
+                f for f in os.listdir(self.backup_dir)
+                if f.startswith(prefix) and f.endswith(".json")
+            )
+        except OSError:
+            return
+        excess = len(matching) - MAX_ROLLING_BACKUPS
+        for old_name in matching[:max(0, excess)]:
+            try:
+                os.remove(os.path.join(self.backup_dir, old_name))
+            except OSError:
+                pass
+
+    def _write_json(self, path: str, payload: Dict[str, Any], create_backup: bool = True):
+        serialized = json.dumps(payload, indent=2, ensure_ascii=False)
+        stem = os.path.splitext(os.path.basename(path))[0]
+        if create_backup and stem not in self._backup_stems_ready and os.path.exists(path):
+            try:
+                if os.path.getsize(path) > 0:
+                    prefix = f"{stem}_"
+                    has_existing = os.path.isdir(self.backup_dir) and any(
+                        f.startswith(prefix) and f.endswith(".json")
+                        for f in os.listdir(self.backup_dir)
+                    )
+                    if not has_existing:
+                        shutil.copy2(path, self._next_backup_path(stem))
+                    self._backup_stems_ready.add(stem)
+            except OSError:
+                pass
+
+        os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
+        tmp_path = f"{path}.tmp.{os.getpid()}"
+        try:
+            with open(tmp_path, "w", encoding="utf-8") as f:
+                f.write(serialized)
+                f.flush()
+                try:
+                    os.fsync(f.fileno())
+                except OSError:
+                    pass
+            os.replace(tmp_path, path)
+        except Exception:
+            try:
+                if os.path.exists(tmp_path):
+                    os.remove(tmp_path)
+            except OSError:
+                pass
+            raise
+
+        self._months_list_cache = None
+
+        if create_backup:
+            try:
+                bkp_path = self._next_backup_path(stem)
+                with open(bkp_path, "w", encoding="utf-8") as bf:
+                    bf.write(serialized)
+                self._backup_stems_ready.add(stem)
+                self._prune_backups(stem)
+            except OSError:
+                pass
+
+    # --- Init, Migration & Period Rollover ---
+
+    def _resolve_saved_active_period(self) -> Tuple[str, date, date, date]:
+        """Resolve the currently active period (key, start, end, planned_next_payday) from config or today."""
+        today = date.today()
+        cfg_key = self.last_active_month if (self.last_active_month and MONTH_KEY_RE.match(self.last_active_month)) else ""
+        cfg_start = parse_iso_date(self.active_period_start)
+        cfg_end = parse_iso_date(self.active_period_end)
+        cfg_next = parse_iso_date(self.planned_next_payday)
+
+        if cfg_key and cfg_start is not None and cfg_end is not None:
+            if cfg_next is None or cfg_next <= cfg_end:
+                cfg_next = cfg_end + timedelta(days=1)
+            return cfg_key, cfg_start, cfg_end, cfg_next
+
+        if cfg_key:
+            # Backward-compat: infer period bounds from saved month file or legacy YYYY-MM key
+            s, e = self.get_period_bounds(cfg_key)
+            return cfg_key, s, e, e + timedelta(days=1)
+
+        p_s, p_e, p_next = period_bounds_for_date(today, self.salary_day)
+        p_key = period_key_for_start(p_s, self.salary_day)
+        return p_key, p_s, p_e, p_next
+
+    def _init_storage_and_load(self):
+        has_saved_month_files = os.path.isdir(self.monthly_dir) and any(
+            MONTH_FILE_RE.match(fname) for fname in os.listdir(self.monthly_dir)
+        )
+        had_existing_data = (
+            os.path.exists(self.config_path)
+            or os.path.exists(self.legacy_path)
+            or has_saved_month_files
+        )
+        if not os.path.exists(self.config_path) and os.path.exists(self.legacy_path):
+            self._migrate_legacy_data()
+
+        if not had_existing_data:
+            self.onboarding_completed = False
+        self.load_config()
+        today = date.today()
+        cur_key, cur_start, cur_end, cur_next = self._resolve_saved_active_period()
+
+        if today >= cur_next:
+            # Automatic rollover: previous period ended before next payday
+            new_s, new_e, new_next = period_bounds_for_date(today, self.salary_day)
+            new_key = period_key_for_start(new_s, self.salary_day)
+            old_label = format_period_label(cur_start, cur_end, lang=self.language, compact=True)
+            new_label = format_period_label(new_s, new_e, lang=self.language, compact=True)
+            self._rollover_month(
+                cur_key,
+                new_key,
+                live_rollover=False,
+                old_end_date=cur_end,
+                new_start_date=new_s,
+                new_end_date=new_e,
+                new_planned_next=new_next,
+            )
+            self.current_month = new_key
+            self.active_period_start = new_s.isoformat()
+            self.active_period_end = new_e.isoformat()
+            self.planned_next_payday = new_next.isoformat()
+            self.rollover_notice = (old_label, new_label)
+        else:
+            self.current_month = cur_key
+            self.active_period_start = cur_start.isoformat()
+            self.active_period_end = cur_end.isoformat()
+            self.planned_next_payday = cur_next.isoformat()
+            self.last_active_month = cur_key
+
+        self.load_month(self.current_month)
+        if self.onboarding_completed:
+            self.sync_recurring_bills_for_current_month()
+
+    def _migrate_legacy_data(self):
+        try:
+            with open(self.legacy_path, "r", encoding="utf-8") as f:
+                raw = json.load(f)
+            if not isinstance(raw, dict):
+                return
+        except (json.JSONDecodeError, OSError):
+            return
+
+        today_month = date.today().strftime("%Y-%m")
+        salary = float(raw.get("salary", 0.0) or 0.0)
+        want_limit = float(raw.get("want_limit", 0.0) or 0.0)
+        currency = raw.get("currency", "€")
+        if currency not in CURRENCIES:
+            currency = "€"
+        mindful_check = bool(raw.get("mindful_check", True))
+        presets = raw.get("presets", copy.deepcopy(DEFAULT_PRESETS))
+        wishlist = raw.get("wishlist", [])
+        recurring_bills = raw.get("recurring_bills", [])
+
+        entries_by_month: Dict[str, List[Dict[str, Any]]] = {}
+        resisted_by_month: Dict[str, List[Dict[str, Any]]] = {}
+
+        for item in raw.get("entries", []):
+            d_str = str(item.get("date", ""))
+            m_key = d_str[:7] if validate_iso_date(d_str) else today_month
+            entries_by_month.setdefault(m_key, []).append(item)
+
+        for item in raw.get("resisted", []):
+            d_str = str(item.get("date", ""))
+            m_key = d_str[:7] if validate_iso_date(d_str) else today_month
+            resisted_by_month.setdefault(m_key, []).append(item)
+
+        all_months = set(entries_by_month.keys()) | set(resisted_by_month.keys()) | {today_month}
+        now_iso = datetime.now().isoformat(timespec="seconds")
+        for m_key in sorted(all_months):
+            closed = m_key < today_month
+            ms, me = month_bounds(m_key)
+            payload: Dict[str, Any] = {
+                "month": m_key,
+                "period_start": ms.isoformat(),
+                "period_end": me.isoformat(),
+                "planned_next_payday": (me + timedelta(days=1)).isoformat(),
+                "closed": closed,
+                "last_saved_at": now_iso,
+                "salary": salary,
+                "work_hours_per_month": WORK_HOURS_PER_MONTH,
+                "currency": currency,
+                "want_limit": want_limit,
+                "entries": entries_by_month.get(m_key, []),
+                "resisted": resisted_by_month.get(m_key, []),
+                "dismissed_recurring_ids": [],
+            }
+            if closed:
+                payload["closed_at"] = now_iso
+            self._write_json(self.get_month_file_path(m_key), payload, create_backup=False)
+
+        cur_s, cur_e = month_bounds(today_month)
+        cfg = {
+            "default_salary": salary,
+            "default_want_limit": want_limit,
+            "work_hours_per_month": WORK_HOURS_PER_MONTH,
+            "salary_day": DEFAULT_SALARY_DAY,
+            "active_period_start": cur_s.isoformat(),
+            "active_period_end": cur_e.isoformat(),
+            "planned_next_payday": (cur_e + timedelta(days=1)).isoformat(),
+            "currency": currency,
+            "language": "en",
+            "color_theme": "classic",
+            "theme_mode": "System",
+            "mindful_check": mindful_check,
+            "presets": presets,
+            "wishlist": wishlist,
+            "recurring_bills": recurring_bills,
+            "sidebar_card_order": list(DEFAULT_SIDEBAR_CARD_ORDER),
+            "sidebar_card_heights": {},
+            "last_active_month": today_month,
+        }
+        self._write_json(self.config_path, cfg, create_backup=False)
+
+    def _rollover_month(
+        self,
+        old_month: str,
+        new_month: str,
+        live_rollover: bool = False,
+        old_end_date: Optional[date] = None,
+        new_start_date: Optional[date] = None,
+        new_end_date: Optional[date] = None,
+        new_planned_next: Optional[date] = None,
+        moved_entries: Optional[List[Dict[str, Any]]] = None,
+        moved_resisted: Optional[List[Dict[str, Any]]] = None,
+        moved_extra_incomes: Optional[List[Dict[str, Any]]] = None,
+    ):
+        now_iso = datetime.now().isoformat(timespec="seconds")
+        if new_start_date is None or new_end_date is None:
+            new_start_date, new_end_date = month_bounds(new_month)
+        if new_planned_next is None:
+            new_planned_next = new_end_date + timedelta(days=1)
+
+        carryover = 0.0
+        if live_rollover and not self.view_mode and self.current_month == old_month:
+            old_spent = sum(float(e.get("price", 0.0) or 0.0) for e in self.entries)
+            old_extra = sum_extra_incomes(self.extra_incomes)
+            carryover = round(max(0.0, float(self.salary) + self.carryover + old_extra - old_spent), 2)
+            if old_end_date is not None:
+                self.period_end = old_end_date
+                self.active_period_end = old_end_date.isoformat()
+                self.display_planned_next_payday = old_end_date + timedelta(days=1)
+                self._period_bounds_cache[old_month] = (self.period_start, old_end_date)
+            self.save_current_month(closed=True)
+        else:
+            old_path = self.get_month_file_path(old_month)
+            if os.path.exists(old_path):
+                try:
+                    with open(old_path, "r", encoding="utf-8") as f:
+                        old_data = json.load(f)
+                    if isinstance(old_data, dict):
+                        old_sal = period_base_salary(old_data)
+                        old_carryover = period_carryover(old_data)
+                        old_extra = sum_extra_incomes(old_data.get("extra_incomes", []))
+                        old_entries = old_data.get("entries", [])
+                        old_spent = (
+                            sum(float(e.get("price", 0.0) or 0.0) for e in old_entries)
+                            if isinstance(old_entries, list)
+                            else 0.0
+                        )
+                        carryover = round(max(0.0, old_sal + old_carryover + old_extra - old_spent), 2)
+                        if old_end_date is not None:
+                            old_data["period_end"] = old_end_date.isoformat()
+                            old_data["planned_next_payday"] = (old_end_date + timedelta(days=1)).isoformat()
+                            s_old = parse_iso_date(str(old_data.get("period_start", "")))
+                            if s_old is not None:
+                                self._period_bounds_cache[old_month] = (s_old, old_end_date)
+                        old_data["closed"] = True
+                        old_data["closed_at"] = now_iso
+                        old_data["last_saved_at"] = now_iso
+                        self._write_json(old_path, old_data)
+                except (json.JSONDecodeError, OSError):
+                    pass
+
+        new_path = self.get_month_file_path(new_month)
+        if not os.path.exists(new_path):
+            wh_month = workday_month_for_period(
+                new_month,
+                period_start=new_start_date,
+                period_end=new_end_date,
+                planned_next_payday=new_planned_next,
+            )
+            new_hours = (
+                calc_auto_work_hours(wh_month)
+                if self.work_hours_mode == "auto"
+                else self.default_work_hours
+            )
+            new_salary = round(self.default_salary, 2)
+            fresh_payload = {
+                "month": new_month,
+                "period_start": new_start_date.isoformat(),
+                "period_end": new_end_date.isoformat(),
+                "planned_next_payday": new_planned_next.isoformat(),
+                "closed": False,
+                "last_saved_at": now_iso,
+                "salary": new_salary,
+                "base_salary": self.default_salary,
+                "carryover": carryover,
+                "is_initial_period": False,
+                "work_hours_per_month": new_hours,
+                "work_hours_mode": self.work_hours_mode,
+                "currency": self.currency,
+                "want_limit": self.default_want_limit,
+                "entries": list(moved_entries or []),
+                "extra_incomes": list(moved_extra_incomes or []),
+                "resisted": list(moved_resisted or []),
+                "dismissed_recurring_ids": [],
+            }
+            self._write_json(new_path, fresh_payload)
+        elif moved_entries or moved_resisted or moved_extra_incomes:
+            try:
+                with open(new_path, "r", encoding="utf-8") as f:
+                    ex_data = json.load(f)
+                if isinstance(ex_data, dict):
+                    ex_data["period_start"] = new_start_date.isoformat()
+                    ex_data["period_end"] = new_end_date.isoformat()
+                    ex_data["planned_next_payday"] = new_planned_next.isoformat()
+                    ex_data["closed"] = False
+                    ex_data.setdefault("entries", []).extend(moved_entries or [])
+                    ex_data.setdefault("extra_incomes", []).extend(moved_extra_incomes or [])
+                    ex_data.setdefault("resisted", []).extend(moved_resisted or [])
+                    ex_data["last_saved_at"] = now_iso
+                    self._write_json(new_path, ex_data)
+            except (json.JSONDecodeError, OSError):
+                pass
+
+        self._period_bounds_cache[new_month] = (new_start_date, new_end_date)
+        self.last_active_month = new_month
+        self.active_period_start = new_start_date.isoformat()
+        self.active_period_end = new_end_date.isoformat()
+        self.planned_next_payday = new_planned_next.isoformat()
+        self.save_config()
+        return carryover
+
+    def check_month_rollover(self) -> Optional[Tuple[str, str]]:
+        """Check if the active payday period rolled over while the app is open."""
+        today = date.today()
+        planned_next = parse_iso_date(self.planned_next_payday)
+        if planned_next is None:
+            _, p_end = self.get_period_bounds(self.current_month)
+            planned_next = p_end + timedelta(days=1)
+
+        if today >= planned_next:
+            old_month = self.current_month
+            old_start, old_end = self.get_period_bounds(old_month)
+            new_s, new_e, new_next = period_bounds_for_date(today, self.salary_day)
+            new_key = period_key_for_start(new_s, self.salary_day)
+            old_label = format_period_label(old_start, old_end, lang=self.language, compact=True)
+            new_label = format_period_label(new_s, new_e, lang=self.language, compact=True)
+            self._rollover_month(
+                old_month,
+                new_key,
+                live_rollover=True,
+                old_end_date=old_end,
+                new_start_date=new_s,
+                new_end_date=new_e,
+                new_planned_next=new_next,
+            )
+            self.current_month = new_key
+            if not self.view_mode:
+                self.load_month(self.current_month)
+                self.sync_recurring_bills_for_current_month()
+            return old_label, new_label
+        return None
+
+    # --- Config Load & Save ---
+
+    def load_config(self):
+        known_keys = {
+            "default_salary",
+            "default_want_limit",
+            "work_hours_per_month",
+            "work_hours_mode",
+            "salary_day",
+            "active_period_start",
+            "active_period_end",
+            "planned_next_payday",
+            "currency",
+            "language",
+            "color_theme",
+            "theme_mode",
+            "ui_scale",
+            "mindful_check",
+            "recurring_bills_collapsed",
+            "extra_income_collapsed",
+            "recurring_groups",
+            "collapsed_recurring_groups",
+            "presets",
+            "wishlist",
+            "recurring_bills",
+            "sidebar_card_order",
+            "sidebar_card_heights",
+            "last_active_month",
+            "onboarding_completed",
+        }
+        if os.path.exists(self.config_path):
+            try:
+                with open(self.config_path, "r", encoding="utf-8") as f:
+                    cfg = json.load(f)
+                if isinstance(cfg, dict):
+                    self._extra_config_keys = {k: v for k, v in cfg.items() if k not in known_keys}
+                    self.default_salary = float(cfg.get("default_salary", 0.0) or 0.0)
+                    self.default_want_limit = float(cfg.get("default_want_limit", 0.0) or 0.0)
+                    try:
+                        wh = float(cfg.get("work_hours_per_month", WORK_HOURS_PER_MONTH))
+                        self.default_work_hours = wh if wh > 0 else WORK_HOURS_PER_MONTH
+                    except (TypeError, ValueError):
+                        self.default_work_hours = WORK_HOURS_PER_MONTH
+                    raw_wh_mode = cfg.get("work_hours_mode")
+                    if raw_wh_mode in WORK_HOURS_MODES:
+                        self.work_hours_mode = raw_wh_mode
+                    else:
+                        self.work_hours_mode = (
+                            "manual"
+                            if abs(self.default_work_hours - WORK_HOURS_PER_MONTH) > 1e-6
+                            else "auto"
+                        )
+                    self.salary_day = normalize_salary_day(cfg.get("salary_day", DEFAULT_SALARY_DAY))
+                    self.active_period_start = str(cfg.get("active_period_start", "") or "").strip()
+                    self.active_period_end = str(cfg.get("active_period_end", "") or "").strip()
+                    self.planned_next_payday = str(cfg.get("planned_next_payday", "") or "").strip()
+                    self.currency = cfg.get("currency", "€")
+                    if self.currency not in CURRENCIES:
+                        self.currency = "€"
+                    self.language = normalize_lang(cfg.get("language", "en"))
+                    raw_theme = cfg.get("color_theme", "classic")
+                    raw_theme = LEGACY_THEME_ALIASES.get(raw_theme, raw_theme)
+                    self.color_theme = raw_theme if raw_theme in COLOR_THEMES else "classic"
+                    raw_mode = cfg.get("theme_mode", COLOR_THEMES[self.color_theme]["default_appearance"])
+                    self.theme_mode = raw_mode if raw_mode in APPEARANCE_MODES else "System"
+                    self.ui_scale = normalize_ui_scale(cfg.get("ui_scale", UI_SCALE_DEFAULT))
+                    self.mindful_check = bool(cfg.get("mindful_check", True))
+                    self.recurring_bills_collapsed = bool(cfg.get("recurring_bills_collapsed", False))
+                    self.extra_income_collapsed = bool(cfg.get("extra_income_collapsed", False))
+                    raw_groups = cfg.get("recurring_groups", [])
+                    self.recurring_groups = (
+                        [str(g).strip() for g in raw_groups if str(g).strip()]
+                        if isinstance(raw_groups, list) else []
+                    )
+                    raw_collapsed_groups = cfg.get("collapsed_recurring_groups", [])
+                    self.collapsed_recurring_groups = (
+                        [str(g).strip() for g in raw_collapsed_groups if str(g).strip()]
+                        if isinstance(raw_collapsed_groups, list) else []
+                    )
+                    if "presets" in cfg and isinstance(cfg["presets"], list):
+                        self.presets = cfg["presets"]
+                    else:
+                        self.presets = copy.deepcopy(DEFAULT_PRESETS)
+                    self.wishlist = cfg.get("wishlist", []) if isinstance(cfg.get("wishlist"), list) else []
+                    self.recurring_bills = (
+                        cfg.get("recurring_bills", []) if isinstance(cfg.get("recurring_bills"), list) else []
+                    )
+                    self.savings_entries = (
+                        cfg.get("savings_entries", []) if isinstance(cfg.get("savings_entries"), list) else []
+                    )
+                    try:
+                        self.savings_goal = max(0.0, round(float(cfg.get("savings_goal", 0.0) or 0.0), 2))
+                    except (TypeError, ValueError):
+                        self.savings_goal = 0.0
+                    try:
+                        self.savings_apy = max(0.0, min(50.0, round(float(cfg.get("savings_apy", 4.0)), 2)))
+                    except (TypeError, ValueError):
+                        self.savings_apy = 4.0
+                    try:
+                        yr = int(cfg.get("savings_proj_years", 5))
+                        self.savings_proj_years = yr if yr in SAVINGS_HORIZONS else 5
+                    except (TypeError, ValueError):
+                        self.savings_proj_years = 5
+                    try:
+                        self.savings_proj_extra = max(0.0, round(float(cfg.get("savings_proj_extra", 100.0)), 2))
+                    except (TypeError, ValueError):
+                        self.savings_proj_extra = 100.0
+                    raw_order = cfg.get("sidebar_card_order")
+                    if isinstance(raw_order, list):
+                        valid = [k for k in raw_order if k in DEFAULT_SIDEBAR_CARD_ORDER]
+                        seen = set()
+                        dedup = [k for k in valid if not (k in seen or seen.add(k))]
+                        for k in DEFAULT_SIDEBAR_CARD_ORDER:
+                            if k not in seen:
+                                dedup.append(k)
+                        self.sidebar_card_order = dedup
+                    else:
+                        self.sidebar_card_order = list(DEFAULT_SIDEBAR_CARD_ORDER)
+                    raw_heights = cfg.get("sidebar_card_heights")
+                    self.sidebar_card_heights = raw_heights if isinstance(raw_heights, dict) else {}
+                    self.last_active_month = cfg.get("last_active_month", self.current_month)
+                    self.onboarding_completed = bool(cfg.get("onboarding_completed", True))
+                    self._normalize_config_items()
+                    return
+            except (json.JSONDecodeError, OSError, ValueError):
+                pass
+
+        self._extra_config_keys = {}
+        self.default_salary = 0.0
+        self.default_want_limit = 0.0
+        self.default_work_hours = WORK_HOURS_PER_MONTH
+        self.work_hours_mode = "auto"
+        self.salary_day = DEFAULT_SALARY_DAY
+        p_s, p_e, p_next = period_bounds_for_date(date.today(), self.salary_day)
+        self.active_period_start = p_s.isoformat()
+        self.active_period_end = p_e.isoformat()
+        self.planned_next_payday = p_next.isoformat()
+        self.currency = "€"
+        self.language = "en"
+        self.color_theme = "classic"
+        self.theme_mode = "System"
+        self.ui_scale = UI_SCALE_DEFAULT
+        self.mindful_check = True
+        self.recurring_bills_collapsed = False
+        self.extra_income_collapsed = False
+        self.recurring_groups = []
+        self.collapsed_recurring_groups = []
+        self.presets = copy.deepcopy(DEFAULT_PRESETS)
+        self.wishlist = []
+        self.recurring_bills = []
+        self.savings_entries = []
+        self.savings_goal = 0.0
+        self.savings_apy = 4.0
+        self.savings_proj_years = 5
+        self.savings_proj_extra = 100.0
+        self.sidebar_card_order = list(DEFAULT_SIDEBAR_CARD_ORDER)
+        self.sidebar_card_heights = {}
+        self.last_active_month = self.current_month
+        self.save_config()
+
+    def _normalize_config_items(self):
+        p_id = next_id(self.presets)
+        for preset in self.presets:
+            preset.setdefault("necessity", "Unnecessary")
+            preset.setdefault("type", "Everyday Expense")
+            preset.setdefault("category", "Other")
+            preset["price"] = round(float(preset.get("price", 0.0) or 0.0), 2)
+            if "id" not in preset:
+                preset["id"] = p_id
+                p_id += 1
+
+        seen_groups = set()
+        dedup_groups: List[str] = []
+        for g in self.recurring_groups:
+            gs = str(g).strip()
+            if gs and gs != UNGROUPED_REC_GROUP_KEY and gs not in seen_groups:
+                seen_groups.add(gs)
+                dedup_groups.append(gs)
+
+        b_id = next_id(self.recurring_bills)
+        for bill in self.recurring_bills:
+            bill.setdefault("necessity", "Essential")
+            bill.setdefault("category", "Housing")
+            bill.setdefault("comment", "")
+            bill.setdefault("end_date", "")
+            grp = str(bill.get("group", "") or "").strip()
+            if grp == UNGROUPED_REC_GROUP_KEY:
+                grp = ""
+            bill["group"] = grp
+            if grp and grp not in seen_groups:
+                seen_groups.add(grp)
+                dedup_groups.append(grp)
+            bill["price"] = round(float(bill.get("price", 0.0) or 0.0), 2)
+            if "id" not in bill:
+                bill["id"] = b_id
+                b_id += 1
+        self.recurring_groups = dedup_groups
+
+        seen_cg = set()
+        dedup_cg: List[str] = []
+        for g in self.collapsed_recurring_groups:
+            gs = str(g).strip()
+            if gs and gs not in seen_cg:
+                seen_cg.add(gs)
+                dedup_cg.append(gs)
+        self.collapsed_recurring_groups = dedup_cg
+
+        w_id = next_id(self.wishlist)
+        for w in self.wishlist:
+            w.setdefault("category", "Shopping")
+            w.setdefault("cooldown_hours", 48)
+            w["price"] = round(float(w.get("price", 0.0) or 0.0), 2)
+            if "id" not in w:
+                w["id"] = w_id
+                w_id += 1
+
+        s_id = next_id(self.savings_entries)
+        clean_savings: List[Dict[str, Any]] = []
+        for item in self.savings_entries:
+            if not isinstance(item, dict):
+                continue
+            try:
+                amt = round(float(item.get("amount", 0.0) or 0.0), 2)
+            except (TypeError, ValueError):
+                continue
+            if amt <= 0:
+                continue
+            etype = "withdraw" if str(item.get("type", "deposit")).lower() == "withdraw" else "deposit"
+            src = str(item.get("source", "General") or "General").strip()
+            if src not in SAVINGS_SOURCES:
+                src = "General"
+            d_str = str(item.get("date", "") or "").strip()
+            if parse_iso_date(d_str) is None:
+                d_str = date.today().isoformat()
+            eid = item.get("id")
+            if not isinstance(eid, int):
+                eid = s_id
+                s_id += 1
+            clean_savings.append({
+                "id": eid,
+                "date": d_str,
+                "type": etype,
+                "amount": amt,
+                "source": src,
+                "note": str(item.get("note", "") or "").strip(),
+                "period_key": str(item.get("period_key", "") or "").strip(),
+                **({"is_initial": True} if item.get("is_initial") else {}),
+            })
+        self.savings_entries = clean_savings
+
+    def save_config(self):
+        cfg: Dict[str, Any] = {
+            "default_salary": self.default_salary,
+            "default_want_limit": self.default_want_limit,
+            "work_hours_per_month": self.default_work_hours,
+            "work_hours_mode": self.work_hours_mode,
+            "salary_day": self.salary_day,
+            "active_period_start": self.active_period_start,
+            "active_period_end": self.active_period_end,
+            "planned_next_payday": self.planned_next_payday,
+            "currency": self.currency,
+            "language": self.language,
+            "color_theme": self.color_theme,
+            "theme_mode": self.theme_mode,
+            "ui_scale": self.ui_scale,
+            "mindful_check": self.mindful_check,
+            "recurring_bills_collapsed": self.recurring_bills_collapsed,
+            "extra_income_collapsed": self.extra_income_collapsed,
+            "recurring_groups": self.recurring_groups,
+            "collapsed_recurring_groups": self.collapsed_recurring_groups,
+            "presets": self.presets,
+            "wishlist": self.wishlist,
+            "recurring_bills": self.recurring_bills,
+            "savings_entries": self.savings_entries,
+            "savings_goal": self.savings_goal,
+            "savings_apy": self.savings_apy,
+            "savings_proj_years": self.savings_proj_years,
+            "savings_proj_extra": self.savings_proj_extra,
+            "sidebar_card_order": self.sidebar_card_order,
+            "sidebar_card_heights": self.sidebar_card_heights,
+            "last_active_month": self.last_active_month,
+            "onboarding_completed": bool(self.onboarding_completed),
+        }
+        for k, v in self._extra_config_keys.items():
+            if k not in cfg:
+                cfg[k] = v
+        self._write_json(self.config_path, cfg)
+
+    # --- Monthly Data Load & Save ---
+
+    def _apply_period_bounds_for_load(self, month_key: str, data: Optional[Dict[str, Any]]):
+        """Resolve and set (period_start, period_end, display_planned_next_payday) when loading a period."""
+        f_s = parse_iso_date(str(data.get("period_start", ""))) if isinstance(data, dict) else None
+        f_e = parse_iso_date(str(data.get("period_end", ""))) if isinstance(data, dict) else None
+        f_n = parse_iso_date(str(data.get("planned_next_payday", ""))) if isinstance(data, dict) else None
+
+        if not self.view_mode:
+            c_s = parse_iso_date(self.active_period_start)
+            c_e = parse_iso_date(self.active_period_end)
+            c_n = parse_iso_date(self.planned_next_payday)
+            if f_s is not None and f_e is not None:
+                p_s, p_e = f_s, f_e
+                p_n = f_n if (f_n is not None and f_n > p_e) else (p_e + timedelta(days=1))
+            elif c_s is not None and c_e is not None:
+                p_s, p_e = c_s, c_e
+                p_n = c_n if (c_n is not None and c_n > p_e) else (p_e + timedelta(days=1))
+            else:
+                p_s, p_e = month_bounds(month_key)
+                p_n = p_e + timedelta(days=1)
+            self.period_start = p_s
+            self.period_end = p_e
+            self.display_planned_next_payday = p_n
+            self.active_period_start = p_s.isoformat()
+            self.active_period_end = p_e.isoformat()
+            self.planned_next_payday = p_n.isoformat()
+        else:
+            if f_s is not None and f_e is not None:
+                p_s, p_e = f_s, f_e
+                p_n = f_n if (f_n is not None and f_n > p_e) else (p_e + timedelta(days=1))
+            else:
+                p_s, p_e = month_bounds(month_key)
+                p_n = p_e + timedelta(days=1)
+            self.period_start = p_s
+            self.period_end = p_e
+            self.display_planned_next_payday = p_n
+
+        self._period_bounds_cache[month_key] = (self.period_start, self.period_end)
+
+    def load_month(self, month_key: str):
+        """Load period data for month_key. If not current period, sets view_mode = True."""
+        self.active_display_month = month_key
+        self.view_mode = month_key != self.current_month
+
+        path = self.get_month_file_path(month_key)
+        self.viewed_file_path = path if self.view_mode else None
+        if os.path.exists(path):
+            try:
+                with open(path, "r", encoding="utf-8") as f:
+                    data = json.load(f)
+                if isinstance(data, dict):
+                    self._apply_period_bounds_for_load(month_key, data)
+                    self.salary = period_base_salary(data, self.default_salary)
+                    try:
+                        self.carryover = round(max(0.0, float(data.get("carryover", 0.0) or 0.0)), 2)
+                    except (TypeError, ValueError):
+                        self.carryover = 0.0
+                    self.is_initial_period = bool(data.get("is_initial_period", False))
+                    if not self.view_mode and self.work_hours_mode == "auto":
+                        self.work_hours_per_month = calc_auto_work_hours(self.get_workday_month())
+                    else:
+                        try:
+                            wh = float(data.get("work_hours_per_month", self.default_work_hours))
+                            self.work_hours_per_month = wh if wh > 0 else self.default_work_hours
+                        except (TypeError, ValueError):
+                            self.work_hours_per_month = self.default_work_hours
+                    self.want_limit = float(data.get("want_limit", self.default_want_limit) or 0.0)
+                    self.entries = data.get("entries", []) if isinstance(data.get("entries"), list) else []
+                    self.extra_incomes = (
+                        data.get("extra_incomes", []) if isinstance(data.get("extra_incomes"), list) else []
+                    )
+                    self.resisted = data.get("resisted", []) if isinstance(data.get("resisted"), list) else []
+                    self.dismissed_recurring_ids = [
+                        int(x) for x in data.get("dismissed_recurring_ids", [])
+                        if isinstance(x, (int, float, str)) and str(x).lstrip("-").isdigit()
+                    ]
+                    self._normalize_entries()
+                    return
+            except (json.JSONDecodeError, OSError, ValueError):
+                pass
+
+        # If file missing
+        self._apply_period_bounds_for_load(month_key, None)
+        self.salary = self.default_salary
+        self.carryover = 0.0
+        self.is_initial_period = False
+        self.work_hours_per_month = (
+            calc_auto_work_hours(self.get_workday_month())
+            if self.work_hours_mode == "auto"
+            else self.default_work_hours
+        )
+        self.want_limit = self.default_want_limit
+        self.entries = []
+        self.extra_incomes = []
+        self.resisted = []
+        self.dismissed_recurring_ids = []
+        if not self.view_mode and self.onboarding_completed:
+            self.save_current_month()
+
+    def open_file_in_view_mode(self, file_path: str, label_month: Optional[str] = None) -> Tuple[bool, str]:
+        """Load any saved monthly budget JSON file strictly in read-only View Mode."""
+        if not file_path or not os.path.exists(file_path):
+            return False, "not_found"
+        try:
+            with open(file_path, "r", encoding="utf-8") as f:
+                data = json.load(f)
+            if not isinstance(data, dict) or "entries" not in data:
+                return False, "Not a valid monthly budget file (missing 'entries')."
+        except Exception as err:
+            return False, str(err)
+
+        self.view_mode = True
+        self.viewed_file_path = file_path
+        self.active_display_month = label_month or str(data.get("month") or os.path.basename(file_path))
+        self._apply_period_bounds_for_load(self.active_display_month, data)
+
+        self.salary = period_base_salary(data)
+        try:
+            self.carryover = round(max(0.0, float(data.get("carryover", 0.0) or 0.0)), 2)
+        except (TypeError, ValueError):
+            self.carryover = 0.0
+        self.is_initial_period = bool(data.get("is_initial_period", False))
+        self.want_limit = float(data.get("want_limit", 0.0) or 0.0)
+        try:
+            wh = float(data.get("work_hours_per_month", self.default_work_hours))
+            self.work_hours_per_month = wh if wh > 0 else self.default_work_hours
+        except (TypeError, ValueError):
+            self.work_hours_per_month = self.default_work_hours
+        self.entries = list(data.get("entries", [])) if isinstance(data.get("entries"), list) else []
+        self.extra_incomes = (
+            list(data.get("extra_incomes", [])) if isinstance(data.get("extra_incomes"), list) else []
+        )
+        self.resisted = list(data.get("resisted", [])) if isinstance(data.get("resisted"), list) else []
+        self.dismissed_recurring_ids = []
+        self._normalize_entries()
+        return True, ""
+
+    def set_sidebar_card_order(self, order: List[str]):
+        """Persist validated sidebar KPI card order to budget_config.json."""
+        valid = [k for k in order if k in DEFAULT_SIDEBAR_CARD_ORDER]
+        seen = set()
+        dedup = [k for k in valid if not (k in seen or seen.add(k))]
+        for k in DEFAULT_SIDEBAR_CARD_ORDER:
+            if k not in seen:
+                dedup.append(k)
+        self.sidebar_card_order = dedup
+        self.save_config()
+
+    def set_sidebar_card_height(self, card_key: str, height: Optional[int]):
+        """Persist or clear custom sidebar KPI card height in budget_config.json."""
+        if card_key not in DEFAULT_SIDEBAR_CARD_ORDER:
+            return
+        if height is None:
+            self.sidebar_card_heights.pop(card_key, None)
+        else:
+            self.sidebar_card_heights[card_key] = max(72, min(260, int(round(height))))
+        self.save_config()
+
+    def _normalize_entries(self):
+        e_id = next_id(self.entries)
+        seen_ids = set()
+        for item in self.entries:
+            item.setdefault("necessity", "Essential")
+            if item["necessity"] not in NECESSITY_LEVELS:
+                item["necessity"] = "Essential"
+            item.setdefault("category", "Other")
+            item.setdefault("type", "Everyday Expense")
+            item.setdefault("comment", "")
+            item["price"] = round(float(item.get("price", 0.0) or 0.0), 2)
+            if item.get("recurring_id") is not None:
+                item["paid"] = bool(item.get("paid", False))
+            item_id = item.get("id")
+            if item_id is None or item_id in seen_ids:
+                item["id"] = e_id
+                e_id += 1
+            seen_ids.add(item["id"])
+
+        r_id = next_id(self.resisted)
+        seen_r = set()
+        for r in self.resisted:
+            r.setdefault("category", "Other")
+            r.setdefault("date", date.today().isoformat())
+            r["price"] = round(float(r.get("price", 0.0) or 0.0), 2)
+            rid = r.get("id")
+            if rid is None or rid in seen_r:
+                r["id"] = r_id
+                r_id += 1
+            seen_r.add(r["id"])
+
+        xi_id = next_id(self.extra_incomes)
+        seen_xi = set()
+        clean_xi: List[Dict[str, Any]] = []
+        for xi in self.extra_incomes:
+            if not isinstance(xi, dict):
+                continue
+            try:
+                amt = round(float(xi.get("amount", 0.0) or 0.0), 2)
+            except (TypeError, ValueError):
+                continue
+            if amt <= 0:
+                continue
+            tag = canon_income_tag(str(xi.get("tag", "Side Income") or "Side Income").strip())
+            if tag not in INCOME_TAGS:
+                tag = "Side Income"
+            d_str = str(xi.get("date", "") or "").strip()
+            if parse_iso_date(d_str) is None:
+                d_str = date.today().isoformat()
+            xid = xi.get("id")
+            if not isinstance(xid, int) or xid in seen_xi:
+                xid = xi_id
+                xi_id += 1
+            seen_xi.add(xid)
+            clean_xi.append({
+                "id": xid,
+                "date": d_str,
+                "amount": amt,
+                "tag": tag,
+                "comment": str(xi.get("comment", "") or "").strip(),
+            })
+        self.extra_incomes = clean_xi
+
+    def save_current_month(self, closed: bool = False):
+        if self.view_mode:
+            return
+        path = self.get_month_file_path(self.current_month)
+        now_iso = datetime.now().isoformat(timespec="seconds")
+        payload: Dict[str, Any] = {
+            "month": self.current_month,
+            "period_start": self.period_start.isoformat(),
+            "period_end": self.period_end.isoformat(),
+            "planned_next_payday": self.display_planned_next_payday.isoformat(),
+            "closed": bool(closed),
+            "last_saved_at": now_iso,
+            "salary": self.salary,
+            "base_salary": self.default_salary,
+            "carryover": self.carryover,
+            "is_initial_period": bool(self.is_initial_period),
+            "work_hours_per_month": self.work_hours_per_month,
+            "work_hours_mode": self.work_hours_mode,
+            "currency": self.currency,
+            "want_limit": self.want_limit,
+            "entries": self.entries,
+            "extra_incomes": self.extra_incomes,
+            "resisted": self.resisted,
+            "dismissed_recurring_ids": self.dismissed_recurring_ids,
+        }
+        if closed:
+            payload["closed_at"] = now_iso
+        self._write_json(path, payload)
+
+    def manual_save(self) -> Optional[str]:
+        if self.view_mode:
+            return None
+        self.save_current_month()
+        self.save_config()
+        return datetime.now().strftime("%H:%M:%S")
+
+    def complete_onboarding(
+        self,
+        remaining_money: float,
+        initial_savings: float = 0.0,
+        monthly_salary: float = 0.0,
+        salary_day: int = DEFAULT_SALARY_DAY,
+        currency: Optional[str] = None,
+        language: Optional[str] = None,
+    ) -> Tuple[date, date, date]:
+        """Configure first-start partial period from today until the day before next payday."""
+        today = date.today()
+        if currency in CURRENCIES:
+            self.currency = currency
+        if language is not None:
+            self.language = normalize_lang(language)
+
+        sd = normalize_salary_day(salary_day)
+        self.salary_day = sd
+
+        first_start = today
+        first_next = next_payday_after(today, sd)
+        first_end = first_next - timedelta(days=1)
+        first_key = (
+            first_start.strftime("%Y-%m")
+            if (sd == 1 and first_start.day == 1)
+            else first_start.isoformat()
+        )
+
+        # Clean up any empty placeholder month file if key changed
+        old_key = self.current_month
+        if old_key and old_key != first_key:
+            old_path = self.get_month_file_path(old_key)
+            if os.path.exists(old_path):
+                try:
+                    with open(old_path, "r", encoding="utf-8") as f:
+                        old_data = json.load(f)
+                    if (
+                        isinstance(old_data, dict)
+                        and not old_data.get("entries")
+                        and not old_data.get("extra_incomes")
+                        and not old_data.get("resisted")
+                    ):
+                        os.remove(old_path)
+                        self._period_bounds_cache.pop(old_key, None)
+                except (OSError, json.JSONDecodeError):
+                    pass
+
+        self.view_mode = False
+        self.current_month = first_key
+        self.active_display_month = first_key
+        self.last_active_month = first_key
+        self.period_start = first_start
+        self.period_end = first_end
+        self.display_planned_next_payday = first_next
+        self.active_period_start = first_start.isoformat()
+        self.active_period_end = first_end.isoformat()
+        self.planned_next_payday = first_next.isoformat()
+        self._period_bounds_cache[first_key] = (first_start, first_end)
+
+        self.salary = round(max(0.0, float(remaining_money or 0.0)), 2)
+        self.default_salary = round(max(0.0, float(monthly_salary or 0.0)), 2)
+        self.carryover = 0.0
+        self.is_initial_period = True
+        if self.work_hours_mode == "auto":
+            self.work_hours_per_month = calc_auto_work_hours(self.get_workday_month())
+
+        sav_amt = round(max(0.0, float(initial_savings or 0.0)), 2)
+        if sav_amt > 0:
+            self.savings_entries.insert(
+                0,
+                {
+                    "id": next_id(self.savings_entries),
+                    "date": today.isoformat(),
+                    "type": "deposit",
+                    "amount": sav_amt,
+                    "source": "General",
+                    "note": tr(self.language, "onboard_initial_savings_note"),
+                    "period_key": first_key,
+                    "is_initial": True,
+                },
+            )
+
+        self.onboarding_completed = True
+        self.save_current_month()
+        self.save_config()
+        self.sync_recurring_bills_for_current_month()
+        return first_start, first_end, first_next
+
+    def skip_onboarding(self):
+        """Mark onboarding complete without changing default period settings."""
+        self.onboarding_completed = True
+        self.save_current_month()
+        self.save_config()
+        self.sync_recurring_bills_for_current_month()
+
+    # --- Settings, Payday Period & Income Mutations ---
+
+    def set_salary(self, value: float):
+        if self.view_mode:
+            return
+        new_val = round(float(value), 2)
+        if abs(new_val - round(self.salary, 2)) < 0.01:
+            return
+        self.salary = new_val
+        if not (self.is_initial_period and self.default_salary > 0):
+            self.default_salary = self.salary
+        self.carryover = 0.0
+        self.save_current_month()
+        self.save_config()
+
+    def set_salary_day(self, day: int) -> Tuple[date, date, date]:
+        """Set payday day-of-month (1–31) and adjust the active period's planned end cleanly."""
+        sd = normalize_salary_day(day)
+        self.salary_day = sd
+        if self.view_mode:
+            self.save_config()
+            return self.period_start, self.period_end, self.display_planned_next_payday
+
+        today = date.today()
+        cand1 = clamped_payday(today.year, today.month, sd)
+        cand2 = add_months_payday(date(today.year, today.month, 1), 1, sd)
+
+        if cand1 > today and (
+            self.is_initial_period
+            or (cand1 - self.period_start).days >= 7
+            or self.period_start == date(today.year, today.month, 1)
+        ):
+            new_next = cand1
+        else:
+            new_next = cand2
+
+        new_end = new_next - timedelta(days=1)
+        new_start = self.period_start
+
+        # If currently on a calendar-month start (1st) and payday already passed this month,
+        # align start to this month's payday if no non-recurring entries exist before it.
+        if (
+            sd > 1
+            and self.period_start == date(today.year, today.month, 1)
+            and cand1 <= today
+        ):
+            has_earlier = any(
+                (parse_iso_date(str(e.get("date", ""))) or cand1) < cand1
+                for e in self.entries
+                if e.get("recurring_id") is None
+            )
+            if not has_earlier:
+                new_start = cand1
+
+        if new_end < new_start:
+            new_next = add_months_payday(new_start, 1, sd)
+            new_end = new_next - timedelta(days=1)
+
+        self.period_start = new_start
+        self.period_end = new_end
+        self.display_planned_next_payday = new_next
+        self.active_period_start = new_start.isoformat()
+        self.active_period_end = new_end.isoformat()
+        self.planned_next_payday = new_next.isoformat()
+        self._period_bounds_cache[self.current_month] = (new_start, new_end)
+
+        if self.work_hours_mode == "auto":
+            self.work_hours_per_month = calc_auto_work_hours(self.get_workday_month())
+
+        self.save_current_month()
+        self.save_config()
+        self.sync_recurring_bills_for_current_month()
+        return new_start, new_end, new_next
+
+    def preview_early_payday(self, early_date_str: str) -> Tuple[bool, Union[str, Dict[str, Any]]]:
+        """Validate an early payday date and compute exact close/start bounds without mutating state."""
+        if self.view_mode:
+            return False, tr(self.language, "toast_save_blocked_view")
+        early_dt = parse_iso_date((early_date_str or "").strip())
+        if early_dt is None:
+            return False, tr(self.language, "dlg_early_invalid_date")
+
+        cur_start = self.period_start
+        cur_next = self.display_planned_next_payday
+        same_day_initial = bool(self.is_initial_period and early_dt == cur_start)
+        if early_dt < cur_start or (early_dt == cur_start and not same_day_initial):
+            return False, tr(self.language, "dlg_early_too_early", start=cur_start.isoformat())
+        if early_dt > cur_next:
+            return False, tr(self.language, "dlg_early_too_late", planned=cur_next.isoformat())
+
+        new_start = early_dt
+        if self.is_initial_period:
+            cand_next = next_payday_after(early_dt, self.salary_day)
+            if (cand_next - early_dt).days < 14:
+                new_planned_next = add_months_payday(cand_next, 1, self.salary_day)
+            else:
+                new_planned_next = cand_next
+        else:
+            new_planned_next = add_months_payday(cur_next, 1, self.salary_day)
+        new_end = new_planned_next - timedelta(days=1)
+
+        if same_day_initial:
+            close_end = cur_start
+            moved_count = 0
+            carryover = round(max(0.0, float(self.salary) + self.carryover), 2)
+            new_salary = round(self.default_salary, 2)
+        else:
+            close_end = early_dt - timedelta(days=1)
+            moved_count = 0
+            stay_spent = 0.0
+            for e in self.entries:
+                e_dt = parse_iso_date(str(e.get("date", "")))
+                if e.get("recurring_id") is None and e_dt is not None and e_dt >= early_dt:
+                    moved_count += 1
+                else:
+                    stay_spent += float(e.get("price", 0.0) or 0.0)
+            stay_extra = 0.0
+            for xi in self.extra_incomes:
+                xi_dt = parse_iso_date(str(xi.get("date", "")))
+                if xi_dt is not None and xi_dt >= early_dt:
+                    moved_count += 1
+                else:
+                    stay_extra += max(0.0, float(xi.get("amount", 0.0) or 0.0))
+            carryover = round(max(0.0, float(self.salary) + self.carryover + stay_extra - stay_spent), 2)
+            new_salary = round(self.default_salary, 2)
+
+        return True, {
+            "early_date": early_dt,
+            "close_end": close_end,
+            "new_start": new_start,
+            "new_end": new_end,
+            "new_planned_next": new_planned_next,
+            "old_range": format_period_label(cur_start, close_end, lang=self.language, compact=False),
+            "new_range": format_period_label(new_start, new_end, lang=self.language, compact=False),
+            "old_range_compact": format_period_label(cur_start, close_end, lang=self.language, compact=True),
+            "new_range_compact": format_period_label(new_start, new_end, lang=self.language, compact=True),
+            "moved_count": moved_count,
+            "carryover": carryover,
+            "new_salary": new_salary,
+            "same_day_initial": same_day_initial,
+        }
+
+    def trigger_early_payday(self, early_date_str: str) -> Tuple[bool, Union[str, Tuple[str, str]]]:
+        """Close current period on (early_date - 1) and open the new period from early_date to (next_payday - 1)."""
+        ok, info = self.preview_early_payday(early_date_str)
+        if not ok or not isinstance(info, dict):
+            return False, str(info)
+
+        early_dt: date = info["early_date"]
+        close_end: date = info["close_end"]
+        new_start: date = info["new_start"]
+        new_end: date = info["new_end"]
+        new_planned_next: date = info["new_planned_next"]
+
+        if info.get("same_day_initial"):
+            old_key = self.current_month
+            old_path = self.get_month_file_path(old_key)
+            is_early = new_start.day != self.salary_day
+            new_key = period_key_for_start(new_start, self.salary_day, is_early=is_early)
+
+            self.is_initial_period = False
+            self.carryover = float(info["carryover"])
+            self.salary = float(info["new_salary"])
+            self.period_start = new_start
+            self.period_end = new_end
+            self.display_planned_next_payday = new_planned_next
+            self.current_month = new_key
+            self.active_display_month = new_key
+            self.last_active_month = new_key
+            self.active_period_start = new_start.isoformat()
+            self.active_period_end = new_end.isoformat()
+            self.planned_next_payday = new_planned_next.isoformat()
+            if self.work_hours_mode == "auto":
+                self.work_hours_per_month = calc_auto_work_hours(self.get_workday_month())
+            if new_key != old_key:
+                self._period_bounds_cache.pop(old_key, None)
+                if os.path.exists(old_path):
+                    try:
+                        os.remove(old_path)
+                    except OSError:
+                        pass
+            self._period_bounds_cache[new_key] = (new_start, new_end)
+            self.save_current_month()
+            self.save_config()
+            self.sync_recurring_bills_for_current_month()
+            return True, ("", info["new_range_compact"])
+
+        # Move non-recurring expenses, resisted items, & extra incomes dated >= early_dt into the new period
+        # so the closed period strictly ends on close_end with zero double-counting.
+        stay_entries: List[Dict[str, Any]] = []
+        moved_entries: List[Dict[str, Any]] = []
+        for e in self.entries:
+            e_dt = parse_iso_date(str(e.get("date", "")))
+            if e.get("recurring_id") is None and e_dt is not None and e_dt >= early_dt:
+                moved_entries.append(e)
+            else:
+                stay_entries.append(e)
+        self.entries = stay_entries
+
+        stay_extra_incomes: List[Dict[str, Any]] = []
+        moved_extra_incomes: List[Dict[str, Any]] = []
+        for xi in self.extra_incomes:
+            xi_dt = parse_iso_date(str(xi.get("date", "")))
+            if xi_dt is not None and xi_dt >= early_dt:
+                moved_extra_incomes.append(xi)
+            else:
+                stay_extra_incomes.append(xi)
+        self.extra_incomes = stay_extra_incomes
+
+        stay_resisted: List[Dict[str, Any]] = []
+        moved_resisted: List[Dict[str, Any]] = []
+        for r in self.resisted:
+            r_dt = parse_iso_date(str(r.get("date", "")))
+            if r_dt is not None and r_dt >= early_dt:
+                moved_resisted.append(r)
+            else:
+                stay_resisted.append(r)
+        self.resisted = stay_resisted
+
+        old_key = self.current_month
+        is_early = early_dt < self.display_planned_next_payday
+        new_key = period_key_for_start(new_start, self.salary_day, is_early=is_early)
+        if new_key == old_key:
+            new_key = new_start.isoformat()
+
+        self._rollover_month(
+            old_month=old_key,
+            new_month=new_key,
+            live_rollover=True,
+            old_end_date=close_end,
+            new_start_date=new_start,
+            new_end_date=new_end,
+            new_planned_next=new_planned_next,
+            moved_entries=moved_entries,
+            moved_resisted=moved_resisted,
+            moved_extra_incomes=moved_extra_incomes,
+        )
+        self.current_month = new_key
+        self.load_month(self.current_month)
+        self.sync_recurring_bills_for_current_month()
+        return True, (info["old_range_compact"], info["new_range_compact"])
+
+    def set_work_hours_mode(self, mode: str) -> float:
+        """Switch monthly work hours between 'auto' (Mon-Fri * 8h) and 'manual'."""
+        if self.view_mode or mode not in WORK_HOURS_MODES:
+            return self.work_hours_per_month
+        self.work_hours_mode = mode
+        if mode == "auto":
+            self.work_hours_per_month = calc_auto_work_hours(self.get_workday_month())
+        else:
+            self.work_hours_per_month = (
+                self.default_work_hours if self.default_work_hours > 0 else WORK_HOURS_PER_MONTH
+            )
+        self.save_current_month()
+        self.save_config()
+        return self.work_hours_per_month
+
+    def set_work_hours(self, value: Optional[float]) -> float:
+        """Set manual monthly work hours (0 < val <= 744). None resets to 168.0."""
+        if self.view_mode:
+            return self.work_hours_per_month
+        hours = WORK_HOURS_PER_MONTH if value is None else round(float(value), 2)
+        if hours <= 0 or hours > 744:
+            raise ValueError("Work hours must be between 0 and 744")
+        self.work_hours_mode = "manual"
+        self.work_hours_per_month = hours
+        self.default_work_hours = hours
+        self.save_current_month()
+        self.save_config()
+        return hours
+
+    def set_want_limit(self, value: float):
+        if self.view_mode:
+            return
+        self.want_limit = max(0.0, round(float(value), 2))
+        self.default_want_limit = self.want_limit
+        self.save_current_month()
+        self.save_config()
+
+    def set_currency(self, currency: str):
+        if currency in CURRENCIES:
+            self.currency = currency
+            self.save_config()
+            if not self.view_mode:
+                self.save_current_month()
+
+    def set_language(self, lang: str):
+        self.language = normalize_lang(lang)
+        self.save_config()
+
+    def set_color_theme(
+        self,
+        theme_key: str,
+        appearance_mode: Optional[str] = None,
+        apply_default_appearance: bool = False,
+    ):
+        if theme_key not in COLOR_THEMES:
+            theme_key = "classic"
+        self.color_theme = theme_key
+        if appearance_mode in APPEARANCE_MODES:
+            self.theme_mode = appearance_mode
+        elif apply_default_appearance:
+            self.theme_mode = COLOR_THEMES[theme_key]["default_appearance"]
+        self.save_config()
+
+    def set_theme_mode(self, mode: str):
+        if mode in APPEARANCE_MODES:
+            self.theme_mode = mode
+            self.save_config()
+
+    def set_ui_scale(self, scale: float) -> float:
+        target = normalize_ui_scale(scale)
+        if abs(target - self.ui_scale) >= 1e-4:
+            self.ui_scale = target
+            self.save_config()
+        return self.ui_scale
+
+    def set_mindful_check(self, enabled: bool):
+        self.mindful_check = bool(enabled)
+        self.save_config()
+
+    def set_recurring_bills_collapsed(self, collapsed: bool) -> bool:
+        target = bool(collapsed)
+        if target != self.recurring_bills_collapsed:
+            self.recurring_bills_collapsed = target
+            self.save_config()
+        return self.recurring_bills_collapsed
+
+    # --- Entry Mutations ---
+
+    def add_entry(self, entry_data: Dict[str, Any]) -> Dict[str, Any]:
+        """Add an entry at index 0 of the current month (matching budget_app.py)."""
+        new_entry: Dict[str, Any] = {
+            "id": next_id(self.entries),
+            "date": entry_data.get("date", date.today().isoformat()),
+            "description": entry_data.get("description", "").strip(),
+            "category": entry_data.get("category", "Other"),
+            "type": entry_data.get("type", "Everyday Expense"),
+            "necessity": entry_data.get("necessity", "Essential"),
+            "price": round(float(entry_data.get("price", 0.0)), 2),
+            "comment": entry_data.get("comment", "").strip(),
+        }
+        if entry_data.get("recurring_id") is not None:
+            new_entry["recurring_id"] = entry_data["recurring_id"]
+            new_entry["paid"] = bool(entry_data.get("paid", False))
+            new_entry["recurring_group"] = str(entry_data.get("recurring_group", "") or "").strip()
+        self.entries.insert(0, new_entry)
+        self.save_current_month()
+        return new_entry
+
+    def update_entry(self, entry_id: int, entry_data: Dict[str, Any]) -> bool:
+        """Update an existing entry."""
+        for item in self.entries:
+            if item.get("id") == entry_id:
+                item["date"] = entry_data.get("date", item["date"])
+                item["description"] = entry_data.get("description", item["description"]).strip()
+                item["category"] = entry_data.get("category", item["category"])
+                item["type"] = entry_data.get("type", item["type"])
+                item["necessity"] = entry_data.get("necessity", item["necessity"])
+                item["price"] = round(float(entry_data.get("price", item["price"])), 2)
+                item["comment"] = entry_data.get("comment", item.get("comment", "")).strip()
+                self.save_current_month()
+                return True
+        return False
+
+    def delete_entry(self, entry_id: int) -> Optional[Dict[str, Any]]:
+        """Delete an entry. If it was a recurring entry, mark its recurring_id dismissed for this month."""
+        target = next((e for e in self.entries if e.get("id") == entry_id), None)
+        if not target:
+            return None
+        rec_id = target.get("recurring_id")
+        if rec_id is not None and rec_id not in self.dismissed_recurring_ids:
+            self.dismissed_recurring_ids.append(rec_id)
+        self.entries = [e for e in self.entries if e.get("id") != entry_id]
+        self.save_current_month()
+        return target
+
+    def toggle_recurring_entry_paid(self, entry_id: int) -> Optional[Dict[str, Any]]:
+        """Toggle the paid flag on a recurring bill entry."""
+        if self.view_mode:
+            return None
+        target = next((e for e in self.entries if e.get("id") == entry_id), None)
+        if not target or target.get("recurring_id") is None:
+            return None
+        target["paid"] = not bool(target.get("paid", False))
+        self.save_current_month()
+        return target
+
+    # --- Recurring Bills & Auto-Sync ---
+
+    def sync_recurring_bills_for_current_month(self, force_restore_dismissed: bool = False) -> int:
+        """Auto-sync active recurring bills into current month's entries (matching budget_app.py)."""
+        if self.view_mode:
+            return 0
+        if force_restore_dismissed:
+            self.dismissed_recurring_ids = []
+
+        existing_by_rec: Dict[int, Dict[str, Any]] = {}
+        for entry in self.entries:
+            rid = entry.get("recurring_id")
+            if rid is not None and rid not in existing_by_rec:
+                existing_by_rec[rid] = entry
+
+        added = 0
+        changed = False
+        for bill in self.recurring_bills:
+            bid = bill.get("id")
+            if bid is None:
+                continue
+            if not is_recurring_bill_active(bill, self.current_month, self.period_start, self.period_end):
+                continue
+            if bid in self.dismissed_recurring_ids:
+                continue
+
+            b_date = billing_date_for_month(bill.get("start_date", ""), self.current_month, self.period_start, self.period_end)
+            b_price = round(float(bill.get("price", 0.0)), 2)
+            b_desc = bill.get("description", "")
+            b_cat = bill.get("category", "Housing")
+            b_nec = bill.get("necessity", "Essential")
+            b_comm = bill.get("comment", "")
+            b_group = str(bill.get("group", "") or "").strip()
+
+            if bid in existing_by_rec:
+                entry = existing_by_rec[bid]
+                updates = {
+                    "description": b_desc,
+                    "price": b_price,
+                    "category": b_cat,
+                    "necessity": b_nec,
+                    "comment": b_comm,
+                    "date": b_date,
+                    "recurring_group": b_group,
+                }
+                for k, v in updates.items():
+                    if entry.get(k) != v:
+                        entry[k] = v
+                        changed = True
+                if "paid" not in entry:
+                    entry["paid"] = False
+                    changed = True
+            else:
+                new_entry = {
+                    "id": next_id(self.entries),
+                    "date": b_date,
+                    "description": b_desc,
+                    "category": b_cat,
+                    "type": "Monthly Bill",
+                    "necessity": b_nec,
+                    "price": b_price,
+                    "comment": b_comm,
+                    "recurring_id": bid,
+                    "recurring_group": b_group,
+                    "paid": False,
+                }
+                self.entries.insert(0, new_entry)
+                existing_by_rec[bid] = new_entry
+                added += 1
+                changed = True
+
+        if changed or force_restore_dismissed:
+            self.save_current_month()
+        return added
+
+    def add_recurring_bill(self, bill_data: Dict[str, Any]) -> Dict[str, Any]:
+        grp = str(bill_data.get("group", "") or "").strip()
+        if grp == UNGROUPED_REC_GROUP_KEY:
+            grp = ""
+        if grp and grp not in self.recurring_groups:
+            self.recurring_groups.append(grp)
+        bill = {
+            "id": next_id(self.recurring_bills),
+            "description": bill_data.get("description", "").strip(),
+            "price": round(float(bill_data.get("price", 0.0)), 2),
+            "category": bill_data.get("category", "Housing"),
+            "necessity": bill_data.get("necessity", "Essential"),
+            "start_date": bill_data.get("start_date", date.today().isoformat()).strip(),
+            "end_date": bill_data.get("end_date", "").strip(),
+            "comment": bill_data.get("comment", "").strip(),
+            "group": grp,
+        }
+        self.recurring_bills.insert(0, bill)
+        self.save_config()
+        self.sync_recurring_bills_for_current_month()
+        return bill
+
+    def update_recurring_bill(self, bill_id: int, bill_data: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+        target = next((b for b in self.recurring_bills if b.get("id") == bill_id), None)
+        if not target:
+            return None
+        target["description"] = bill_data.get("description", target["description"]).strip()
+        target["price"] = round(float(bill_data.get("price", target["price"])), 2)
+        target["category"] = bill_data.get("category", target["category"])
+        target["necessity"] = bill_data.get("necessity", target["necessity"])
+        target["start_date"] = bill_data.get("start_date", target["start_date"]).strip()
+        target["end_date"] = bill_data.get("end_date", "").strip()
+        target["comment"] = bill_data.get("comment", "").strip()
+        if "group" in bill_data:
+            grp = str(bill_data.get("group", "") or "").strip()
+            if grp == UNGROUPED_REC_GROUP_KEY:
+                grp = ""
+            target["group"] = grp
+            if grp and grp not in self.recurring_groups:
+                self.recurring_groups.append(grp)
+
+        if not self.view_mode and not is_recurring_bill_active(target, self.current_month, self.period_start, self.period_end):
+            before = len(self.entries)
+            self.entries = [e for e in self.entries if e.get("recurring_id") != bill_id]
+            if len(self.entries) != before:
+                self.save_current_month()
+
+        self.save_config()
+        self.sync_recurring_bills_for_current_month()
+        return target
+
+    def has_recurring_entry_in_month(self, bill_id: int) -> bool:
+        return any(e.get("recurring_id") == bill_id for e in self.entries)
+
+    def delete_recurring_bill(self, bill_id: int, remove_from_month: bool = False) -> Optional[Dict[str, Any]]:
+        target = next((b for b in self.recurring_bills if b.get("id") == bill_id), None)
+        if not target:
+            return None
+        self.recurring_bills = [b for b in self.recurring_bills if b.get("id") != bill_id]
+        self.save_config()
+        if remove_from_month and not self.view_mode:
+            before = len(self.entries)
+            self.entries = [e for e in self.entries if e.get("recurring_id") != bill_id]
+            if len(self.entries) != before:
+                self.save_current_month()
+        return target
+
+    def is_bill_logged_this_month(self, bill_id: int) -> bool:
+        return self.has_recurring_entry_in_month(bill_id)
+
+    def log_recurring_bill_to_month(self, bill_id: int) -> Optional[Dict[str, Any]]:
+        bill = next((b for b in self.recurring_bills if b.get("id") == bill_id), None)
+        if not bill or self.view_mode:
+            return None
+        if bill_id in self.dismissed_recurring_ids:
+            self.dismissed_recurring_ids = [x for x in self.dismissed_recurring_ids if x != bill_id]
+        b_date = billing_date_for_month(bill.get("start_date", ""), self.active_display_month, self.period_start, self.period_end)
+        return self.add_entry({
+            "date": b_date,
+            "description": bill.get("description", ""),
+            "category": bill.get("category", "Housing"),
+            "type": "Monthly Bill",
+            "necessity": bill.get("necessity", "Essential"),
+            "price": bill.get("price", 0.0),
+            "comment": bill.get("comment", ""),
+            "recurring_id": bill["id"],
+            "recurring_group": str(bill.get("group", "") or "").strip(),
+            "paid": False,
+        })
+
+    # --- Recurring Bill Folders / Groups ---
+
+    def get_entry_recurring_group(self, entry: Dict[str, Any]) -> str:
+        """Resolve the folder name for a recurring transaction entry (live bill lookup with archived fallback)."""
+        rid = entry.get("recurring_id")
+        if rid is not None:
+            for bill in self.recurring_bills:
+                if bill.get("id") == rid:
+                    return str(bill.get("group", "") or "").strip()
+        grp = str(entry.get("recurring_group", "") or "").strip()
+        return "" if grp == UNGROUPED_REC_GROUP_KEY else grp
+
+    def is_recurring_group_collapsed(self, group_key: str) -> bool:
+        return group_key in self.collapsed_recurring_groups
+
+    def toggle_recurring_group_collapsed(self, group_key: str) -> bool:
+        """Toggle collapsed state for a recurring bill folder and persist in config."""
+        if not group_key:
+            group_key = UNGROUPED_REC_GROUP_KEY
+        if group_key in self.collapsed_recurring_groups:
+            self.collapsed_recurring_groups = [g for g in self.collapsed_recurring_groups if g != group_key]
+            collapsed = False
+        else:
+            self.collapsed_recurring_groups.append(group_key)
+            collapsed = True
+        self.save_config()
+        return collapsed
+
+    def count_bills_in_group(self, name: str) -> int:
+        return sum(1 for b in self.recurring_bills if str(b.get("group", "") or "").strip() == name)
+
+    def add_recurring_group(self, name: str) -> bool:
+        clean = str(name or "").strip()
+        if not clean or clean == UNGROUPED_REC_GROUP_KEY:
+            return False
+        if any(g.lower() == clean.lower() for g in self.recurring_groups):
+            return False
+        self.recurring_groups.append(clean)
+        self.save_config()
+        return True
+
+    def rename_recurring_group(self, old_name: str, new_name: str) -> bool:
+        old_clean = str(old_name or "").strip()
+        new_clean = str(new_name or "").strip()
+        if not old_clean or not new_clean or new_clean == UNGROUPED_REC_GROUP_KEY:
+            return False
+        if old_clean not in self.recurring_groups:
+            return False
+        if old_clean == new_clean:
+            return True
+        if any(g.lower() == new_clean.lower() and g != old_clean for g in self.recurring_groups):
+            return False
+
+        self.recurring_groups = [new_clean if g == old_clean else g for g in self.recurring_groups]
+        self.collapsed_recurring_groups = [
+            new_clean if g == old_clean else g for g in self.collapsed_recurring_groups
+        ]
+        for bill in self.recurring_bills:
+            if str(bill.get("group", "") or "").strip() == old_clean:
+                bill["group"] = new_clean
+        month_changed = False
+        if not self.view_mode:
+            for entry in self.entries:
+                if str(entry.get("recurring_group", "") or "").strip() == old_clean:
+                    entry["recurring_group"] = new_clean
+                    month_changed = True
+        self.save_config()
+        if month_changed:
+            self.save_current_month()
+        return True
+
+    def delete_recurring_group(self, name: str) -> bool:
+        clean = str(name or "").strip()
+        if not clean or clean not in self.recurring_groups:
+            return False
+        self.recurring_groups = [g for g in self.recurring_groups if g != clean]
+        self.collapsed_recurring_groups = [g for g in self.collapsed_recurring_groups if g != clean]
+        for bill in self.recurring_bills:
+            if str(bill.get("group", "") or "").strip() == clean:
+                bill["group"] = ""
+        month_changed = False
+        if not self.view_mode:
+            for entry in self.entries:
+                if str(entry.get("recurring_group", "") or "").strip() == clean:
+                    entry["recurring_group"] = ""
+                    month_changed = True
+        self.save_config()
+        if month_changed:
+            self.save_current_month()
+        return True
+
+    def bucket_recurring_items(
+        self,
+        items: List[Dict[str, Any]],
+        is_entries: bool = True,
+    ) -> Tuple[bool, List[Tuple[str, str, List[Dict[str, Any]]]]]:
+        """Group recurring entries or bill definitions by folder in configured order.
+
+        Returns (has_named_groups, buckets) where each bucket is (group_key, group_name, items_list).
+        For ungrouped items, group_key == UNGROUPED_REC_GROUP_KEY and group_name == "".
+        """
+        by_group: Dict[str, List[Dict[str, Any]]] = {}
+        extra_order: List[str] = []
+        has_named = False
+        for item in items:
+            grp = (
+                self.get_entry_recurring_group(item)
+                if is_entries
+                else str(item.get("group", "") or "").strip()
+            )
+            if grp == UNGROUPED_REC_GROUP_KEY:
+                grp = ""
+            if grp:
+                has_named = True
+                if grp not in self.recurring_groups and grp not in extra_order:
+                    extra_order.append(grp)
+            by_group.setdefault(grp, []).append(item)
+
+        if not has_named:
+            return False, []
+
+        buckets: List[Tuple[str, str, List[Dict[str, Any]]]] = []
+        for g in self.recurring_groups:
+            if g in by_group:
+                buckets.append((g, g, by_group[g]))
+        for g in extra_order:
+            if g in by_group:
+                buckets.append((g, g, by_group[g]))
+        if "" in by_group:
+            buckets.append((UNGROUPED_REC_GROUP_KEY, "", by_group[""]))
+        return True, buckets
+
+    # --- Presets CRUD ---
+
+    def add_preset(self, preset_data: Dict[str, Any]) -> Dict[str, Any]:
+        label = (preset_data.get("label") or "").strip()
+        desc = (preset_data.get("description") or "").strip()
+        if not label:
+            label = desc
+        if not desc:
+            desc = label
+        preset = {
+            "id": next_id(self.presets),
+            "label": label,
+            "description": desc,
+            "price": round(float(preset_data.get("price", 0.0) or 0.0), 2),
+            "category": preset_data.get("category", "Other"),
+            "type": preset_data.get("type", "Everyday Expense"),
+            "necessity": preset_data.get("necessity", "Unnecessary"),
+        }
+        self.presets.append(preset)
+        self.save_config()
+        return preset
+
+    def update_preset(self, preset_id: int, preset_data: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+        target = next((p for p in self.presets if p.get("id") == preset_id), None)
+        if not target:
+            return None
+        label = (preset_data.get("label") or "").strip()
+        desc = (preset_data.get("description") or "").strip()
+        if not label:
+            label = desc
+        if not desc:
+            desc = label
+        target["label"] = label
+        target["description"] = desc
+        target["price"] = round(float(preset_data.get("price", 0.0) or 0.0), 2)
+        target["category"] = preset_data.get("category", target.get("category", "Other"))
+        target["type"] = preset_data.get("type", target.get("type", "Everyday Expense"))
+        target["necessity"] = preset_data.get("necessity", target.get("necessity", "Unnecessary"))
+        self.save_config()
+        return target
+
+    def delete_preset(self, preset_id: int) -> bool:
+        before = len(self.presets)
+        self.presets = [p for p in self.presets if p.get("id") != preset_id]
+        if len(self.presets) != before:
+            self.save_config()
+            return True
+        return False
+
+    def restore_default_presets(self):
+        self.presets = copy.deepcopy(DEFAULT_PRESETS)
+        self.save_config()
+
+    def save_form_as_preset(self, desc: str, price: float, category: str, entry_type: str, necessity: str) -> Dict[str, Any]:
+        return self.add_preset({
+            "label": f"⭐ {desc.strip()[:20]}",
+            "description": desc.strip(),
+            "price": max(0.0, round(float(price), 2)),
+            "category": category,
+            "type": entry_type,
+            "necessity": necessity,
+        })
+
+    # --- Wishlist & Resisted ---
+
+    def add_wishlist_item(self, item_data: Dict[str, Any]) -> Dict[str, Any]:
+        item = {
+            "id": next_id(self.wishlist),
+            "description": item_data.get("description", "").strip(),
+            "price": round(float(item_data.get("price", 0.0)), 2),
+            "category": item_data.get("category", "Shopping"),
+            "created_at": datetime.now().isoformat(timespec="seconds"),
+            "cooldown_hours": int(item_data.get("cooldown_hours", 48)),
+        }
+        self.wishlist.insert(0, item)
+        self.save_config()
+        return item
+
+    def delete_wishlist_item(self, item_id: int) -> bool:
+        before = len(self.wishlist)
+        self.wishlist = [w for w in self.wishlist if w.get("id") != item_id]
+        if len(self.wishlist) != before:
+            self.save_config()
+            return True
+        return False
+
+    def log_resisted_impulse(
+        self,
+        description: str,
+        price: float,
+        category: str = "Shopping",
+        wishlist_id: Optional[int] = None,
+    ) -> Dict[str, Any]:
+        """Record an avoided impulse purchase (inserted at index 0, matching budget_app.py)."""
+        res_item = {
+            "id": next_id(self.resisted),
+            "date": date.today().isoformat(),
+            "description": description.strip(),
+            "category": category,
+            "price": round(float(price), 2),
+        }
+        self.resisted.insert(0, res_item)
+        if wishlist_id is not None:
+            self.delete_wishlist_item(wishlist_id)
+        self.save_current_month()
+        return res_item
+
+    def delete_resisted_item(self, resisted_id: int) -> bool:
+        before = len(self.resisted)
+        self.resisted = [r for r in self.resisted if r.get("id") != resisted_id]
+        if len(self.resisted) != before:
+            self.save_current_month()
+            return True
+        return False
+
+    # --- Additional / Side Income (stored separately per period, added to period totals) ---
+
+    def get_extra_income_total(self) -> float:
+        return sum_extra_incomes(self.extra_incomes)
+
+    def get_effective_income(self) -> float:
+        return round(float(self.salary) + self.carryover + self.get_extra_income_total(), 2)
+
+    def set_extra_income_collapsed(self, collapsed: bool):
+        self.extra_income_collapsed = bool(collapsed)
+        self.save_config()
+
+    def add_extra_income(
+        self,
+        amount: float,
+        tag: str = "Side Income",
+        comment: str = "",
+        entry_date: Optional[str] = None,
+    ) -> Optional[Dict[str, Any]]:
+        if self.view_mode:
+            return None
+        amt = round(float(amount), 2)
+        if amt <= 0:
+            return None
+        c_tag = canon_income_tag(str(tag or "Side Income").strip())
+        if c_tag not in INCOME_TAGS:
+            c_tag = "Side Income"
+        d_str = str(entry_date or "").strip()
+        if parse_iso_date(d_str) is None:
+            today = date.today()
+            if self.period_start <= today <= self.period_end:
+                d_str = today.isoformat()
+            else:
+                d_str = self.period_start.isoformat()
+        item: Dict[str, Any] = {
+            "id": next_id(self.extra_incomes),
+            "date": d_str,
+            "amount": amt,
+            "tag": c_tag,
+            "comment": str(comment or "").strip(),
+        }
+        self.extra_incomes.append(item)
+        self.save_current_month()
+        return item
+
+    def update_extra_income(
+        self,
+        item_id: int,
+        amount: float,
+        tag: str = "Side Income",
+        comment: str = "",
+        entry_date: Optional[str] = None,
+    ) -> Optional[Dict[str, Any]]:
+        if self.view_mode:
+            return None
+        amt = round(float(amount), 2)
+        if amt <= 0:
+            return None
+        c_tag = canon_income_tag(str(tag or "Side Income").strip())
+        if c_tag not in INCOME_TAGS:
+            c_tag = "Side Income"
+        for item in self.extra_incomes:
+            if item.get("id") == item_id:
+                item["amount"] = amt
+                item["tag"] = c_tag
+                item["comment"] = str(comment or "").strip()
+                d_str = str(entry_date or "").strip()
+                if parse_iso_date(d_str) is not None:
+                    item["date"] = d_str
+                self.save_current_month()
+                return item
+        return None
+
+    def delete_extra_income(self, item_id: int) -> Optional[Dict[str, Any]]:
+        if self.view_mode:
+            return None
+        for idx, item in enumerate(self.extra_incomes):
+            if item.get("id") == item_id:
+                removed = self.extra_incomes.pop(idx)
+                self.save_current_month()
+                return removed
+        return None
+
+    # --- Exact Formulas (synced with budget_app.py) ---
+
+    def calculate_daily_budget(self, exclude_entry_id: Optional[int] = None) -> Dict[str, Any]:
+        """Exact daily budget calculation matching budget_app.py:_calculate_daily_budget."""
+        bills_total = 0.0
+        other_total = 0.0
+        seen_rec_ids = set()
+
+        for e in self.entries:
+            if exclude_entry_id is not None and e.get("id") == exclude_entry_id:
+                continue
+            price = float(e.get("price", 0.0))
+            rid = e.get("recurring_id")
+            if rid is not None:
+                seen_rec_ids.add(rid)
+            if e.get("type") == "Monthly Bill" or rid is not None:
+                bills_total += price
+            else:
+                other_total += price
+
+        if not self.view_mode:
+            for bill in self.recurring_bills:
+                bid = bill.get("id")
+                if bid is None or bid in seen_rec_ids or bid in self.dismissed_recurring_ids:
+                    continue
+                if is_recurring_bill_active(bill, self.current_month, self.period_start, self.period_end):
+                    bills_total += round(float(bill.get("price", 0.0)), 2)
+
+        total_committed = bills_total + other_total
+        eff_income = self.get_effective_income()
+        remaining = eff_income - total_committed
+
+        if self.view_mode:
+            days_left = max(1, (self.period_end - self.period_start).days + 1)
+        else:
+            today = date.today()
+            eff_today = max(today, self.period_start)
+            days_left = max(1, (self.period_end - eff_today).days + 1)
+
+        daily_budget = (remaining / days_left) if eff_income > 0 else 0.0
+        return {
+            "bills_total": bills_total,
+            "other_total": other_total,
+            "total_committed": total_committed,
+            "remaining": remaining,
+            "days_left": days_left,
+            "daily_budget": daily_budget,
+        }
+
+    # --- Standalone Savings Vault (carries over across all periods) ---
+
+    def get_savings_balance(self) -> float:
+        total = 0.0
+        for item in self.savings_entries:
+            amt = float(item.get("amount", 0.0) or 0.0)
+            if item.get("type") == "withdraw":
+                total -= amt
+            else:
+                total += amt
+        return round(total, 2)
+
+    def add_savings_entry(
+        self,
+        entry_type: str,
+        amount: float,
+        date_str: str = "",
+        note: str = "",
+        source: str = "General",
+    ) -> Dict[str, Any]:
+        amt = round(float(amount), 2)
+        if amt <= 0:
+            raise ValueError("Savings amount must be positive")
+        etype = "withdraw" if str(entry_type).lower() == "withdraw" else "deposit"
+        if etype == "withdraw":
+            bal = self.get_savings_balance()
+            if amt > bal + 1e-6:
+                raise ValueError("Insufficient savings balance")
+        d_clean = str(date_str or "").strip()
+        if parse_iso_date(d_clean) is None:
+            d_clean = date.today().isoformat()
+        src = str(source or "General").strip()
+        if src not in SAVINGS_SOURCES:
+            src = "General"
+        item = {
+            "id": next_id(self.savings_entries),
+            "date": d_clean,
+            "type": etype,
+            "amount": amt,
+            "source": src,
+            "note": str(note or "").strip(),
+            "period_key": self.current_month,
+        }
+        self.savings_entries.append(item)
+        self.save_config()
+        return item
+
+    def delete_savings_entry(self, entry_id: int) -> Optional[Dict[str, Any]]:
+        removed = None
+        remaining = []
+        for item in self.savings_entries:
+            if item.get("id") == entry_id and removed is None:
+                removed = item
+            else:
+                remaining.append(item)
+        if removed is not None:
+            self.savings_entries = remaining
+            self.save_config()
+        return removed
+
+    def set_savings_goal(self, goal: float):
+        self.savings_goal = max(0.0, round(float(goal or 0.0), 2))
+        self.save_config()
+
+    def set_savings_projection_prefs(
+        self,
+        apy: Optional[float] = None,
+        years: Optional[int] = None,
+        extra: Optional[float] = None,
+    ):
+        changed = False
+        if apy is not None:
+            new_apy = max(0.0, min(50.0, round(float(apy), 2)))
+            if abs(new_apy - self.savings_apy) > 1e-6:
+                self.savings_apy = new_apy
+                changed = True
+        if years is not None:
+            yr = int(years)
+            if yr in SAVINGS_HORIZONS and yr != self.savings_proj_years:
+                self.savings_proj_years = yr
+                changed = True
+        if extra is not None:
+            new_ex = max(0.0, round(float(extra), 2))
+            if abs(new_ex - self.savings_proj_extra) > 1e-6:
+                self.savings_proj_extra = new_ex
+                changed = True
+        if changed:
+            self.save_config()
+
+    def _estimate_monthly_essential_cost(self) -> float:
+        """Estimate monthly essential baseline from current period's essential expenses or active recurring essential bills."""
+        ess_entries = sum(
+            float(e.get("price", 0.0) or 0.0)
+            for e in self.entries
+            if e.get("necessity", "Essential") == "Essential"
+        )
+        if ess_entries > 0:
+            return round(ess_entries, 2)
+        ess_bills = sum(
+            float(b.get("price", 0.0) or 0.0)
+            for b in self.recurring_bills
+            if b.get("necessity", "Essential") == "Essential"
+        )
+        return round(ess_bills, 2)
+
+    def get_savings_stats(self, ref_date: Optional[date] = None) -> Dict[str, Any]:
+        return compute_savings_stats(
+            self.savings_entries,
+            monthly_essential_cost=self._estimate_monthly_essential_cost(),
+            savings_goal=self.savings_goal,
+            annual_rate_pct=self.savings_apy,
+            ref_date=ref_date,
+        )
+
+    def compute_summary(self) -> Dict[str, Any]:
+        """Compute all aggregates for KPI cards, charts, and 6 Smart Insights."""
+        bills_total = 0.0
+        everyday_total = 0.0
+        essential_total = 0.0
+        want_total = 0.0
+        everyday_essential = 0.0
+        everyday_want = 0.0
+        category_totals: Dict[str, float] = {}
+        want_by_category: Dict[str, float] = {}
+        daily_totals: Dict[str, float] = {}
+
+        for e in self.entries:
+            price = float(e.get("price", 0.0))
+            cat = e.get("category", "Other")
+            typ = e.get("type", "Everyday Expense")
+            nec = e.get("necessity", "Essential")
+            dt = e.get("date", "")
+
+            if typ == "Monthly Bill":
+                bills_total += price
+            elif typ == "Everyday Expense":
+                everyday_total += price
+
+            if nec == "Unnecessary":
+                want_total += price
+                if price > 0:
+                    want_by_category[cat] = want_by_category.get(cat, 0.0) + price
+                if typ == "Everyday Expense":
+                    everyday_want += price
+            else:
+                essential_total += price
+                if typ == "Everyday Expense":
+                    everyday_essential += price
+
+            if price > 0:
+                category_totals[cat] = category_totals.get(cat, 0.0) + price
+            if dt:
+                daily_totals[dt] = daily_totals.get(dt, 0.0) + price
+
+        total_spent = essential_total + want_total
+        extra_income_total = self.get_extra_income_total()
+        effective_income = round(float(self.salary) + self.carryover + extra_income_total, 2)
+        remaining_salary = effective_income - total_spent
+        remaining_wants = (self.want_limit - want_total) if self.want_limit > 0 else 0.0
+        total_resisted = sum(float(r.get("price", 0.0)) for r in self.resisted)
+        net_savings = max(0.0, effective_income - (bills_total + everyday_essential + everyday_want))
+
+        hours_base = self.work_hours_per_month if self.work_hours_per_month > 0 else WORK_HOURS_PER_MONTH
+        rate_salary = self.default_salary if (self.is_initial_period and self.default_salary > 0) else self.salary
+        hourly_rate = (rate_salary / hours_base) if rate_salary > 0 else 0.0
+
+        daily_stats = self.calculate_daily_budget()
+        days_left = daily_stats["days_left"]
+
+        burn_raw_pct = ((total_spent / effective_income) * 100.0) if effective_income > 0 else 0.0
+        burn_clamped = min(1.0, max(0.0, total_spent / effective_income)) if effective_income > 0 else 0.0
+
+        savings_stats = compute_savings_stats(
+            self.savings_entries,
+            monthly_essential_cost=essential_total if essential_total > 0 else self._estimate_monthly_essential_cost(),
+            savings_goal=self.savings_goal,
+            annual_rate_pct=self.savings_apy,
+        )
+
+        return {
+            "month": self.active_display_month,
+            "period_label": self.format_period(compact=True),
+            "period_start": self.period_start.isoformat(),
+            "period_end": self.period_end.isoformat(),
+            "is_view_mode": self.view_mode,
+            "is_initial_period": bool(self.is_initial_period),
+            "default_salary": self.default_salary,
+            "salary": self.salary,
+            "base_salary": self.salary,
+            "effective_income": effective_income,
+            "extra_income_total": extra_income_total,
+            "extra_income_count": len(self.extra_incomes),
+            "carryover": self.carryover,
+            "work_hours_per_month": hours_base,
+            "hourly_rate": hourly_rate,
+            "total_spent": total_spent,
+            "bills_total": bills_total,
+            "everyday_total": everyday_total,
+            "needs_spent": essential_total,
+            "wants_spent": want_total,
+            "everyday_essential": everyday_essential,
+            "everyday_want": everyday_want,
+            "net_savings": net_savings,
+            "remaining_salary": remaining_salary,
+            "want_limit": self.want_limit,
+            "remaining_wants": remaining_wants,
+            "total_resisted": total_resisted,
+            "resisted_count": len(self.resisted),
+            "wishlist_count": len(self.wishlist),
+            "entries_count": len(self.entries),
+            "days_left": days_left,
+            "daily_stats": daily_stats,
+            "burn_raw_pct": burn_raw_pct,
+            "burn_clamped": burn_clamped,
+            "category_totals": category_totals,
+            "want_by_category": want_by_category,
+            "daily_totals": daily_totals,
+            "savings_balance": savings_stats["total_balance"],
+            "savings_month_net": savings_stats["this_month_net"],
+            "savings_deposit_count": savings_stats["deposit_count"],
+            "savings_goal": savings_stats["goal"],
+            "savings_goal_pct": savings_stats["goal_pct"],
+            "savings_stats": savings_stats,
+        }
+
+    def compute_year_analytics(self, year: Optional[int] = None) -> Dict[str, Any]:
+        """Return 12-month aggregated analytics for `year` (defaults to active displayed period's year)."""
+        target_yr = int(year) if year is not None else int(self.period_start.year)
+        active_override = {
+            "period_start": self.period_start.isoformat(),
+            "salary": self.salary,
+            "base_salary": self.salary,
+            "carryover": self.carryover,
+            "entries": self.entries,
+            "extra_incomes": self.extra_incomes,
+            "resisted": self.resisted,
+        }
+        return compute_year_analytics(
+            monthly_dir=self.monthly_dir,
+            target_year=target_yr,
+            active_month_key=self.active_display_month,
+            active_override=active_override,
+            savings_entries=self.savings_entries,
+        )
+
+    def export_csv(self, file_path: str):
+        """Export active month's entries to a CSV file with localized headers."""
+        lang = self.language
+        with open(file_path, "w", newline="", encoding="utf-8-sig") as f:
+            writer = csv.writer(f)
+            writer.writerow([
+                tr(lang, "csv_id"),
+                tr(lang, "csv_date"),
+                tr(lang, "csv_desc"),
+                tr(lang, "csv_cat"),
+                tr(lang, "csv_type"),
+                tr(lang, "csv_nec"),
+                tr(lang, "csv_price", cur=self.currency),
+                tr(lang, "csv_comment"),
+            ])
+            for e in self.entries:
+                writer.writerow([
+                    e.get("id", ""),
+                    e.get("date", ""),
+                    e.get("description", ""),
+                    tr_category(lang, e.get("category", "Other")),
+                    tr_type(lang, e.get("type", "Everyday Expense")),
+                    tr_necessity(lang, e.get("necessity", "Essential")),
+                    f"{float(e.get('price', 0.0)):.2f}",
+                    e.get("comment", ""),
+                ])

@@ -1,0 +1,7097 @@
+"""Mobile-first cross-platform Budget Tracker application using Flet 1.x.
+
+Designed for effortless one-thumb use on Android phones while maintaining 100%
+feature, formula, theme, translation, and storage parity with budget_app.py.
+"""
+
+from datetime import date, datetime, timedelta
+import os
+import re
+import sys
+import threading
+import time
+from typing import Any, Callable, Dict, List, Optional, Tuple
+
+import flet as ft
+
+from budget_data_manager import (
+    APPEARANCE_MODES,
+    BudgetDataManager,
+    CATEGORIES,
+    COLOR_THEMES,
+    COLOR_THEME_ORDER,
+    CURRENCIES,
+    EXPENSE_TYPES,
+    NECESSITY_LEVELS,
+    SAVINGS_HORIZONS,
+    SAVINGS_SOURCES,
+    SORT_OPTIONS,
+    UI_SCALE_DEFAULT,
+    UI_SCALE_MAX,
+    UI_SCALE_MIN,
+    UI_SCALE_STEP,
+    UNGROUPED_REC_GROUP_KEY,
+    WORK_HOURS_PER_MONTH,
+    calc_auto_work_hours,
+    contrast_text_for_bg,
+    count_month_workdays,
+    format_cooldown_remaining,
+    format_hours,
+    format_period_label,
+    is_recurring_bill_active,
+    next_payday_after,
+    normalize_ui_scale,
+    parse_iso_date,
+    project_savings_growth,
+    recurring_bill_status,
+    resolve_theme_palette,
+    validate_iso_date,
+)
+from translations import (
+    COOLDOWN_HOURS_ORDER,
+    INCOME_TAGS,
+    LANGUAGE_LABELS,
+    SHORT_MONTHS,
+    canon_income_tag,
+    canon_savings_source,
+    format_short_date as format_loc_short_date,
+    tr,
+    tr_category,
+    tr_cooldown,
+    tr_income_tag,
+    tr_necessity,
+    tr_savings_source,
+    tr_sort,
+    tr_theme,
+    tr_type,
+)
+
+CATEGORY_ICONS = {
+    "Food": ft.Icons.RESTAURANT,
+    "Gaming": ft.Icons.SPORTS_ESPORTS,
+    "Housing": ft.Icons.HOME,
+    "Utilities": ft.Icons.BOLT,
+    "Subscriptions": ft.Icons.SUBSCRIPTIONS,
+    "Transport": ft.Icons.DIRECTIONS_CAR,
+    "Shopping": ft.Icons.SHOPPING_BAG,
+    "Entertainment": ft.Icons.THEATERS,
+    "Health": ft.Icons.FITNESS_CENTER,
+    "Education": ft.Icons.SCHOOL,
+    "Other": ft.Icons.CATEGORY,
+}
+
+CATEGORY_COLORS = {
+    "Food": "#10B981",
+    "Gaming": "#8B5CF6",
+    "Housing": "#3B82F6",
+    "Utilities": "#06B6D4",
+    "Subscriptions": "#EC4899",
+    "Transport": "#F59E0B",
+    "Shopping": "#F97316",
+    "Entertainment": "#6366F1",
+    "Health": "#14B8A6",
+    "Education": "#84CC16",
+    "Other": "#64748B",
+}
+
+MOBILE_NAV_LABELS = {
+    "en": ("Home", "Bills", "Impulse", "Savings", "Analytics"),
+    "et": ("Avaleht", "Arved", "Impulss", "Säästud", "Analüütika"),
+    "ru": ("Главная", "Счета", "Импульс", "Копилка", "Аналитика"),
+}
+
+MOBILE_UI_STRINGS = {
+    "select_month": {"en": "Select Month", "et": "Vali kuu", "ru": "Выберите месяц"},
+    "edit": {"en": "Edit", "et": "Muuda", "ru": "Изменить"},
+}
+
+
+def get_nav_labels(lang: str) -> tuple[str, str, str, str, str]:
+    """Return concise single-word bottom navigation labels that never wrap on phones."""
+    return MOBILE_NAV_LABELS.get(lang, MOBILE_NAV_LABELS["en"])
+
+
+def _salary_today_content(label: str, is_mobile: bool) -> ft.Control:
+    if is_mobile:
+        return ft.Icon(ft.Icons.PAYMENTS_OUTLINED, size=17, color="#FFFFFF")
+    return ft.Text(label, size=12, weight=ft.FontWeight.BOLD, color="#FFFFFF")
+
+
+def _empty_transactions_message_key(is_mobile: bool) -> str:
+    return "empty_trans_none_mobile" if is_mobile else "empty_trans_none"
+
+
+_UI_SCALE_LAYOUT_ATTRS = (
+    "width",
+    "height",
+    "min_width",
+    "min_height",
+    "max_width",
+    "max_height",
+    "toolbar_height",
+    "spacing",
+    "run_spacing",
+    "padding",
+    "margin",
+)
+_UI_SCALE_SIDES = ("left", "top", "right", "bottom")
+
+
+def _scale_layout_value(value: Any, scale: float) -> Any:
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        return round(float(value) * scale, 2)
+    if isinstance(value, (ft.Padding, ft.Margin)):
+        return type(value)(
+            *(
+                round(float(getattr(value, side)) * scale, 2)
+                if isinstance(getattr(value, side), (int, float))
+                else getattr(value, side)
+                for side in _UI_SCALE_SIDES
+            )
+        )
+    return value
+
+
+def _scale_control_tree(ctrl: Any, scale: float, responsive: bool = True) -> Any:
+    """Scale text and surrounding geometry from original values; wrap mobile rows at larger sizes."""
+    if ctrl is None:
+        return ctrl
+
+    layout_scale = scale if responsive else 1.0
+    icon_scale = 1.0 + (scale - 1.0) * 0.6
+    stack = [ctrl]
+    visited = set()
+    while stack:
+        node = stack.pop()
+        if node is None or id(node) in visited:
+            continue
+        visited.add(id(node))
+
+        originals = getattr(node, "_ui_scale_originals", None)
+        if originals is None:
+            originals = {}
+            node._ui_scale_originals = originals
+
+        for attr in _UI_SCALE_LAYOUT_ATTRS:
+            if hasattr(node, attr):
+                original = originals.setdefault(attr, getattr(node, attr))
+                setattr(node, attr, _scale_layout_value(original, layout_scale))
+
+        if isinstance(node, ft.Row):
+            original_wrap = originals.setdefault("wrap", node.wrap)
+            has_expanded_child = any(
+                getattr(child, "expand", False) for child in (node.controls or [])
+            )
+            should_wrap = bool(original_wrap) or (
+                responsive
+                and scale > 1.0
+                and getattr(node, "scroll", None) is None
+                and not has_expanded_child
+            )
+            node.wrap = should_wrap
+            if should_wrap and responsive and scale > 1.0 and (node.run_spacing is None or node.run_spacing == 0):
+                base_spacing = originals.get("spacing", node.spacing)
+                node.run_spacing = _scale_layout_value(base_spacing or 0, layout_scale)
+
+        if isinstance(node, ft.Text):
+            original_size = originals.setdefault("size", node.size)
+            if isinstance(original_size, (int, float)):
+                node.size = (
+                    float(original_size)
+                    if abs(scale - 1.0) < 1e-3
+                    else round(max(9.0, float(original_size) * scale), 1)
+                )
+            continue
+
+        if isinstance(node, ft.Icon):
+            original_size = originals.setdefault("size", node.size)
+            if isinstance(original_size, (int, float)):
+                node.size = (
+                    float(original_size)
+                    if abs(scale - 1.0) < 1e-3
+                    else round(max(12.0, float(original_size) * icon_scale), 1)
+                )
+            continue
+
+        if isinstance(node, (ft.TextField, ft.Dropdown)):
+            original_size = originals.setdefault("text_size", node.text_size)
+            if isinstance(original_size, (int, float)):
+                node.text_size = (
+                    float(original_size)
+                    if abs(scale - 1.0) < 1e-3
+                    else round(max(11.0, float(original_size) * scale), 1)
+                )
+            continue
+
+        if isinstance(node, ft.IconButton):
+            original_size = originals.setdefault("icon_size", node.icon_size)
+            if isinstance(original_size, (int, float)):
+                node.icon_size = (
+                    float(original_size)
+                    if abs(scale - 1.0) < 1e-3
+                    else round(max(12.0, float(original_size) * icon_scale), 1)
+                )
+            continue
+
+        if isinstance(node, (ft.Divider, ft.ProgressBar)):
+            continue
+
+        for attr in ("content", "title", "subtitle", "leading", "trailing", "label"):
+            child = getattr(node, attr, None)
+            if isinstance(child, ft.BaseControl):
+                stack.append(child)
+        for attr in ("controls", "actions", "segments"):
+            items = getattr(node, attr, None)
+            if isinstance(items, (list, tuple)):
+                stack.extend(item for item in items if isinstance(item, ft.BaseControl))
+
+    return ctrl
+
+
+def format_short_date(iso_str: str) -> str:
+    """Format YYYY-MM-DD as a compact readable date like 'Dec 01'."""
+    dt = parse_iso_date(iso_str)
+    if dt is None:
+        return iso_str
+    return dt.strftime("%b %d")
+
+
+def _hex_to_win32_colorref(hex_color: str) -> Optional[int]:
+    """Convert '#RRGGBB' hex color string to Win32 COLORREF (0x00BBGGRR)."""
+    s = (hex_color or "").strip().lstrip("#")
+    if len(s) != 6:
+        return None
+    try:
+        r = int(s[0:2], 16)
+        g = int(s[2:4], 16)
+        b = int(s[4:6], 16)
+        return (b << 16) | (g << 8) | r
+    except ValueError:
+        return None
+
+
+def _blend_hex_colors(hex_a: str, hex_b: str, ratio_b: float) -> str:
+    """Blend two '#RRGGBB' hex colors linearly; ratio_b=0 returns hex_a, 1 returns hex_b."""
+    sa = (hex_a or "").strip().lstrip("#")
+    sb = (hex_b or "").strip().lstrip("#")
+    if len(sa) != 6 or len(sb) != 6:
+        return hex_a
+    try:
+        ra, ga, ba = int(sa[0:2], 16), int(sa[2:4], 16), int(sa[4:6], 16)
+        rb, gb, bb = int(sb[0:2], 16), int(sb[2:4], 16), int(sb[4:6], 16)
+    except ValueError:
+        return hex_a
+    t = max(0.0, min(1.0, float(ratio_b)))
+    r = round(ra * (1.0 - t) + rb * t)
+    g = round(ga * (1.0 - t) + gb * t)
+    b = round(ba * (1.0 - t) + bb * t)
+    return f"#{r:02X}{g:02X}{b:02X}"
+
+
+def _find_flet_windows_hwnd(title_hint: str = "") -> Optional[int]:
+    """Locate the top-level Win32 HWND for this Flet desktop client window."""
+    if sys.platform != "win32":
+        return None
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        kernel32 = ctypes.windll.kernel32
+        user32 = ctypes.windll.user32
+
+        class PROCESSENTRY32W(ctypes.Structure):
+            _fields_ = [
+                ("dwSize", wintypes.DWORD),
+                ("cntUsage", wintypes.DWORD),
+                ("th32ProcessID", wintypes.DWORD),
+                ("th32DefaultHeapID", ctypes.c_size_t),
+                ("th32ModuleID", wintypes.DWORD),
+                ("cntThreads", wintypes.DWORD),
+                ("th32ParentProcessID", wintypes.DWORD),
+                ("pcPriClassBase", wintypes.LONG),
+                ("dwFlags", wintypes.DWORD),
+                ("szExeFile", wintypes.WCHAR * 260),
+            ]
+
+        kernel32.CreateToolhelp32Snapshot.argtypes = [wintypes.DWORD, wintypes.DWORD]
+        kernel32.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
+        kernel32.Process32FirstW.argtypes = [wintypes.HANDLE, ctypes.c_void_p]
+        kernel32.Process32FirstW.restype = wintypes.BOOL
+        kernel32.Process32NextW.argtypes = [wintypes.HANDLE, ctypes.c_void_p]
+        kernel32.Process32NextW.restype = wintypes.BOOL
+        kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+        kernel32.CloseHandle.restype = wintypes.BOOL
+
+        my_pid = os.getpid()
+        parent_to_children: Dict[int, List[int]] = {}
+        snap = kernel32.CreateToolhelp32Snapshot(0x2, 0)
+        if snap and snap != wintypes.HANDLE(-1).value:
+            try:
+                pe = PROCESSENTRY32W()
+                pe.dwSize = ctypes.sizeof(PROCESSENTRY32W)
+                ok = kernel32.Process32FirstW(snap, ctypes.byref(pe))
+                while ok:
+                    parent_to_children.setdefault(int(pe.th32ParentProcessID), []).append(int(pe.th32ProcessID))
+                    ok = kernel32.Process32NextW(snap, ctypes.byref(pe))
+            finally:
+                kernel32.CloseHandle(snap)
+
+        descendant_pids = {my_pid}
+        queue = [my_pid]
+        while queue:
+            cur = queue.pop()
+            for child_pid in parent_to_children.get(cur, ()):
+                if child_pid not in descendant_pids:
+                    descendant_pids.add(child_pid)
+                    queue.append(child_pid)
+
+        EnumWindowsProc = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+        pid_matches: List[int] = []
+        title_matches: List[int] = []
+        title_target = (title_hint or "").strip()
+
+        def _enum_cb(hwnd, _lparam):
+            if user32.GetWindow(hwnd, 4):  # GW_OWNER -> skip owned popups
+                return True
+            cls_buf = ctypes.create_unicode_buffer(64)
+            user32.GetClassNameW(hwnd, cls_buf, 64)
+            if cls_buf.value != "FLUTTER_RUNNER_WIN32_WINDOW":
+                return True
+            wpid = wintypes.DWORD()
+            user32.GetWindowThreadProcessId(hwnd, ctypes.byref(wpid))
+            if int(wpid.value) in descendant_pids:
+                pid_matches.append(int(hwnd))
+            elif title_target:
+                t_len = user32.GetWindowTextLengthW(hwnd)
+                if t_len > 0:
+                    t_buf = ctypes.create_unicode_buffer(t_len + 1)
+                    user32.GetWindowTextW(hwnd, t_buf, t_len + 1)
+                    if t_buf.value.strip() == title_target:
+                        title_matches.append(int(hwnd))
+            return True
+
+        user32.EnumWindows(EnumWindowsProc(_enum_cb), 0)
+        if pid_matches:
+            return pid_matches[0]
+        if title_matches:
+            return title_matches[0]
+    except Exception:
+        pass
+    return None
+
+
+def _apply_win32_dwm_titlebar(hwnd: int, is_dark: bool, caption_hex: str, text_hex: str, border_hex: str) -> bool:
+    """Apply seamless Windows 11/10 DWM caption, text, border, rounded corners, and dark/light glyph mode."""
+    if sys.platform != "win32" or not hwnd:
+        return False
+    try:
+        import ctypes
+
+        dwmapi = ctypes.windll.dwmapi
+        user32 = ctypes.windll.user32
+        if not user32.IsWindow(hwnd):
+            return False
+
+        dark_val = ctypes.c_int(1 if is_dark else 0)
+        if dwmapi.DwmSetWindowAttribute(hwnd, 20, ctypes.byref(dark_val), ctypes.sizeof(dark_val)) != 0:
+            dwmapi.DwmSetWindowAttribute(hwnd, 19, ctypes.byref(dark_val), ctypes.sizeof(dark_val))
+
+        corner_pref = ctypes.c_int(2)
+        dwmapi.DwmSetWindowAttribute(hwnd, 33, ctypes.byref(corner_pref), ctypes.sizeof(corner_pref))
+
+        cap_ref = _hex_to_win32_colorref(caption_hex)
+        if cap_ref is not None:
+            c_cap = ctypes.c_uint32(cap_ref)
+            dwmapi.DwmSetWindowAttribute(hwnd, 35, ctypes.byref(c_cap), ctypes.sizeof(c_cap))
+
+        txt_ref = _hex_to_win32_colorref(text_hex)
+        if txt_ref is not None:
+            c_txt = ctypes.c_uint32(txt_ref)
+            dwmapi.DwmSetWindowAttribute(hwnd, 36, ctypes.byref(c_txt), ctypes.sizeof(c_txt))
+
+        brd_ref = _hex_to_win32_colorref(border_hex)
+        if brd_ref is not None:
+            c_brd = ctypes.c_uint32(brd_ref)
+            dwmapi.DwmSetWindowAttribute(hwnd, 34, ctypes.byref(c_brd), ctypes.sizeof(c_brd))
+
+        # SWP_NOSIZE | SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED
+        user32.SetWindowPos(hwnd, 0, 0, 0, 0, 0, 0x0037)
+        return True
+    except Exception:
+        return False
+
+
+def main(page: ft.Page):
+    is_mobile = page.platform in (ft.PagePlatform.ANDROID, ft.PagePlatform.IOS)
+    data_mgr = BudgetDataManager(is_mobile=is_mobile)
+
+    page.padding = 0
+    page.spacing = 0
+    if not is_mobile:
+        try:
+            assets_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets")
+            ico_path = os.path.join(assets_dir, "app_icon.ico")
+            png_path = os.path.join(assets_dir, "icon.png")
+            if os.name == "nt" and os.path.exists(ico_path):
+                page.window.icon = ico_path
+            elif os.path.exists(png_path):
+                page.window.icon = png_path
+        except Exception:
+            pass
+
+    # UI State
+    selected_tab_index = 0
+    search_query = ""
+    filter_type = "All"
+    filter_necessity = "All Needs/Wants"
+    filter_category = "All Categories"
+    sort_option = "Newest Date"
+    show_filters_panel = False
+    savings_custom_monthly: Optional[float] = None
+    analytics_scope = "month"
+    analytics_year: Optional[int] = None
+
+    def t(key: str, **kwargs) -> str:
+        return tr(data_mgr.language, key, **kwargs)
+
+    def mt(key: str) -> str:
+        entry = MOBILE_UI_STRINGS.get(key, {})
+        return entry.get(data_mgr.language) or entry.get("en") or key
+
+    def fmt_money(val: float, decimals: int = 2) -> str:
+        if decimals == 0:
+            return f"{data_mgr.currency}{val:,.0f}"
+        return f"{data_mgr.currency}{val:,.{decimals}f}"
+
+    def is_effective_dark() -> bool:
+        if data_mgr.theme_mode == "Dark":
+            return True
+        if data_mgr.theme_mode == "Light":
+            return False
+        return page.platform_brightness == ft.Brightness.DARK
+
+    def pal() -> Dict[str, str]:
+        return resolve_theme_palette(data_mgr.color_theme, is_effective_dark())
+
+    def build_scaled_text_theme(scale: float) -> Optional[ft.TextTheme]:
+        if abs(scale - 1.0) < 1e-3:
+            return None
+        def _ts(base: float) -> ft.TextStyle:
+            return ft.TextStyle(size=round(max(10.0, base * scale), 1))
+        return ft.TextTheme(
+            display_large=_ts(57),
+            display_medium=_ts(45),
+            display_small=_ts(36),
+            headline_large=_ts(32),
+            headline_medium=_ts(28),
+            headline_small=_ts(24),
+            title_large=_ts(22),
+            title_medium=_ts(16),
+            title_small=_ts(14),
+            body_large=_ts(16),
+            body_medium=_ts(14),
+            body_small=_ts(12),
+            label_large=_ts(14),
+            label_medium=_ts(12),
+            label_small=_ts(11),
+        )
+
+    def scale_control_tree(ctrl: Any, scale: Optional[float] = None) -> Any:
+        s = data_mgr.ui_scale if scale is None else scale
+        return _scale_control_tree(ctrl, s, responsive=is_mobile)
+
+    win_titlebar_state: Dict[str, Any] = {"hwnd": None, "args": None, "thread_active": False}
+
+    def sync_windows_titlebar(p: Dict[str, str], is_dark: bool, title_hint: str):
+        if is_mobile or sys.platform != "win32" or getattr(page, "web", False):
+            return
+        caption_hex = p.get("bg", "")
+        text_hex = p.get("text", "")
+        border_base = p.get("border_strong", p.get("border", ""))
+        primary_hex = p.get("primary", "")
+        border_hex = _blend_hex_colors(border_base, primary_hex, 0.42) if border_base and primary_hex else border_base
+        win_titlebar_state["args"] = (is_dark, caption_hex, text_hex, border_hex, title_hint)
+
+        hwnd = win_titlebar_state.get("hwnd")
+        if hwnd and _apply_win32_dwm_titlebar(hwnd, is_dark, caption_hex, text_hex, border_hex):
+            return
+
+        hwnd = _find_flet_windows_hwnd(title_hint)
+        if hwnd and _apply_win32_dwm_titlebar(hwnd, is_dark, caption_hex, text_hex, border_hex):
+            win_titlebar_state["hwnd"] = hwnd
+            return
+
+        if not win_titlebar_state["thread_active"]:
+            win_titlebar_state["thread_active"] = True
+
+            def _retry_worker():
+                try:
+                    for _ in range(40):
+                        time.sleep(0.1)
+                        latest = win_titlebar_state.get("args")
+                        if not latest:
+                            return
+                        ld, lc, lt, lb, ltitle = latest
+                        h = _find_flet_windows_hwnd(ltitle)
+                        if h and _apply_win32_dwm_titlebar(h, ld, lc, lt, lb):
+                            win_titlebar_state["hwnd"] = h
+                            return
+                finally:
+                    win_titlebar_state["thread_active"] = False
+
+            threading.Thread(target=_retry_worker, daemon=True).start()
+
+    def apply_page_theme():
+        p = pal()
+        if data_mgr.theme_mode == "Dark":
+            page.theme_mode = ft.ThemeMode.DARK
+        elif data_mgr.theme_mode == "Light":
+            page.theme_mode = ft.ThemeMode.LIGHT
+        else:
+            page.theme_mode = ft.ThemeMode.SYSTEM
+
+        light_pal = resolve_theme_palette(data_mgr.color_theme, False)
+        dark_pal = resolve_theme_palette(data_mgr.color_theme, True)
+        scaled_tt = build_scaled_text_theme(data_mgr.ui_scale)
+        desktop_font = None
+        if not is_mobile and sys.platform == "win32" and not getattr(page, "web", False):
+            win_build = getattr(sys.getwindowsversion(), "build", 0)
+            desktop_font = "Segoe UI Variable Text" if win_build >= 22000 else "Segoe UI"
+        page.theme = ft.Theme(
+            color_scheme_seed=light_pal["primary"],
+            scaffold_bgcolor=light_pal["bg"],
+            card_bgcolor=light_pal["surface"],
+            text_theme=scaled_tt,
+            font_family=desktop_font,
+            use_material3=True,
+        )
+        page.dark_theme = ft.Theme(
+            color_scheme_seed=dark_pal["primary"],
+            scaffold_bgcolor=dark_pal["bg"],
+            card_bgcolor=dark_pal["surface"],
+            text_theme=scaled_tt,
+            font_family=desktop_font,
+            use_material3=True,
+        )
+        page.bgcolor = p["bg"]
+        page.title = t("app_title")
+        sync_windows_titlebar(p, is_effective_dark(), page.title)
+
+    def show_toast(message: str, kind: str = "ok"):
+        p = pal()
+        if kind == "warn":
+            bg, fg = p["toast_warn_bg"], p["toast_warn_fg"]
+        elif kind == "info":
+            bg, fg = p["toast_info_bg"], p["toast_info_fg"]
+        elif kind == "error":
+            bg, fg = p["danger"], "#FFFFFF"
+        else:
+            bg, fg = p["toast_ok_bg"], p["toast_ok_fg"]
+
+        page.overlay[:] = [
+            ctrl for ctrl in page.overlay
+            if not (isinstance(ctrl, ft.SnackBar) and not ctrl.open)
+        ]
+        sb = ft.SnackBar(
+            content=ft.Text(
+                message,
+                size=round(max(11.0, 14.0 * data_mgr.ui_scale), 1),
+                color=fg,
+                weight=ft.FontWeight.W_500,
+            ),
+            bgcolor=bg,
+            open=True,
+            duration=2600,
+        )
+        page.overlay.append(sb)
+        page.update()
+
+    def open_sheet(body: ft.Control, max_height: Optional[int] = None):
+        """Open a clean native mobile BottomSheet with safe area & keyboard avoidance."""
+        p = pal()
+        container = ft.Container(
+            content=scale_control_tree(body),
+            padding=ft.Padding(18, 4, 18, 22),
+            bgcolor=p["surface"],
+        )
+        if max_height is not None:
+            container.height = max_height
+        sheet = ft.BottomSheet(
+            content=container,
+            bgcolor=p["surface"],
+            show_drag_handle=True,
+            scrollable=True,
+            use_safe_area=True,
+            maintain_bottom_view_insets_padding=True,
+        )
+        page.show_dialog(sheet)
+        return sheet, container
+
+    def make_pill(text: str, bg: str, fg: str, border_color: Optional[str] = None, on_click=None) -> ft.Container:
+        return ft.Container(
+            content=ft.Text(text, size=11, weight=ft.FontWeight.W_600, color=fg),
+            bgcolor=bg,
+            border=ft.Border.all(1, border_color) if border_color else None,
+            border_radius=20,
+            padding=ft.Padding(9, 4, 9, 4),
+            on_click=on_click,
+        )
+
+    def make_date_field(
+        label: str,
+        value: str = "",
+        placeholder: str = "",
+        allow_clear: bool = False,
+        help_text: Optional[str] = None,
+    ):
+        """Build a native calendar-backed date selector for Flet/Android sheets.
+
+        Returns a lightweight handle exposing `.control` (pure ft.Column),
+        `.value` (ISO 'YYYY-MM-DD' or ''), `.error` (validation message or None),
+        `.set_date(iso_str)`, and `.open_picker()`.
+        """
+        p = pal()
+        lang = data_mgr.language
+        ph_text = placeholder or t("cal_pick_date")
+
+        val_txt = ft.Text(
+            "",
+            size=13,
+            weight=ft.FontWeight.W_500,
+            color=p["text"],
+            expand=True,
+        )
+        err_txt = ft.Text("", size=11, color="#F43F5E", visible=False)
+        clear_btn = ft.IconButton(
+            icon=ft.Icons.CLOSE_ROUNDED,
+            icon_size=16,
+            icon_color=p["muted"],
+            tooltip=t("cal_tip_clear"),
+            width=26,
+            height=26,
+            padding=0,
+            visible=False,
+        )
+        drop_icon = ft.Icon(ft.Icons.ARROW_DROP_DOWN_ROUNDED, size=18, color=p["muted"])
+
+        box = ft.Container(
+            content=ft.Row(
+                [
+                    ft.Icon(ft.Icons.CALENDAR_MONTH_ROUNDED, size=17, color=p["primary"]),
+                    val_txt,
+                    clear_btn,
+                    drop_icon,
+                ],
+                spacing=6,
+                vertical_alignment=ft.CrossAxisAlignment.CENTER,
+            ),
+            bgcolor=p["surface_alt"],
+            border=ft.Border.all(1, p["border"]),
+            border_radius=12,
+            padding=ft.Padding(10, 10, 6, 10),
+            ink=True,
+        )
+
+        col_ctrl = ft.Column(
+            [
+                ft.Text(label, size=12, weight=ft.FontWeight.W_500, color=p["muted"]),
+                box,
+                err_txt,
+            ],
+            spacing=4,
+            tight=True,
+            horizontal_alignment=ft.CrossAxisAlignment.STRETCH,
+        )
+
+        class _DateFieldHandle:
+            def __init__(self, initial_val: str):
+                self.control = col_ctrl
+                self._value = ""
+                self._error: Optional[str] = None
+                self.set_date(initial_val, update_ui=False)
+
+            @property
+            def value(self) -> str:
+                return self._value
+
+            @value.setter
+            def value(self, new_val: Optional[str]):
+                self.set_date(new_val or "", update_ui=False)
+
+            @property
+            def error(self) -> Optional[str]:
+                return self._error
+
+            @error.setter
+            def error(self, msg: Optional[str]):
+                self._error = msg
+                if msg:
+                    err_txt.value = str(msg)
+                    err_txt.visible = True
+                    box.border = ft.Border.all(1.5, "#F43F5E")
+                else:
+                    err_txt.value = ""
+                    err_txt.visible = False
+                    box.border = ft.Border.all(1, p["border"])
+
+            def set_date(self, iso_val: Optional[str], update_ui: bool = True):
+                dt = parse_iso_date(str(iso_val or "").strip())
+                self._value = dt.isoformat() if dt is not None else ""
+                if dt is not None:
+                    val_txt.value = format_loc_short_date(lang, dt, include_year=True)
+                    val_txt.color = p["text"]
+                    val_txt.weight = ft.FontWeight.W_500
+                    clear_btn.visible = bool(allow_clear)
+                    drop_icon.visible = not bool(allow_clear)
+                else:
+                    val_txt.value = ph_text
+                    val_txt.color = p["muted"]
+                    val_txt.weight = ft.FontWeight.NORMAL
+                    clear_btn.visible = False
+                    drop_icon.visible = True
+                if dt is not None and self._error:
+                    self.error = None
+                if update_ui:
+                    page.update()
+
+            def open_picker(self, _e=None):
+                cur_dt = parse_iso_date(self._value) or date.today()
+                today_dt = date.today()
+
+                def on_picked(ev):
+                    raw = getattr(ev.control, "value", None)
+                    picked = None
+                    if isinstance(raw, datetime):
+                        picked = raw.astimezone().date() if raw.tzinfo is not None else raw.date()
+                    elif isinstance(raw, date):
+                        picked = raw
+                    elif isinstance(raw, str) and len(raw.strip()) >= 10:
+                        picked = parse_iso_date(raw.strip()[:10])
+                    if picked is not None:
+                        self.set_date(picked.isoformat(), update_ui=True)
+
+                picker = ft.DatePicker(
+                    value=datetime(cur_dt.year, cur_dt.month, cur_dt.day, 12, 0),
+                    first_date=datetime(2000, 1, 1),
+                    last_date=datetime(2055, 12, 31),
+                    current_date=datetime(today_dt.year, today_dt.month, today_dt.day, 12, 0),
+                    locale=ft.Locale(language_code=lang),
+                    entry_mode=ft.DatePickerEntryMode.CALENDAR,
+                    help_text=help_text or label,
+                    cancel_text=t("cal_cancel"),
+                    confirm_text=t("cal_confirm"),
+                    on_change=on_picked,
+                )
+                page.show_dialog(picker)
+
+        handle = _DateFieldHandle(value)
+        box.on_click = handle.open_picker
+        clear_btn.on_click = lambda _e: handle.set_date("", update_ui=True)
+        return handle
+
+    def make_paid_toggle_btn(is_paid: bool, on_click=None) -> ft.Container:
+        p = pal()
+        if is_paid:
+            bg = p["success_hover"]
+            fg = "#FFFFFF"
+            border = None
+            icon = ft.Icons.CHECK_CIRCLE_ROUNDED
+            label = t("btn_paid_short")
+            tip = t("tip_mark_unpaid")
+        else:
+            bg = p["surface"]
+            fg = p["rec_paid_accent"]
+            border = ft.Border.all(1.5, p["success"])
+            icon = ft.Icons.CHECK_BOX_OUTLINE_BLANK_ROUNDED
+            label = t("btn_mark_paid_short")
+            tip = t("tip_mark_paid")
+        return ft.Container(
+            content=ft.Row(
+                [
+                    ft.Icon(icon, size=14, color=fg),
+                    ft.Text(label, size=12, weight=ft.FontWeight.BOLD, color=fg),
+                ],
+                tight=True,
+                spacing=4,
+                vertical_alignment=ft.CrossAxisAlignment.CENTER,
+            ),
+            bgcolor=bg,
+            border=border,
+            border_radius=18,
+            padding=ft.Padding(10, 5, 11, 5),
+            ink=on_click is not None,
+            tooltip=tip if on_click is not None else None,
+            on_click=on_click,
+        )
+
+    def make_card(
+        content: ft.Control,
+        padding: Any = 14,
+        bgcolor: Optional[str] = None,
+        border_color: Optional[str] = None,
+        accent_left: Optional[str] = None,
+        radius: int = 16,
+        margin: Any = None,
+        on_click=None,
+    ) -> ft.Container:
+        p = pal()
+        bg = bgcolor or p["surface"]
+        bc = border_color or p["border"]
+        if accent_left:
+            border = ft.Border(
+                left=ft.BorderSide(4, accent_left),
+                top=ft.BorderSide(1, bc),
+                right=ft.BorderSide(1, bc),
+                bottom=ft.BorderSide(1, bc),
+            )
+        else:
+            border = ft.Border.all(1, bc)
+        return ft.Container(
+            content=content,
+            bgcolor=bg,
+            border=border,
+            border_radius=radius,
+            padding=padding,
+            margin=margin,
+            on_click=on_click,
+        )
+
+    def active_filter_count() -> int:
+        cnt = 0
+        if search_query:
+            cnt += 1
+        if filter_type != "All":
+            cnt += 1
+        if filter_necessity != "All Needs/Wants":
+            cnt += 1
+        if filter_category != "All Categories":
+            cnt += 1
+        if sort_option != "Newest Date":
+            cnt += 1
+        return cnt
+
+    # Dynamic containers
+    view_banner_slot = ft.Container()
+    content_area = ft.Container(expand=True, padding=ft.Padding(14, 10, 14, 0))
+
+    # -----------------------------------------------------------------------
+    # App Chrome: Minimal Top Bar, View Mode Banner, Clean 4-Tab Nav, FAB
+    # -----------------------------------------------------------------------
+
+    def update_fab():
+        p = pal()
+        fab_fg = contrast_text_for_bg(p["primary"])
+        if data_mgr.view_mode or selected_tab_index == 4:
+            page.floating_action_button = None
+        elif selected_tab_index == 1:
+            page.floating_action_button = ft.FloatingActionButton(
+                icon=ft.Icons.ADD,
+                bgcolor=p["primary"],
+                foreground_color=fab_fg,
+                tooltip=t("btn_add_rec"),
+                on_click=lambda e: open_recurring_sheet(),
+            )
+        elif selected_tab_index == 2:
+            page.floating_action_button = ft.FloatingActionButton(
+                icon=ft.Icons.ADD,
+                bgcolor=p["primary"],
+                foreground_color=fab_fg,
+                tooltip=t("btn_put_wishlist"),
+                on_click=lambda e: open_wishlist_sheet(),
+            )
+        elif selected_tab_index == 3:
+            page.floating_action_button = ft.FloatingActionButton(
+                icon=ft.Icons.ADD,
+                bgcolor="#14B8A6",
+                foreground_color="#FFFFFF",
+                tooltip=t("sav_btn_deposit"),
+                on_click=lambda e: open_savings_entry_sheet("deposit"),
+            )
+        else:
+            page.floating_action_button = ft.FloatingActionButton(
+                icon=ft.Icons.ADD,
+                bgcolor=p["primary"],
+                foreground_color=fab_fg,
+                tooltip=t("btn_add_entry"),
+                on_click=lambda e: open_transaction_sheet(),
+            )
+
+    def on_salary_today_click():
+        """One-tap top-bar action: mark today as payday, close current period on yesterday, start new period."""
+        if data_mgr.view_mode:
+            return
+        p = pal()
+        lang = data_mgr.language
+        today_str = date.today().isoformat()
+        ok, info = data_mgr.preview_early_payday(today_str)
+        if not ok or not isinstance(info, dict):
+            show_toast(str(info), kind="warn")
+            return
+
+        if info.get("same_day_initial"):
+            msg = t(
+                "dlg_early_confirm_initial_same_day",
+                new_range=info["new_range"],
+                next_payday=format_loc_short_date(lang, info["new_planned_next"], include_year=True),
+            )
+        else:
+            msg = t(
+                "dlg_early_confirm_msg",
+                close_end=format_loc_short_date(lang, info["close_end"], include_year=True),
+                old_range=info["old_range"],
+                new_range=info["new_range"],
+                next_payday=format_loc_short_date(lang, info["new_planned_next"], include_year=True),
+            )
+        if info["moved_count"] > 0:
+            msg += t(
+                "dlg_early_confirm_moved",
+                count=info["moved_count"],
+                early_date=info["early_date"].isoformat(),
+            )
+        if info.get("carryover", 0.0) > 0:
+            msg += t(
+                "dlg_early_confirm_carryover",
+                cur=data_mgr.currency,
+                carryover=f"{info['carryover']:,.2f}",
+                new_salary=f"{info['new_salary']:,.2f}",
+            )
+
+        def do_confirm(e2):
+            page.pop_dialog()
+            ok2, res = data_mgr.trigger_early_payday(today_str)
+            if ok2 and isinstance(res, tuple):
+                old_r, new_r = res
+                if not old_r:
+                    toast_txt = t("toast_early_payday_initial_done", new=new_r)
+                else:
+                    toast_txt = t("toast_early_payday_done", old=old_r, new=new_r)
+                if data_mgr.carryover > 0:
+                    toast_txt += t(
+                        "toast_carryover_suffix",
+                        cur=data_mgr.currency,
+                        carryover=f"{data_mgr.carryover:,.2f}",
+                    )
+                show_toast(toast_txt, kind="ok")
+            else:
+                show_toast(str(res), kind="warn")
+            refresh_all()
+
+        dlg = ft.AlertDialog(
+            title=ft.Text(t("dlg_early_confirm_title"), color=p["text"]),
+            bgcolor=p["surface"],
+            content=ft.Text(msg, color=p["text"], size=13),
+            actions=[
+                ft.TextButton(content=ft.Text(t("mc_btn_cancel")), on_click=lambda e2: page.pop_dialog()),
+                ft.FilledButton(
+                    content=ft.Text(t("period_early_btn")),
+                    bgcolor="#10B981",
+                    color="#FFFFFF",
+                    on_click=do_confirm,
+                ),
+            ],
+        )
+        page.show_dialog(dlg)
+
+    def update_chrome():
+        p = pal()
+        period_lbl = data_mgr.format_period(compact=True)
+        month_text = (
+            f"{period_lbl}{t('mode_archive')}"
+            if data_mgr.view_mode
+            else period_lbl
+        )
+        month_selector = scale_control_tree(
+            ft.Container(
+                content=ft.Row(
+                    [
+                        ft.Icon(ft.Icons.CALENDAR_TODAY_ROUNDED, size=14, color=p["primary"]),
+                        ft.Text(month_text, size=12, weight=ft.FontWeight.BOLD, color=p["text"]),
+                        ft.Icon(ft.Icons.KEYBOARD_ARROW_DOWN_ROUNDED, size=16, color=p["muted"]),
+                    ],
+                    spacing=4,
+                    tight=True,
+                    vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                ),
+                bgcolor=p["surface_alt"],
+                border=ft.Border.all(1, p["border"]),
+                border_radius=24,
+                padding=ft.Padding(9, 6, 5, 6),
+                on_click=lambda e: open_month_picker_sheet(),
+            )
+        )
+
+        brand_logo = ft.Image(
+            src="logo_wide_dark.png" if is_effective_dark() else "logo_wide_light.png",
+            height=22,
+            fit=ft.BoxFit.CONTAIN,
+        )
+
+        title_items: List[ft.Control] = [brand_logo, month_selector]
+        if not data_mgr.view_mode:
+            salary_today_pill = scale_control_tree(
+                ft.Container(
+                    content=_salary_today_content(t("btn_salary_today"), is_mobile),
+                    bgcolor="#059669" if not is_effective_dark() else "#10B981",
+                    border_radius=24,
+                    padding=ft.Padding(9, 6, 9, 6),
+                    ink=True,
+                    tooltip=t("tip_salary_today"),
+                    on_click=lambda e: on_salary_today_click(),
+                )
+            )
+            title_items.append(salary_today_pill)
+
+        page.appbar = ft.AppBar(
+            title=ft.Row(
+                title_items,
+                spacing=6,
+                vertical_alignment=ft.CrossAxisAlignment.CENTER,
+            ),
+            center_title=False,
+            actions=[
+                ft.IconButton(
+                    icon=ft.Icons.TUNE_ROUNDED,
+                    icon_color=p["text"],
+                    tooltip=t("tip_settings"),
+                    on_click=lambda e: open_settings_sheet(),
+                ),
+            ],
+            bgcolor=p["bg"],
+            elevation=0,
+            toolbar_height=64 if is_mobile else None,
+        )
+        scale_control_tree(page.appbar)
+
+        if data_mgr.view_mode:
+            view_banner_slot.visible = True
+            view_banner_slot.content = scale_control_tree(
+                ft.Container(
+                    bgcolor=p["toast_warn_bg"],
+                    border=ft.Border.only(bottom=ft.BorderSide(1, p["warning"])),
+                    padding=ft.Padding(14, 8, 14, 8),
+                    content=ft.Row(
+                        [
+                            ft.Icon(ft.Icons.VISIBILITY_OUTLINED, size=18, color=p["toast_warn_fg"]),
+                            ft.Text(
+                                t("view_banner_short"),
+                                size=12,
+                                weight=ft.FontWeight.W_600,
+                                color=p["toast_warn_fg"],
+                                expand=True,
+                            ),
+                            ft.FilledButton(
+                                content=ft.Text(t("btn_back_current"), size=11),
+                                bgcolor=p["warning_btn"],
+                                color="#FFFFFF",
+                                on_click=lambda e: return_to_current_month(),
+                            ),
+                        ],
+                        spacing=8,
+                        vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                    ),
+                )
+            )
+        else:
+            view_banner_slot.visible = False
+            view_banner_slot.content = None
+
+        nav_home, nav_bills, nav_impulse, nav_savings, nav_analytics = get_nav_labels(data_mgr.language)
+        page.navigation_bar = ft.NavigationBar(
+            bgcolor=p["surface"],
+            indicator_color=ft.Colors.with_opacity(0.16, p["primary"]),
+            height=80 if is_mobile else None,
+            destinations=[
+                ft.NavigationBarDestination(
+                    icon=ft.Icons.ACCOUNT_BALANCE_WALLET_OUTLINED,
+                    selected_icon=ft.Icons.ACCOUNT_BALANCE_WALLET,
+                    label=nav_home,
+                ),
+                ft.NavigationBarDestination(
+                    icon=ft.Icons.EVENT_REPEAT_OUTLINED,
+                    selected_icon=ft.Icons.EVENT_REPEAT,
+                    label=nav_bills,
+                ),
+                ft.NavigationBarDestination(
+                    icon=ft.Icons.SHIELD_OUTLINED,
+                    selected_icon=ft.Icons.SHIELD,
+                    label=nav_impulse,
+                ),
+                ft.NavigationBarDestination(
+                    icon=ft.Icons.SAVINGS_OUTLINED,
+                    selected_icon=ft.Icons.SAVINGS,
+                    label=nav_savings,
+                ),
+                ft.NavigationBarDestination(
+                    icon=ft.Icons.INSIGHTS_OUTLINED,
+                    selected_icon=ft.Icons.INSIGHTS,
+                    label=nav_analytics,
+                ),
+            ],
+            selected_index=selected_tab_index,
+            on_change=on_nav_change,
+        )
+        scale_control_tree(page.navigation_bar)
+        update_fab()
+
+    TX_PAGE_SIZE = 40
+    SAV_PAGE_SIZE = 40
+    tab_cache: Dict[int, ft.Control] = {}
+    impulse_built_at: List[float] = [0.0]
+    search_debounce_state: Dict[str, Any] = {"timer": None, "gen": 0}
+
+    def cancel_search_debounce():
+        t_obj = search_debounce_state.get("timer")
+        if t_obj is not None:
+            try:
+                t_obj.cancel()
+            except Exception:
+                pass
+            search_debounce_state["timer"] = None
+        search_debounce_state["gen"] = search_debounce_state.get("gen", 0) + 1
+
+    def render_active_tab(force: bool = True):
+        if not force and selected_tab_index in tab_cache:
+            if (
+                selected_tab_index != 2
+                or not data_mgr.wishlist
+                or (time.monotonic() - impulse_built_at[0]) < 30.0
+            ):
+                content_area.content = tab_cache[selected_tab_index]
+                return
+
+        if selected_tab_index == 0:
+            view = build_home_view()
+        elif selected_tab_index == 1:
+            view = build_recurring_view()
+        elif selected_tab_index == 2:
+            view = build_impulse_view()
+            impulse_built_at[0] = time.monotonic()
+        elif selected_tab_index == 3:
+            view = build_savings_view()
+        else:
+            view = build_analytics_view()
+        scaled = scale_control_tree(view)
+        tab_cache[selected_tab_index] = scaled
+        content_area.content = scaled
+
+    def refresh_all():
+        cancel_search_debounce()
+        tab_cache.clear()
+        rollover = data_mgr.check_month_rollover()
+        apply_page_theme()
+        update_chrome()
+        render_active_tab(force=True)
+        page.update()
+        if rollover:
+            old_m, new_m = rollover
+            show_toast(t("dlg_new_month_msg", old=old_m, new=new_m), kind="info")
+
+    def switch_to_tab(new_idx: int):
+        nonlocal selected_tab_index
+        if new_idx == selected_tab_index:
+            return
+        cancel_search_debounce()
+        selected_tab_index = new_idx
+        if page.navigation_bar is not None:
+            page.navigation_bar.selected_index = selected_tab_index
+        update_fab()
+        render_active_tab(force=False)
+        page.update()
+
+    def on_nav_change(e):
+        switch_to_tab(e.control.selected_index)
+
+    def return_to_current_month():
+        data_mgr.load_month(data_mgr.current_month)
+        data_mgr.sync_recurring_bills_for_current_month()
+        refresh_all()
+
+    # -----------------------------------------------------------------------
+    # Hero Card + Full 7-KPI Breakdown Sheet
+    # -----------------------------------------------------------------------
+
+    def build_hero_card(summary: Dict[str, Any]) -> ft.Control:
+        p = pal()
+        cur = data_mgr.currency
+        salary = summary["salary"]
+        eff_income = float(summary.get("effective_income", salary))
+        total_spent = summary["total_spent"]
+        remaining = summary["remaining_salary"]
+        want_total = summary["wants_spent"]
+        want_limit = summary["want_limit"]
+        resisted_total = summary["total_resisted"]
+        daily_stats = summary["daily_stats"]
+        d_rem = daily_stats["remaining"]
+        d_days = daily_stats["days_left"]
+        d_val = daily_stats["daily_budget"]
+
+        # Guided first-time setup when neither salary nor extra income is set yet
+        if eff_income <= 0:
+            setup_items: List[ft.Control] = [
+                ft.Row(
+                    [
+                        ft.Column(
+                            [
+                                ft.Text(t("kpi_spent_title"), size=12, weight=ft.FontWeight.W_600, color=p["muted"]),
+                                ft.Text(fmt_money(total_spent), size=30, weight=ft.FontWeight.BOLD, color=p["text"]),
+                            ],
+                            spacing=2,
+                            expand=True,
+                        ),
+                        ft.Icon(ft.Icons.CHEVRON_RIGHT_ROUNDED, color=p["muted"]),
+                    ],
+                    alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
+                ),
+                ft.Text(t("kpi_burn_nosalary", cur=cur, spent=f"{total_spent:,.2f}").replace("\n", " • "), size=12, color=p["muted"]),
+            ]
+            if not data_mgr.view_mode:
+                setup_items.append(
+                    ft.Row(
+                        [
+                            ft.FilledButton(
+                                content=ft.Text(t("settings_sec_income"), size=13, weight=ft.FontWeight.W_600),
+                                icon=ft.Icons.ADD_CARD_ROUNDED,
+                                bgcolor=p["primary"],
+                                color=contrast_text_for_bg(p["primary"]),
+                                on_click=lambda e: open_income_sheet(),
+                            ),
+                            ft.OutlinedButton(
+                                content=ft.Text(t("btn_add_extra_income_pill"), size=13, weight=ft.FontWeight.W_600, color=p["success"]),
+                                on_click=lambda e: open_extra_income_sheet(),
+                            ),
+                        ],
+                        spacing=8,
+                        wrap=True,
+                    )
+                )
+            return make_card(
+                padding=18,
+                radius=20,
+                on_click=lambda e: open_kpi_breakdown_sheet(),
+                content=ft.Column(setup_items, spacing=10),
+            )
+
+        # Period income IS set -> Crystal-clear Hero Daily Budget + Burn Progress + 3 mini stats
+        burn_clamped = summary["burn_clamped"]
+        burn_pct = summary["burn_raw_pct"]
+        burn_col = "#10B981" if burn_clamped < 0.75 else ("#F59E0B" if burn_clamped < 0.95 else "#F43F5E")
+
+        if data_mgr.view_mode:
+            hero_val = fmt_money(max(0.0, d_val))
+            hero_col = "#0EA5E9" if d_rem >= 0 else "#F43F5E"
+            hero_sub = t("kpi_daily_sub_view", days=d_days)
+        elif d_rem > 0:
+            hero_val = fmt_money(d_val)
+            hero_col = "#F59E0B" if (d_rem / eff_income) < 0.15 else p["primary"]
+            hero_sub = t("kpi_daily_sub_ok", cur=cur, rem=f"{d_rem:,.0f}", days=d_days)
+        else:
+            hero_val = fmt_money(0.0)
+            hero_col = p["danger"]
+            hero_sub = t("kpi_daily_sub_over", cur=cur, over=f"{abs(d_rem):,.2f}", days=d_days)
+
+        bal_col = p["success"] if remaining >= 0 else p["danger"]
+        want_col = p["danger"] if (want_limit > 0 and want_total > want_limit) else p["warning"]
+
+        def mini_stat(label: str, val_str: str, val_color: str) -> ft.Control:
+            return ft.Column(
+                [
+                    ft.Text(label, size=10, color=p["muted"]),
+                    ft.Text(val_str, size=14, weight=ft.FontWeight.BOLD, color=val_color, max_lines=1, overflow=ft.TextOverflow.ELLIPSIS),
+                ],
+                spacing=2,
+                expand=True,
+                horizontal_alignment=ft.CrossAxisAlignment.START,
+            )
+
+        extra_total = float(summary.get("extra_income_total", 0.0))
+        hero_top_right: List[ft.Control] = []
+        if not data_mgr.view_mode:
+            hero_top_right.append(
+                ft.Container(
+                    content=ft.Text(
+                        t("btn_add_extra_income_pill"),
+                        size=11,
+                        weight=ft.FontWeight.BOLD,
+                        color=p["btn_paid_fg"],
+                    ),
+                    bgcolor=p["btn_paid_bg"],
+                    border=ft.Border.all(1, p["rec_paid_border"]),
+                    border_radius=14,
+                    padding=ft.Padding(9, 3, 9, 3),
+                    ink=True,
+                    on_click=lambda e: open_extra_income_sheet(),
+                )
+            )
+        hero_top_right.extend(
+            [
+                make_pill(f"{burn_pct:.0f}%", ft.Colors.with_opacity(0.15, burn_col), burn_col),
+                ft.Icon(ft.Icons.CHEVRON_RIGHT_ROUNDED, size=18, color=p["muted"]),
+            ]
+        )
+
+        sal_hdr = t("kpi_salary_title_initial") if summary.get("is_initial_period") else t("kpi_salary_title")
+        salary_lbl_str = f"{sal_hdr}: {fmt_money(salary, 0)}"
+        if extra_total > 0:
+            salary_lbl_str += f" ({t('kpi_salary_extra_tag', cur=cur, amount=f'{extra_total:,.0f}')})"
+
+        return make_card(
+            padding=18,
+            radius=20,
+            on_click=lambda e: open_kpi_breakdown_sheet(),
+            content=ft.Column(
+                [
+                    ft.Row(
+                        [
+                            ft.Text(t("kpi_daily_title"), size=12, weight=ft.FontWeight.W_600, color=p["muted"]),
+                            ft.Row(
+                                hero_top_right,
+                                spacing=6,
+                                tight=True,
+                                vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                            ),
+                        ],
+                        alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
+                    ),
+                    ft.Text(hero_val, size=34, weight=ft.FontWeight.BOLD, color=hero_col),
+                    ft.Text(hero_sub, size=12, color=p["muted"]),
+                    ft.Container(height=2),
+                    ft.ProgressBar(value=burn_clamped, color=burn_col, bgcolor=p["progress_track"], height=7, border_radius=4),
+                    ft.Row(
+                        [
+                            ft.Text(f"{t('kpi_spent_title')}: {fmt_money(total_spent, 0)}", size=11, color=p["muted"]),
+                            ft.Text(salary_lbl_str, size=11, color=p["success"] if extra_total > 0 else p["muted"]),
+                        ],
+                        alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
+                    ),
+                    ft.Divider(height=10, color=p["border"]),
+                    ft.Row(
+                        [
+                            mini_stat(t("kpi_balance_title"), fmt_money(remaining, 0), bal_col),
+                            mini_stat(t("kpi_want_title"), fmt_money(want_total, 0), want_col),
+                            mini_stat(t("kpi_resisted_title"), fmt_money(resisted_total, 0), "#8B5CF6"),
+                        ],
+                        spacing=8,
+                    ),
+                ],
+                spacing=4,
+            ),
+        )
+
+    def format_savings_kpi_sub(s: Dict[str, Any]) -> str:
+        cur = data_mgr.currency
+        sav_bal = float(s.get("savings_balance", 0.0))
+        sav_m_net = float(s.get("savings_month_net", 0.0))
+        sav_dep_cnt = int(s.get("savings_deposit_count", 0))
+        sav_goal = float(s.get("savings_goal", 0.0))
+        sav_goal_pct = float(s.get("savings_goal_pct", 0.0))
+        sign = "+" if sav_m_net >= 0 else "-"
+        if sav_goal > 0:
+            return t(
+                "kpi_savings_sub_goal",
+                sign=sign,
+                cur=cur,
+                month_net=f"{abs(sav_m_net):,.0f}",
+                pct=f"{sav_goal_pct:.0f}",
+            )
+        if sav_dep_cnt > 0 or sav_bal > 0:
+            return t(
+                "kpi_savings_sub_month",
+                sign=sign,
+                cur=cur,
+                month_net=f"{abs(sav_m_net):,.0f}",
+                count=sav_dep_cnt,
+            )
+        return t("kpi_savings_sub_empty")
+
+    def open_kpi_breakdown_sheet():
+        """Clean bottom sheet showing all detailed KPIs + Savings + 1-tap Edit Income."""
+        p = pal()
+        cur = data_mgr.currency
+        s = data_mgr.compute_summary()
+        salary = s["salary"]
+        eff_income = float(s.get("effective_income", salary))
+        extra_total = float(s.get("extra_income_total", 0.0))
+        total_spent = s["total_spent"]
+        remaining = s["remaining_salary"]
+        want_total = s["wants_spent"]
+        want_limit = s["want_limit"]
+        resisted_total = s["total_resisted"]
+        sav_bal = float(s.get("savings_balance", 0.0))
+        d = s["daily_stats"]
+
+        def row_item(
+            title: str,
+            val: str,
+            sub: str,
+            accent: str,
+            val_col: str,
+            on_click: Optional[Callable] = None,
+        ) -> ft.Control:
+            return make_card(
+                padding=ft.Padding(12, 10, 12, 10),
+                radius=12,
+                bgcolor=p["surface_alt"],
+                accent_left=accent,
+                on_click=on_click,
+                content=ft.Row(
+                    [
+                        ft.Column(
+                            [
+                                ft.Text(title, size=12, weight=ft.FontWeight.W_600, color=p["text"]),
+                                ft.Text(sub, size=11, color=p["muted"]),
+                            ],
+                            spacing=2,
+                            expand=True,
+                        ),
+                        ft.Text(val, size=16, weight=ft.FontWeight.BOLD, color=val_col),
+                    ],
+                    alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
+                    vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                ),
+            )
+
+        if s.get("is_initial_period"):
+            next_sal = float(s.get("default_salary", 0.0) or 0.0)
+            if next_sal > 0:
+                sal_sub = t("kpi_salary_sub_initial_next", cur=cur, next_sal=f"{next_sal:,.0f}")
+            else:
+                sal_sub = t("kpi_salary_sub_initial")
+        elif salary > 0:
+            sal_sub = t(
+                "kpi_salary_sub_hourly",
+                cur=cur,
+                hourly=f"{s['hourly_rate']:,.2f}",
+                hours=format_hours(s["work_hours_per_month"]),
+            )
+            if s.get("carryover", 0.0) > 0:
+                sal_sub += " • " + t("kpi_salary_carryover_tag", cur=cur, amount=f"{s['carryover']:,.2f}")
+        else:
+            sal_sub = t("kpi_salary_sub_unset")
+        spent_sub = t("kpi_spent_sub_detail", cur=cur, bills=f"{s['bills_total']:,.0f}", everyday=f"{s['everyday_total']:,.0f}")
+        if eff_income > 0 and remaining >= 0:
+            bal_col, bal_sub = "#10B981", t("kpi_balance_sub_rate", rate=f"{(remaining / eff_income) * 100:.1f}")
+            if extra_total > 0:
+                bal_sub += " • " + t("kpi_salary_extra_tag", cur=cur, amount=f"{extra_total:,.2f}")
+        elif eff_income > 0:
+            bal_col, bal_sub = "#F43F5E", t("kpi_balance_sub_over", cur=cur, over=f"{abs(remaining):,.2f}")
+            if extra_total > 0:
+                bal_sub += " • " + t("kpi_salary_extra_tag", cur=cur, amount=f"{extra_total:,.2f}")
+        else:
+            bal_col, bal_sub = "#6366F1", t("kpi_balance_sub_unset")
+
+        if eff_income > 0 and d["remaining"] > 0:
+            daily_val = fmt_money(d["daily_budget"])
+            daily_col = "#0EA5E9"
+            daily_sub = t("kpi_daily_sub_ok", cur=cur, rem=f"{d['remaining']:,.0f}", days=d["days_left"])
+        elif eff_income > 0:
+            daily_val = fmt_money(0.0)
+            daily_col = "#F43F5E"
+            daily_sub = t("kpi_daily_sub_over", cur=cur, over=f"{abs(d['remaining']):,.2f}", days=d["days_left"])
+        else:
+            daily_val, daily_col, daily_sub = "—", p["muted"], t("kpi_daily_sub_default")
+
+        if want_limit > 0:
+            w_pct = (want_total / want_limit) * 100.0
+            want_col = "#F43F5E" if want_total > want_limit else ("#F59E0B" if w_pct >= 80 else "#10B981")
+            want_sub = (
+                t("kpi_want_sub_over", cur=cur, cap=f"{want_limit:,.0f}", pct=f"{w_pct:.0f}")
+                if want_total > want_limit
+                else t("kpi_want_sub_pct", pct=f"{w_pct:.0f}", cur=cur, cap=f"{want_limit:,.0f}")
+            )
+        else:
+            share = (want_total / total_spent * 100.0) if total_spent > 0 else 0.0
+            want_col, want_sub = "#F59E0B", t("kpi_want_sub_share", share=f"{share:.0f}")
+
+        res_sub = t("kpi_resisted_sub_detail", resisted=s["resisted_count"], wishlist=s["wishlist_count"])
+        sav_sub = format_savings_kpi_sub(s)
+
+        kpi_hdr_actions: List[ft.Control] = []
+        if not data_mgr.view_mode:
+            kpi_hdr_actions.append(
+                ft.FilledTonalButton(
+                    content=ft.Text(t("btn_add_extra_income_pill"), size=12),
+                    icon=ft.Icons.ADD_ROUNDED,
+                    on_click=lambda e: (page.pop_dialog(), open_extra_income_sheet()),
+                )
+            )
+            kpi_hdr_actions.append(
+                ft.FilledTonalButton(
+                    content=ft.Text(t("settings_sec_income"), size=12),
+                    icon=ft.Icons.EDIT_OUTLINED,
+                    on_click=lambda e: (page.pop_dialog(), open_income_sheet()),
+                )
+            )
+
+        items: List[ft.Control] = [
+            ft.Row(
+                [
+                    ft.Text(t("sidebar_overview", month=data_mgr.format_period(compact=True)), size=17, weight=ft.FontWeight.BOLD, color=p["text"], expand=True),
+                    ft.Row(kpi_hdr_actions, spacing=6, tight=True),
+                ],
+                alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
+            ),
+            row_item(t("kpi_daily_title"), daily_val, daily_sub, "#0EA5E9", daily_col),
+            row_item(
+                t("kpi_salary_title_initial") if s.get("is_initial_period") else t("kpi_salary_title"),
+                fmt_money(salary),
+                sal_sub,
+                "#10B981",
+                "#10B981",
+                on_click=None if data_mgr.view_mode else (lambda e: (page.pop_dialog(), open_income_sheet())),
+            ),
+            row_item(t("kpi_spent_title"), fmt_money(total_spent), spent_sub, "#F43F5E", "#F43F5E"),
+            row_item(
+                t("kpi_balance_title"),
+                fmt_money(remaining),
+                bal_sub,
+                "#6366F1",
+                bal_col,
+                on_click=None if data_mgr.view_mode else (lambda e: (page.pop_dialog(), open_extra_income_sheet())),
+            ),
+            row_item(
+                t("kpi_savings_title"),
+                fmt_money(sav_bal),
+                sav_sub,
+                "#14B8A6",
+                "#14B8A6",
+                on_click=lambda e: (page.pop_dialog(), switch_to_tab(3)),
+            ),
+            row_item(t("kpi_want_title"), fmt_money(want_total), want_sub, "#F59E0B", want_col),
+            row_item(t("kpi_resisted_title"), fmt_money(resisted_total), res_sub, "#8B5CF6", "#8B5CF6"),
+        ]
+        open_sheet(ft.Column(items, scroll=ft.ScrollMode.ADAPTIVE, spacing=8, tight=True))
+
+    def open_income_sheet():
+        """Focused, super-easy Income & Work Hours setup sheet."""
+        if data_mgr.view_mode:
+            return
+        p = pal()
+        cur = data_mgr.currency
+        selected_mode = [data_mgr.work_hours_mode]
+        wh_month = data_mgr.get_workday_month()
+        auto_days = count_month_workdays(wh_month)
+        auto_hrs = calc_auto_work_hours(wh_month)
+        manual_default = (
+            data_mgr.default_work_hours
+            if data_mgr.work_hours_mode == "auto"
+            else data_mgr.work_hours_per_month
+        )
+        active_fg = contrast_text_for_bg(p["primary"])
+
+        salary_in = ft.TextField(
+            label=f"{t('lbl_salary')} ({cur})",
+            value=f"{data_mgr.salary:.2f}" if data_mgr.salary > 0 else "",
+            keyboard_type=ft.KeyboardType.NUMBER,
+            autofocus=True,
+        )
+        hours_in = ft.TextField(
+            label=t("lbl_work_hours"),
+            value=format_hours(manual_default),
+            keyboard_type=ft.KeyboardType.NUMBER,
+            visible=selected_mode[0] == "manual",
+        )
+        auto_hours_card = make_card(
+            padding=ft.Padding(12, 10, 12, 10),
+            radius=12,
+            bgcolor=p["surface_alt"],
+            border_color=p["border"],
+            content=ft.Row(
+                [
+                    ft.Icon(ft.Icons.CALENDAR_MONTH_ROUNDED, size=20, color=p["primary"]),
+                    ft.Column(
+                        [
+                            ft.Text(
+                                f"{format_hours(auto_hrs)}h",
+                                size=15,
+                                weight=ft.FontWeight.BOLD,
+                                color=p["primary"],
+                            ),
+                            ft.Text(
+                                t("wh_auto_short", days=auto_days),
+                                size=12,
+                                color=p["muted"],
+                            ),
+                        ],
+                        spacing=1,
+                        expand=True,
+                    ),
+                ],
+                spacing=10,
+                vertical_alignment=ft.CrossAxisAlignment.CENTER,
+            ),
+        )
+        auto_hours_card.visible = selected_mode[0] == "auto"
+
+        auto_pill_lbl = ft.Text(t("wh_mode_auto"), size=12, weight=ft.FontWeight.BOLD)
+        manual_pill_lbl = ft.Text(t("wh_mode_manual"), size=12, weight=ft.FontWeight.BOLD)
+
+        def style_mode_pills():
+            is_auto = selected_mode[0] == "auto"
+            auto_pill.bgcolor = p["primary"] if is_auto else "transparent"
+            auto_pill_lbl.color = active_fg if is_auto else p["secondary_text"]
+            manual_pill.bgcolor = p["primary"] if not is_auto else "transparent"
+            manual_pill_lbl.color = active_fg if not is_auto else p["secondary_text"]
+            auto_hours_card.visible = is_auto
+            hours_in.visible = not is_auto
+            hours_in.error = None
+
+        def select_mode(new_mode: str):
+            selected_mode[0] = new_mode
+            style_mode_pills()
+            page.update()
+
+        auto_pill = ft.Container(
+            content=auto_pill_lbl,
+            alignment=ft.Alignment.CENTER,
+            border_radius=10,
+            padding=ft.Padding(10, 7, 10, 7),
+            expand=True,
+            ink=True,
+            on_click=lambda e: select_mode("auto"),
+        )
+        manual_pill = ft.Container(
+            content=manual_pill_lbl,
+            alignment=ft.Alignment.CENTER,
+            border_radius=10,
+            padding=ft.Padding(10, 7, 10, 7),
+            expand=True,
+            ink=True,
+            on_click=lambda e: select_mode("manual"),
+        )
+        style_mode_pills()
+
+        mode_toggle = ft.Container(
+            content=ft.Row([auto_pill, manual_pill], spacing=4),
+            bgcolor=p["surface_alt"],
+            border=ft.Border.all(1, p["border"]),
+            border_radius=12,
+            padding=3,
+        )
+
+        want_in = ft.TextField(
+            label=f"{t('cap_header')} ({cur})",
+            hint_text=t("ph_cap"),
+            value=f"{data_mgr.want_limit:.2f}" if data_mgr.want_limit > 0 else "",
+            keyboard_type=ft.KeyboardType.NUMBER,
+        )
+
+        def save(e):
+            raw_sal = (salary_in.value or "").strip().replace(",", ".")
+            if raw_sal:
+                try:
+                    sv = float(raw_sal)
+                    if sv < 0:
+                        raise ValueError
+                    data_mgr.set_salary(sv)
+                    salary_in.error = None
+                except ValueError:
+                    salary_in.error = t("dlg_invalid_salary_msg")
+                    page.update()
+                    return
+
+            if selected_mode[0] == "auto":
+                data_mgr.set_work_hours_mode("auto")
+                hours_in.error = None
+            else:
+                raw_h = (hours_in.value or "").strip().replace(",", ".")
+                if not raw_h:
+                    data_mgr.set_work_hours(None)
+                    hours_in.error = None
+                else:
+                    try:
+                        hv = float(raw_h)
+                        if hv <= 0 or hv > 744:
+                            raise ValueError
+                        data_mgr.set_work_hours(hv)
+                        hours_in.error = None
+                    except ValueError:
+                        hours_in.error = t("dlg_invalid_hours_msg")
+                        page.update()
+                        return
+
+            raw_w = (want_in.value or "").strip().replace(",", ".")
+            if not raw_w:
+                data_mgr.set_want_limit(0.0)
+            else:
+                try:
+                    wv = float(raw_w)
+                    if wv < 0:
+                        raise ValueError
+                    data_mgr.set_want_limit(wv)
+                    want_in.error = None
+                except ValueError:
+                    want_in.error = t("dlg_invalid_limit_msg")
+                    page.update()
+                    return
+
+            page.pop_dialog()
+            show_toast(t("toast_salary_set", cur=cur, amount=f"{data_mgr.salary:,.2f}"), kind="ok")
+            refresh_all()
+
+        open_sheet(
+            ft.Column(
+                [
+                    ft.Text(t("settings_sec_income"), size=18, weight=ft.FontWeight.BOLD, color=p["text"]),
+                    salary_in,
+                    ft.Text(t("lbl_work_hours"), size=12, weight=ft.FontWeight.W_600, color=p["muted"]),
+                    mode_toggle,
+                    auto_hours_card,
+                    hours_in,
+                    want_in,
+                    ft.Container(height=4),
+                    ft.FilledButton(
+                        content=ft.Text(t("settings_btn_save_income"), size=14, weight=ft.FontWeight.W_600),
+                        bgcolor=p["primary"],
+                        color=contrast_text_for_bg(p["primary"]),
+                        height=46,
+                        width=400,
+                        on_click=save,
+                    ),
+                ],
+                spacing=10,
+                tight=True,
+                horizontal_alignment=ft.CrossAxisAlignment.STRETCH,
+            )
+        )
+
+    def open_extra_income_sheet(edit_item: Optional[Dict[str, Any]] = None):
+        """Quick bottom sheet to add, edit, or delete period Additional / Side Income."""
+        if data_mgr.view_mode:
+            return
+        p = pal()
+        lang = data_mgr.language
+        cur = data_mgr.currency
+        is_edit = edit_item is not None
+
+        amt_in = ft.TextField(
+            label=t("extra_inc_lbl_amount", cur=cur),
+            value=f"{float(edit_item.get('amount', 0.0)):.2f}" if is_edit else "",
+            keyboard_type=ft.KeyboardType.NUMBER,
+            autofocus=not is_edit,
+        )
+        init_tag = canon_income_tag(edit_item.get("tag", "Side Income")) if is_edit else "Side Income"
+        tag_dd = ft.Dropdown(
+            label=t("extra_inc_lbl_tag"),
+            value=init_tag if init_tag in INCOME_TAGS else "Side Income",
+            options=[ft.DropdownOption(key=tg, text=tr_income_tag(lang, tg)) for tg in INCOME_TAGS],
+            expand=True,
+        )
+        comment_in = ft.TextField(
+            label=t("extra_inc_lbl_comment"),
+            hint_text=t("extra_inc_ph_comment"),
+            value=str(edit_item.get("comment", "") or "") if is_edit else "",
+        )
+        date_in = make_date_field(
+            label=t("extra_inc_lbl_date"),
+            value=str(edit_item.get("date", "") or date.today().isoformat()) if is_edit else date.today().isoformat(),
+        )
+
+        def save_extra(e):
+            raw_a = (amt_in.value or "").strip().replace(",", ".")
+            try:
+                val = float(raw_a)
+                if val <= 0:
+                    raise ValueError
+            except ValueError:
+                amt_in.error = t("err_extra_inc_amount")
+                page.update()
+                return
+            amt_in.error = None
+
+            d_str = (date_in.value or "").strip() or date.today().isoformat()
+            if not validate_iso_date(d_str):
+                date_in.error = t("dlg_invalid_date_msg")
+                page.update()
+                return
+            date_in.error = None
+
+            tag = canon_income_tag(tag_dd.value or "Side Income")
+            comm = (comment_in.value or "").strip()
+            tag_disp = tr_income_tag(lang, tag)
+
+            if is_edit and edit_item is not None:
+                data_mgr.update_extra_income(edit_item["id"], val, tag=tag, comment=comm, entry_date=d_str)
+                page.pop_dialog()
+                show_toast(t("toast_extra_inc_updated", cur=cur, amount=f"{val:,.2f}", tag=tag_disp), kind="ok")
+            else:
+                data_mgr.add_extra_income(val, tag=tag, comment=comm, entry_date=d_str)
+                page.pop_dialog()
+                show_toast(t("toast_extra_inc_added", cur=cur, amount=f"{val:,.2f}", tag=tag_disp), kind="ok")
+            refresh_all()
+
+        def confirm_delete_extra(e):
+            if not is_edit or edit_item is None:
+                return
+            item_id = edit_item["id"]
+            amt_val = float(edit_item.get("amount", 0.0))
+            tag_disp = tr_income_tag(lang, edit_item.get("tag", "Side Income"))
+
+            def do_del(_ev):
+                page.pop_dialog()
+                page.pop_dialog()
+                data_mgr.delete_extra_income(item_id)
+                show_toast(t("toast_extra_inc_deleted"), kind="info")
+                refresh_all()
+
+            dlg = ft.AlertDialog(
+                title=ft.Text(t("dlg_del_extra_inc_title"), color=p["danger"], weight=ft.FontWeight.BOLD),
+                bgcolor=p["surface"],
+                content=ft.Text(
+                    t("dlg_del_extra_inc_msg", cur=cur, amount=f"{amt_val:,.2f}", tag=tag_disp),
+                    color=p["text"],
+                ),
+                actions=[
+                    ft.TextButton(content=ft.Text(t("mc_btn_cancel")), on_click=lambda _ev: page.pop_dialog()),
+                    ft.FilledButton(
+                        content=ft.Text("✕"),
+                        bgcolor=p["danger"],
+                        color="#FFFFFF",
+                        on_click=do_del,
+                    ),
+                ],
+            )
+            page.show_dialog(dlg)
+
+        btn_row: List[ft.Control] = [
+            ft.FilledButton(
+                content=ft.Text(
+                    t("extra_inc_btn_save" if is_edit else "extra_inc_btn_add"),
+                    size=14,
+                    weight=ft.FontWeight.W_600,
+                ),
+                bgcolor=p["success"],
+                color="#FFFFFF",
+                height=46,
+                expand=True,
+                on_click=save_extra,
+            ),
+        ]
+        if is_edit:
+            btn_row.append(
+                ft.OutlinedButton(
+                    content=ft.Icon(ft.Icons.DELETE_OUTLINE_ROUNDED, color=p["danger"], size=20),
+                    height=46,
+                    on_click=confirm_delete_extra,
+                )
+            )
+
+        open_sheet(
+            ft.Column(
+                [
+                    ft.Row(
+                        [
+                            ft.Icon(ft.Icons.ATTACH_MONEY_ROUNDED, color=p["success"], size=22),
+                            ft.Text(
+                                t("extra_inc_edit_title" if is_edit else "extra_inc_add_title"),
+                                size=18,
+                                weight=ft.FontWeight.BOLD,
+                                color=p["text"],
+                            ),
+                        ],
+                        spacing=6,
+                    ),
+                    amt_in,
+                    tag_dd,
+                    comment_in,
+                    date_in.control,
+                    ft.Container(height=4),
+                    ft.Row(btn_row, spacing=8),
+                ],
+                spacing=10,
+                tight=True,
+                horizontal_alignment=ft.CrossAxisAlignment.STRETCH,
+            )
+        )
+
+    def open_period_sheet():
+        """Budget Period & Payday settings sheet (salary day 1–31 + Early Payday rollover)."""
+        if data_mgr.view_mode:
+            return
+        p = pal()
+        lang = data_mgr.language
+
+        def _day_opt_text(d: int) -> str:
+            return t("period_day_1_option") if d == 1 else t("period_day_option", day=d)
+
+        active_lbl = ft.Text("", size=13, weight=ft.FontWeight.W_600, color=p["primary"])
+        next_lbl = ft.Text("", size=12, color=p["muted"])
+
+        def refresh_period_labels():
+            rng = data_mgr.format_period(compact=False)
+            next_pd = format_loc_short_date(data_mgr.language, data_mgr.display_planned_next_payday, include_year=True)
+            active_lbl.value = t("period_active_info", range=rng)
+            next_lbl.value = t("period_next_payday_info", date=next_pd)
+
+        refresh_period_labels()
+
+        def on_salary_day_select(e):
+            val = e.control.value
+            if not val:
+                return
+            try:
+                day_int = int(val)
+            except (TypeError, ValueError):
+                return
+            data_mgr.set_salary_day(day_int)
+            refresh_period_labels()
+            refresh_all()
+            show_toast(
+                t("toast_salary_day_set", day=data_mgr.salary_day, range=data_mgr.format_period(compact=True)),
+                kind="info",
+            )
+
+        salary_day_dd = ft.Dropdown(
+            label=t("lbl_salary_day"),
+            value=str(data_mgr.salary_day),
+            options=[ft.DropdownOption(key=str(d), text=_day_opt_text(d)) for d in range(1, 32)],
+            on_select=on_salary_day_select,
+        )
+
+        period_info_card = make_card(
+            padding=ft.Padding(12, 10, 12, 10),
+            radius=12,
+            bgcolor=p["surface_alt"],
+            border_color=p["border"],
+            content=ft.Row(
+                [
+                    ft.Icon(ft.Icons.EVENT_REPEAT_ROUNDED, size=22, color=p["primary"]),
+                    ft.Column([active_lbl, next_lbl], spacing=2, expand=True),
+                ],
+                spacing=10,
+                vertical_alignment=ft.CrossAxisAlignment.CENTER,
+            ),
+        )
+
+        early_in = make_date_field(
+            label=t("period_early_hdr"),
+            placeholder=t("ph_date"),
+            value=date.today().isoformat(),
+        )
+
+        def on_early_click(e):
+            raw_dt = (early_in.value or "").strip()
+            ok, info = data_mgr.preview_early_payday(raw_dt)
+            if not ok or not isinstance(info, dict):
+                early_in.error = str(info)
+                page.update()
+                return
+            early_in.error = None
+
+            if info.get("same_day_initial"):
+                msg = t(
+                    "dlg_early_confirm_initial_same_day",
+                    new_range=info["new_range"],
+                    next_payday=format_loc_short_date(lang, info["new_planned_next"], include_year=True),
+                )
+            else:
+                msg = t(
+                    "dlg_early_confirm_msg",
+                    close_end=format_loc_short_date(lang, info["close_end"], include_year=True),
+                    old_range=info["old_range"],
+                    new_range=info["new_range"],
+                    next_payday=format_loc_short_date(lang, info["new_planned_next"], include_year=True),
+                )
+            if info["moved_count"] > 0:
+                msg += t(
+                    "dlg_early_confirm_moved",
+                    count=info["moved_count"],
+                    early_date=info["early_date"].isoformat(),
+                )
+            if info.get("carryover", 0.0) > 0:
+                msg += t(
+                    "dlg_early_confirm_carryover",
+                    cur=data_mgr.currency,
+                    carryover=f"{info['carryover']:,.2f}",
+                    new_salary=f"{info['new_salary']:,.2f}",
+                )
+
+            def do_confirm(e2):
+                page.pop_dialog()
+                ok2, res = data_mgr.trigger_early_payday(raw_dt)
+                if ok2 and isinstance(res, tuple):
+                    old_r, new_r = res
+                    if not old_r:
+                        toast_txt = t("toast_early_payday_initial_done", new=new_r)
+                    else:
+                        toast_txt = t("toast_early_payday_done", old=old_r, new=new_r)
+                    if data_mgr.carryover > 0:
+                        toast_txt += t(
+                            "toast_carryover_suffix",
+                            cur=data_mgr.currency,
+                            carryover=f"{data_mgr.carryover:,.2f}",
+                        )
+                    show_toast(toast_txt, kind="ok")
+                else:
+                    show_toast(str(res), kind="warn")
+                refresh_all()
+
+            def do_cancel(e2):
+                page.pop_dialog()
+                open_period_sheet()
+
+            page.pop_dialog()
+            dlg = ft.AlertDialog(
+                title=ft.Text(t("dlg_early_confirm_title"), color=p["text"]),
+                bgcolor=p["surface"],
+                content=ft.Text(msg, color=p["text"], size=13),
+                actions=[
+                    ft.TextButton(content=ft.Text(t("mc_btn_cancel")), on_click=do_cancel),
+                    ft.FilledButton(
+                        content=ft.Text(t("period_early_btn")),
+                        bgcolor=p["primary"],
+                        color=contrast_text_for_bg(p["primary"]),
+                        on_click=do_confirm,
+                    ),
+                ],
+            )
+            page.show_dialog(dlg)
+
+        open_sheet(
+            ft.Column(
+                [
+                    ft.Text(t("period_sec_title"), size=18, weight=ft.FontWeight.BOLD, color=p["text"]),
+                    salary_day_dd,
+                    period_info_card,
+                    ft.Divider(height=10, color=p["border"]),
+                    ft.Text(t("period_early_hdr"), size=14, weight=ft.FontWeight.BOLD, color=p["text"]),
+                    ft.Text(t("period_early_hint"), size=12, color=p["muted"]),
+                    early_in.control,
+                    ft.FilledTonalButton(
+                        content=ft.Text(t("period_early_btn"), size=14, weight=ft.FontWeight.W_600),
+                        icon=ft.Icons.FAST_FORWARD_ROUNDED,
+                        height=44,
+                        width=400,
+                        on_click=on_early_click,
+                    ),
+                ],
+                scroll=ft.ScrollMode.ADAPTIVE,
+                spacing=10,
+                tight=True,
+                horizontal_alignment=ft.CrossAxisAlignment.STRETCH,
+            )
+        )
+
+    # -----------------------------------------------------------------------
+    # Tab 0: Home / Transactions (Clean 3-Zone Mobile Layout)
+    # -----------------------------------------------------------------------
+
+    def build_home_view() -> ft.Control:
+        p = pal()
+        lang = data_mgr.language
+        cur = data_mgr.currency
+        summary = data_mgr.compute_summary()
+
+        # Zone 1: Hero Card
+        hero = build_hero_card(summary)
+
+        # Standalone Savings Vault Summary Card (carries over across all periods)
+        sav_bal = float(summary.get("savings_balance", 0.0))
+        sav_sub = format_savings_kpi_sub(summary)
+        sav_trailing: List[ft.Control] = [
+            ft.Text(fmt_money(sav_bal), size=16, weight=ft.FontWeight.BOLD, color="#14B8A6"),
+        ]
+        if not data_mgr.view_mode:
+            sav_trailing.append(
+                ft.IconButton(
+                    icon=ft.Icons.ADD_CIRCLE_OUTLINE_ROUNDED,
+                    icon_size=20,
+                    icon_color="#14B8A6",
+                    tooltip=t("sav_btn_deposit"),
+                    on_click=lambda e: open_savings_entry_sheet("deposit"),
+                )
+            )
+        else:
+            sav_trailing.append(ft.Icon(ft.Icons.CHEVRON_RIGHT_ROUNDED, size=18, color=p["muted"]))
+
+        savings_home_card = make_card(
+            padding=ft.Padding(12, 10, 8, 10),
+            radius=14,
+            bgcolor=p["surface"],
+            accent_left="#14B8A6",
+            on_click=lambda e: switch_to_tab(3),
+            content=ft.Row(
+                [
+                    ft.Container(
+                        content=ft.Icon(ft.Icons.SAVINGS_ROUNDED, size=20, color="#14B8A6"),
+                        bgcolor=ft.Colors.with_opacity(0.14, "#14B8A6"),
+                        border_radius=10,
+                        width=36,
+                        height=36,
+                        alignment=ft.Alignment.CENTER,
+                    ),
+                    ft.Column(
+                        [
+                            ft.Text(t("kpi_savings_title"), size=11, weight=ft.FontWeight.BOLD, color=p["muted"]),
+                            ft.Text(sav_sub, size=11, color=p["muted"]),
+                        ],
+                        spacing=1,
+                        expand=True,
+                    ),
+                    ft.Row(sav_trailing, spacing=2, vertical_alignment=ft.CrossAxisAlignment.CENTER),
+                ],
+                spacing=10,
+                vertical_alignment=ft.CrossAxisAlignment.CENTER,
+            ),
+        )
+
+        # Zone 2: Single-line Quick Presets Strip + Manage pill
+        preset_pills: List[ft.Control] = []
+        for preset in data_mgr.presets:
+            is_want_p = preset.get("necessity") == "Unnecessary"
+            pr_val = float(preset.get("price", 0.0))
+            lbl = f"{preset.get('label', preset.get('description', ''))}" + (f" • {cur}{pr_val:g}" if pr_val > 0 else "")
+            preset_pills.append(
+                ft.Container(
+                    content=ft.Text(lbl, size=12, weight=ft.FontWeight.W_600, color=p["chip_want_fg"] if is_want_p else p["chip_need_fg"]),
+                    bgcolor=p["chip_want_bg"] if is_want_p else p["chip_need_bg"],
+                    border=ft.Border.all(1, p["chip_want_border"] if is_want_p else p["chip_need_border"]),
+                    border_radius=20,
+                    padding=ft.Padding(12, 7, 12, 7),
+                    on_click=None if data_mgr.view_mode else (lambda e, pr=preset: open_transaction_sheet(prefill=pr)),
+                    opacity=0.5 if data_mgr.view_mode else 1.0,
+                )
+            )
+        if not data_mgr.view_mode:
+            preset_pills.append(
+                ft.Container(
+                    content=ft.Row(
+                        [
+                            ft.Icon(ft.Icons.EDIT_OUTLINED, size=14, color=p["muted"]),
+                            ft.Text(t("btn_manage"), size=12, weight=ft.FontWeight.W_600, color=p["muted"]),
+                        ],
+                        spacing=4,
+                        tight=True,
+                    ),
+                    bgcolor=p["surface"],
+                    border=ft.Border.all(1, p["border"]),
+                    border_radius=20,
+                    padding=ft.Padding(12, 7, 12, 7),
+                    on_click=lambda e: open_preset_manager_sheet(),
+                )
+            )
+        presets_strip = ft.Row(preset_pills, scroll=ft.ScrollMode.AUTO, spacing=8)
+
+        # Zone 3: Transactions Header + Collapsible Search & Filters
+        def compute_filtered_entries() -> List[Dict[str, Any]]:
+            q = search_query.lower()
+            out: List[Dict[str, Any]] = []
+            for item in data_mgr.entries:
+                desc = item.get("description", "")
+                cat = item.get("category", "Other")
+                cat_loc = tr_category(lang, cat)
+                nec = item.get("necessity", "Essential")
+                typ = item.get("type", "Everyday Expense")
+                comm = item.get("comment", "")
+                rec_grp = data_mgr.get_entry_recurring_group(item).lower() if item.get("recurring_id") is not None else ""
+
+                if q and (
+                    q not in desc.lower()
+                    and q not in cat.lower()
+                    and q not in cat_loc.lower()
+                    and q not in comm.lower()
+                    and (not rec_grp or q not in rec_grp)
+                ):
+                    continue
+                if filter_type != "All" and typ != filter_type:
+                    continue
+                if filter_necessity != "All Needs/Wants" and nec != filter_necessity:
+                    continue
+                if filter_category != "All Categories" and cat != filter_category:
+                    continue
+                out.append(item)
+
+            if sort_option == "Oldest Date":
+                out.sort(key=lambda x: str(x.get("date", "")))
+            elif sort_option == "Highest Price":
+                out.sort(key=lambda x: float(x.get("price", 0.0)), reverse=True)
+            elif sort_option == "Lowest Price":
+                out.sort(key=lambda x: float(x.get("price", 0.0)))
+            else:
+                out.sort(key=lambda x: str(x.get("date", "")), reverse=True)
+            return out
+
+        def compute_filtered_extra_incomes() -> List[Dict[str, Any]]:
+            if filter_type != "All":
+                return []
+            q = search_query.lower()
+            out: List[Dict[str, Any]] = []
+            for inc in data_mgr.extra_incomes:
+                raw_tag = str(inc.get("tag", "") or "")
+                loc_tag = tr_income_tag(lang, raw_tag)
+                comm = str(inc.get("comment", "") or "")
+                dt = str(inc.get("date", "") or "")
+                if q and (
+                    q not in raw_tag.lower()
+                    and q not in loc_tag.lower()
+                    and q not in comm.lower()
+                    and q not in dt.lower()
+                ):
+                    continue
+                out.append(inc)
+            if sort_option == "Oldest Date":
+                out.sort(key=lambda x: (str(x.get("date", "")), int(x.get("id", 0) or 0)))
+            elif sort_option == "Highest Price":
+                out.sort(key=lambda x: float(x.get("amount", 0.0)), reverse=True)
+            elif sort_option == "Lowest Price":
+                out.sort(key=lambda x: float(x.get("amount", 0.0)))
+            else:
+                out.sort(key=lambda x: (str(x.get("date", "")), int(x.get("id", 0) or 0)), reverse=True)
+            return out
+
+        f_count = active_filter_count()
+
+        def toggle_filters(e):
+            nonlocal show_filters_panel
+            show_filters_panel = not show_filters_panel
+            render_active_tab()
+            page.update()
+
+        def reset_filters(e):
+            nonlocal search_query, filter_type, filter_necessity, filter_category, sort_option
+            cancel_search_debounce()
+            search_query = ""
+            filter_type = "All"
+            filter_necessity = "All Needs/Wants"
+            filter_category = "All Categories"
+            sort_option = "Newest Date"
+            show_toast(t("toast_filters_cleared"), kind="info")
+            render_active_tab()
+            page.update()
+
+        filtered = compute_filtered_entries()
+        filtered_sum = sum(float(x.get("price", 0.0)) for x in filtered)
+        count_text = (
+            t("count_entries_filtered", shown=len(filtered), total=len(data_mgr.entries), cur=cur, amount=f"{filtered_sum:,.2f}")
+            if len(filtered) != len(data_mgr.entries)
+            else t("count_entries_all", total=len(data_mgr.entries), cur=cur, amount=f"{filtered_sum:,.2f}")
+        )
+
+        count_text_ctrl = ft.Text(count_text, size=13, weight=ft.FontWeight.W_600, color=p["muted"], expand=True)
+        filter_pill_icon = ft.Icon(
+            ft.Icons.SEARCH_ROUNDED,
+            size=15,
+            color=p["primary"] if (show_filters_panel or f_count) else p["muted"],
+        )
+        filter_pill_lbl = ft.Text(
+            f"{f_count}" if f_count else t("ph_search").split("...")[0][:10].strip(),
+            size=12,
+            weight=ft.FontWeight.W_600,
+            color=p["primary"] if (show_filters_panel or f_count) else p["muted"],
+        )
+        filter_pill = ft.Container(
+            content=ft.Row([filter_pill_icon, filter_pill_lbl], spacing=4, tight=True),
+            bgcolor=ft.Colors.with_opacity(0.14, p["primary"]) if (show_filters_panel or f_count) else p["surface"],
+            border=ft.Border.all(1, p["primary"] if (show_filters_panel or f_count) else p["border"]),
+            border_radius=20,
+            padding=ft.Padding(10, 5, 10, 5),
+            on_click=toggle_filters,
+        )
+        reset_btn_ctrl = ft.TextButton(
+            content=ft.Text(t("btn_reset_filters"), size=11, color=p["danger"], weight=ft.FontWeight.W_600),
+            on_click=reset_filters,
+            visible=bool(f_count),
+        )
+
+        tx_header_row = ft.Row(
+            [
+                count_text_ctrl,
+                ft.Row([reset_btn_ctrl, filter_pill], spacing=4, tight=True),
+            ],
+            alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
+            vertical_alignment=ft.CrossAxisAlignment.CENTER,
+        )
+
+        tx_list_col = ft.Column([], spacing=10)
+        tx_visible_limit: List[int] = [TX_PAGE_SIZE]
+        refresh_tx_hook: List[Callable[..., None]] = []
+
+        filter_panel_list: List[ft.Control] = []
+        if show_filters_panel or f_count > 0:
+            def _update_tx_live(reset_limit: bool = True):
+                if refresh_tx_hook:
+                    refresh_tx_hook[0](reset_limit=reset_limit)
+                else:
+                    render_active_tab()
+                    page.update()
+
+            def on_search_change(e):
+                nonlocal search_query
+                search_query = (e.control.value or "").strip()
+                cancel_search_debounce()
+                if not search_query:
+                    _update_tx_live(reset_limit=True)
+                    return
+                gen = search_debounce_state["gen"]
+
+                def _fire_search():
+                    if search_debounce_state["gen"] != gen or selected_tab_index != 0:
+                        return
+                    search_debounce_state["timer"] = None
+                    _update_tx_live(reset_limit=True)
+
+                timer = threading.Timer(0.14, _fire_search)
+                timer.daemon = True
+                search_debounce_state["timer"] = timer
+                timer.start()
+
+            def on_type_sel(e):
+                nonlocal filter_type
+                filter_type = list(e.control.selected)[0] if e.control.selected else "All"
+                _update_tx_live()
+
+            def on_nec_sel(e):
+                nonlocal filter_necessity
+                filter_necessity = e.control.value or "All Needs/Wants"
+                _update_tx_live()
+
+            def on_cat_sel(e):
+                nonlocal filter_category
+                filter_category = e.control.value or "All Categories"
+                _update_tx_live()
+
+            def on_sort_sel(e):
+                nonlocal sort_option
+                sort_option = e.control.value or "Newest Date"
+                _update_tx_live()
+
+            filter_panel_list.append(
+                make_card(
+                    padding=12,
+                    radius=14,
+                    bgcolor=p["surface"],
+                    content=ft.Column(
+                        [
+                            ft.TextField(
+                                hint_text=t("ph_search"),
+                                prefix_icon=ft.Icons.SEARCH,
+                                dense=True,
+                                value=search_query,
+                                bgcolor=p["entry_bg"],
+                                border_color=p["entry_border"],
+                                focused_border_color=p["primary"],
+                                color=p["text"],
+                                on_change=on_search_change,
+                            ),
+                            ft.SegmentedButton(
+                                segments=[
+                                    ft.Segment(value="All", label=ft.Text(tr_type(lang, "All"), size=11)),
+                                    ft.Segment(value="Monthly Bill", label=ft.Text(tr_type(lang, "Monthly Bill"), size=11)),
+                                    ft.Segment(value="Everyday Expense", label=ft.Text(tr_type(lang, "Everyday Expense"), size=11)),
+                                ],
+                                selected=[filter_type],
+                                on_change=on_type_sel,
+                            ),
+                            ft.ResponsiveRow(
+                                [
+                                    ft.Dropdown(
+                                        col={"xs": 6, "sm": 4},
+                                        dense=True,
+                                        label=t("lbl_necessity"),
+                                        value=filter_necessity,
+                                        options=[
+                                            ft.DropdownOption(key="All Needs/Wants", text=tr_necessity(lang, "All Needs/Wants")),
+                                            ft.DropdownOption(key="Essential", text=tr_necessity(lang, "Essential")),
+                                            ft.DropdownOption(key="Unnecessary", text=tr_necessity(lang, "Unnecessary")),
+                                        ],
+                                        on_select=on_nec_sel,
+                                    ),
+                                    ft.Dropdown(
+                                        col={"xs": 6, "sm": 4},
+                                        dense=True,
+                                        label=t("csv_cat"),
+                                        value=filter_category,
+                                        options=[
+                                            ft.DropdownOption(key="All Categories", text=t("all_categories")),
+                                            *[ft.DropdownOption(key=c, text=tr_category(lang, c)) for c in CATEGORIES],
+                                        ],
+                                        on_select=on_cat_sel,
+                                    ),
+                                    ft.Dropdown(
+                                        col={"xs": 12, "sm": 4},
+                                        dense=True,
+                                        value=sort_option,
+                                        options=[ft.DropdownOption(key=s, text=tr_sort(lang, s)) for s in SORT_OPTIONS],
+                                        on_select=on_sort_sel,
+                                    ),
+                                ],
+                                spacing=8,
+                                run_spacing=8,
+                            ),
+                        ],
+                        spacing=10,
+                    ),
+                )
+            )
+
+        # Clean, Tap-to-Inspect Transaction Rows
+        def build_clean_entry_row(item: Dict[str, Any]) -> ft.Control:
+            item_id = item["id"]
+            item_cat = item.get("category", "Other")
+            cat_color = CATEGORY_COLORS.get(item_cat, "#64748B")
+            cat_icon = CATEGORY_ICONS.get(item_cat, ft.Icons.CATEGORY)
+            is_want = item.get("necessity") == "Unnecessary"
+            is_rec = item.get("recurring_id") is not None
+            is_paid = bool(item.get("paid", False))
+
+            if is_rec and is_paid:
+                card_bg, card_border = p["rec_paid_bg"], p["rec_paid_border"]
+                price_col, sub_col = p["rec_paid_accent"], p["rec_paid_accent"]
+                prefix = "✅ "
+            elif is_rec:
+                card_bg, card_border = p["rec_bg"], p["rec_border"]
+                price_col, sub_col = p["rec_accent"], p["rec_accent"]
+                prefix = "🔁 "
+            else:
+                card_bg, card_border = p["surface"], p["border"]
+                price_col, sub_col = p["text"], p["muted"]
+                prefix = ""
+
+            subtitle_parts = [format_short_date(item.get("date", "")), tr_category(lang, item_cat)]
+            if is_want:
+                subtitle_parts.append(t("pm_badge_want"))
+            subtitle_text = " • ".join(subtitle_parts)
+
+            mid_items: List[ft.Control] = [
+                ft.Text(
+                    f"{prefix}{item.get('description', '')}",
+                    size=15,
+                    weight=ft.FontWeight.W_600,
+                    color=p["text"],
+                    max_lines=1,
+                    overflow=ft.TextOverflow.ELLIPSIS,
+                ),
+                ft.Text(
+                    subtitle_text,
+                    size=12,
+                    color=p["warning"] if (is_want and not is_rec) else sub_col,
+                ),
+            ]
+            if (item.get("comment") or "").strip():
+                mid_items.append(
+                    ft.Text(
+                        item["comment"].strip(),
+                        size=11,
+                        italic=True,
+                        color=sub_col,
+                        max_lines=1,
+                        overflow=ft.TextOverflow.ELLIPSIS,
+                    )
+                )
+
+            right_items: List[ft.Control] = [
+                ft.Text(
+                    fmt_money(float(item.get("price", 0.0))),
+                    size=15,
+                    weight=ft.FontWeight.BOLD,
+                    color=price_col,
+                ),
+            ]
+            if is_rec:
+                right_items.append(
+                    make_paid_toggle_btn(
+                        is_paid,
+                        on_click=None if data_mgr.view_mode else (lambda e, eid=item_id: on_toggle_paid(eid)),
+                    )
+                )
+
+            return make_card(
+                bgcolor=card_bg,
+                border_color=card_border,
+                padding=ft.Padding(12, 11, 12, 11),
+                radius=14,
+                on_click=lambda e, it=item: open_entry_detail_sheet(it),
+                content=ft.Row(
+                    [
+                        ft.Container(
+                            content=ft.Icon(cat_icon, color=cat_color, size=22),
+                            bgcolor=ft.Colors.with_opacity(0.14, cat_color),
+                            border_radius=12,
+                            width=42,
+                            height=42,
+                            alignment=ft.Alignment.CENTER,
+                        ),
+                        ft.Column(mid_items, expand=True, spacing=2),
+                        ft.Column(right_items, horizontal_alignment=ft.CrossAxisAlignment.END, spacing=4),
+                    ],
+                    spacing=12,
+                    vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                ),
+            )
+
+        def build_extra_income_row(inc: Dict[str, Any]) -> ft.Control:
+            tag_raw = str(inc.get("tag", "Side Income") or "Side Income")
+            tag_disp = tr_income_tag(lang, tag_raw)
+            comm = str(inc.get("comment", "") or "").strip()
+            dt_str = format_short_date(str(inc.get("date", "") or ""))
+            amt_val = float(inc.get("amount", 0.0) or 0.0)
+
+            mid_items: List[ft.Control] = [
+                ft.Row(
+                    [
+                        make_pill(tag_disp, p["btn_paid_bg"], p["btn_paid_fg"]),
+                        ft.Text(dt_str, size=11, color=p["muted"]),
+                    ],
+                    spacing=6,
+                    vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                ),
+            ]
+            if comm:
+                mid_items.append(
+                    ft.Text(
+                        comm,
+                        size=12,
+                        color=p["text"],
+                        max_lines=2,
+                        overflow=ft.TextOverflow.ELLIPSIS,
+                    )
+                )
+
+            return make_card(
+                bgcolor=p["rec_paid_bg"],
+                border_color=p["rec_paid_border"],
+                padding=ft.Padding(12, 10, 12, 10),
+                radius=14,
+                on_click=None if data_mgr.view_mode else (lambda e, it=inc: open_extra_income_sheet(edit_item=it)),
+                content=ft.Row(
+                    [
+                        ft.Container(
+                            content=ft.Icon(ft.Icons.TRENDING_UP_ROUNDED, color=p["success"], size=20),
+                            bgcolor=ft.Colors.with_opacity(0.15, p["success"]),
+                            border_radius=12,
+                            width=38,
+                            height=38,
+                            alignment=ft.Alignment.CENTER,
+                        ),
+                        ft.Column(mid_items, expand=True, spacing=3),
+                        ft.Text(
+                            f"+{fmt_money(amt_val)}",
+                            size=15,
+                            weight=ft.FontWeight.BOLD,
+                            color=p["success"],
+                        ),
+                    ],
+                    spacing=10,
+                    vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                ),
+            )
+
+        def build_tx_controls(
+            filtered_list: List[Dict[str, Any]],
+            filtered_extra: Optional[List[Dict[str, Any]]] = None,
+        ) -> List[ft.Control]:
+            extra_list = filtered_extra if filtered_extra is not None else compute_filtered_extra_incomes()
+            recurring_items = [x for x in filtered_list if x.get("recurring_id") is not None]
+            other_items = [x for x in filtered_list if x.get("recurring_id") is None]
+            cards: List[ft.Control] = []
+            if not filtered_list and not extra_list:
+                cards.append(
+                    make_card(
+                        padding=28,
+                        radius=16,
+                        bgcolor=p["surface"],
+                        content=ft.Column(
+                            [
+                                ft.Icon(ft.Icons.RECEIPT_LONG_OUTLINED, size=44, color=p["muted"]),
+                                ft.Text(
+                                    t("empty_trans_filtered")
+                                    if (data_mgr.entries or data_mgr.extra_incomes)
+                                    else t(_empty_transactions_message_key(is_mobile)),
+                                    color=p["muted"],
+                                    text_align=ft.TextAlign.CENTER,
+                                    size=13,
+                                ),
+                            ],
+                            horizontal_alignment=ft.CrossAxisAlignment.CENTER,
+                            spacing=8,
+                        ),
+                    )
+                )
+            else:
+                if extra_list:
+                    inc_collapsed = bool(data_mgr.extra_income_collapsed)
+                    inc_sum = sum(float(x.get("amount", 0.0) or 0.0) for x in extra_list)
+
+                    def toggle_extra_income_section(e):
+                        data_mgr.set_extra_income_collapsed(not data_mgr.extra_income_collapsed)
+                        if refresh_tx_hook:
+                            refresh_tx_hook[0]()
+                        else:
+                            render_active_tab()
+                            page.update()
+
+                    inc_right_controls: List[ft.Control] = [
+                        ft.Text(
+                            t("trans_sec_extra_income_meta", cur=cur, amount=f"{inc_sum:,.2f}"),
+                            size=12,
+                            weight=ft.FontWeight.BOLD,
+                            color=p["success"],
+                        ),
+                    ]
+                    if not data_mgr.view_mode:
+                        inc_right_controls.append(
+                            ft.Container(
+                                content=ft.Icon(ft.Icons.ADD_ROUNDED, size=15, color=p["btn_paid_fg"]),
+                                bgcolor=p["btn_paid_bg"],
+                                border=ft.Border.all(1, p["rec_paid_border"]),
+                                border_radius=8,
+                                padding=ft.Padding(4, 2, 4, 2),
+                                ink=True,
+                                tooltip=t("extra_inc_add_title"),
+                                on_click=lambda e: open_extra_income_sheet(),
+                            )
+                        )
+                    inc_right_controls.append(
+                        ft.Container(
+                            content=ft.Icon(
+                                ft.Icons.CHEVRON_RIGHT_ROUNDED
+                                if inc_collapsed
+                                else ft.Icons.KEYBOARD_ARROW_DOWN_ROUNDED,
+                                size=16,
+                                color=p["btn_paid_fg"],
+                            ),
+                            bgcolor=p["btn_paid_bg"],
+                            border_radius=8,
+                            padding=ft.Padding(4, 2, 4, 2),
+                        )
+                    )
+
+                    extra_header = ft.Container(
+                        content=ft.Row(
+                            [
+                                ft.Text(
+                                    t("trans_sec_extra_income", count=len(extra_list)),
+                                    size=12,
+                                    weight=ft.FontWeight.BOLD,
+                                    color=p["rec_paid_accent"],
+                                    expand=True,
+                                ),
+                                ft.Row(
+                                    inc_right_controls,
+                                    spacing=6,
+                                    tight=True,
+                                    vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                                ),
+                            ],
+                            alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
+                            vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                            spacing=8,
+                        ),
+                        bgcolor=p["rec_paid_bg"] if inc_collapsed else ft.Colors.TRANSPARENT,
+                        border=ft.Border.all(1, p["rec_paid_border"]) if inc_collapsed else None,
+                        border_radius=12 if inc_collapsed else 10,
+                        padding=ft.Padding(12, 10, 10, 10) if inc_collapsed else ft.Padding(4, 6, 4, 6),
+                        ink=True,
+                        tooltip=t("tip_extra_inc_expand" if inc_collapsed else "tip_extra_inc_minimize"),
+                        on_click=toggle_extra_income_section,
+                    )
+                    cards.append(extra_header)
+                    if not inc_collapsed:
+                        for inc in extra_list:
+                            cards.append(build_extra_income_row(inc))
+                    if filtered_list:
+                        cards.append(ft.Container(height=4))
+
+                if recurring_items:
+                    collapsed = bool(data_mgr.recurring_bills_collapsed)
+                    paid_cnt = sum(1 for x in recurring_items if x.get("paid"))
+                    rec_sum = sum(float(x.get("price", 0.0)) for x in recurring_items)
+                    all_paid = paid_cnt == len(recurring_items)
+                    meta_col = p["success"] if all_paid else p["rec_accent"]
+                    accent_col = p["rec_paid_accent"] if (collapsed and all_paid) else p["rec_accent"]
+                    pill_bg = p["btn_paid_bg"] if all_paid else p["badge_rec_bg"]
+                    pill_fg = p["btn_paid_fg"] if all_paid else p["badge_rec_fg"]
+
+                    def toggle_recurring_section(e):
+                        data_mgr.set_recurring_bills_collapsed(not data_mgr.recurring_bills_collapsed)
+                        if refresh_tx_hook:
+                            refresh_tx_hook[0]()
+                        else:
+                            render_active_tab()
+                            page.update()
+
+                    def toggle_recurring_group_mobile(e, gk: str):
+                        data_mgr.toggle_recurring_group_collapsed(gk)
+                        if refresh_tx_hook:
+                            refresh_tx_hook[0]()
+                        else:
+                            render_active_tab()
+                            page.update()
+
+                    header_right_controls: List[ft.Control] = [
+                        ft.Text(
+                            t(
+                                "trans_sec_recurring_meta",
+                                paid=paid_cnt,
+                                total=len(recurring_items),
+                                cur=cur,
+                                amount=f"{rec_sum:,.2f}",
+                            ),
+                            size=11,
+                            weight=ft.FontWeight.W_600,
+                            color=meta_col,
+                        ),
+                    ]
+                    if not data_mgr.view_mode:
+                        header_right_controls.append(
+                            ft.Container(
+                                content=ft.Icon(
+                                    ft.Icons.FOLDER_OUTLINED,
+                                    size=15,
+                                    color=p["text"],
+                                ),
+                                bgcolor=p["surface_alt"],
+                                border=ft.Border.all(1, p["border"]),
+                                border_radius=8,
+                                padding=ft.Padding(5, 2, 5, 2),
+                                ink=True,
+                                tooltip=t("rg_title"),
+                                on_click=lambda e: open_recurring_groups_sheet(),
+                            )
+                        )
+                    header_right_controls.append(
+                        ft.Container(
+                            content=ft.Icon(
+                                ft.Icons.CHEVRON_RIGHT_ROUNDED
+                                if collapsed
+                                else ft.Icons.KEYBOARD_ARROW_DOWN_ROUNDED,
+                                size=16,
+                                color=pill_fg,
+                            ),
+                            bgcolor=pill_bg,
+                            border_radius=8,
+                            padding=ft.Padding(4, 2, 4, 2),
+                        )
+                    )
+
+                    rec_header = ft.Container(
+                        content=ft.Row(
+                            [
+                                ft.Text(
+                                    t("trans_sec_recurring", count=len(recurring_items)),
+                                    size=12,
+                                    weight=ft.FontWeight.BOLD,
+                                    color=accent_col,
+                                    expand=True,
+                                ),
+                                ft.Row(
+                                    header_right_controls,
+                                    spacing=6,
+                                    tight=True,
+                                    vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                                ),
+                            ],
+                            alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
+                            vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                            spacing=8,
+                        ),
+                        bgcolor=(p["rec_paid_bg"] if all_paid else p["rec_bg"]) if collapsed else ft.Colors.TRANSPARENT,
+                        border=(
+                            ft.Border.all(1, p["rec_paid_border"] if all_paid else p["rec_border"])
+                            if collapsed
+                            else None
+                        ),
+                        border_radius=12 if collapsed else 10,
+                        padding=ft.Padding(12, 10, 10, 10) if collapsed else ft.Padding(4, 6, 4, 6),
+                        ink=True,
+                        tooltip=t("tip_rec_expand" if collapsed else "tip_rec_minimize"),
+                        on_click=toggle_recurring_section,
+                    )
+                    cards.append(rec_header)
+                    if not collapsed:
+                        has_groups, buckets = data_mgr.bucket_recurring_items(recurring_items, is_entries=True)
+                        if has_groups:
+                            for gkey, gname, g_items in buckets:
+                                g_collapsed = data_mgr.is_recurring_group_collapsed(gkey)
+                                g_paid = sum(1 for x in g_items if x.get("paid"))
+                                g_sum = sum(float(x.get("price", 0.0)) for x in g_items)
+                                g_all_paid = g_paid == len(g_items)
+                                g_title = (
+                                    t("trans_sec_rec_group", name=gname, count=len(g_items))
+                                    if gname
+                                    else t("trans_sec_rec_ungrouped", count=len(g_items))
+                                )
+                                g_meta_col = p["success"] if g_all_paid else p["rec_accent"]
+                                g_title_col = p["rec_paid_accent"] if g_all_paid else p["rec_accent"]
+                                g_pill_bg = p["btn_paid_bg"] if g_all_paid else p["badge_rec_bg"]
+                                g_pill_fg = p["btn_paid_fg"] if g_all_paid else p["badge_rec_fg"]
+
+                                folder_header = ft.Container(
+                                    content=ft.Row(
+                                        [
+                                            ft.Text(
+                                                g_title,
+                                                size=12,
+                                                weight=ft.FontWeight.BOLD,
+                                                color=g_title_col,
+                                                expand=True,
+                                            ),
+                                            ft.Row(
+                                                [
+                                                    ft.Text(
+                                                        t(
+                                                            "trans_sec_recurring_meta",
+                                                            paid=g_paid,
+                                                            total=len(g_items),
+                                                            cur=cur,
+                                                            amount=f"{g_sum:,.2f}",
+                                                        ),
+                                                        size=11,
+                                                        weight=ft.FontWeight.W_600,
+                                                        color=g_meta_col,
+                                                    ),
+                                                    ft.Container(
+                                                        content=ft.Icon(
+                                                            ft.Icons.CHEVRON_RIGHT_ROUNDED
+                                                            if g_collapsed
+                                                            else ft.Icons.KEYBOARD_ARROW_DOWN_ROUNDED,
+                                                            size=15,
+                                                            color=g_pill_fg,
+                                                        ),
+                                                        bgcolor=g_pill_bg,
+                                                        border_radius=7,
+                                                        padding=ft.Padding(3, 1, 3, 1),
+                                                    ),
+                                                ],
+                                                spacing=6,
+                                                tight=True,
+                                                vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                                            ),
+                                        ],
+                                        alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
+                                        vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                                        spacing=6,
+                                    ),
+                                    bgcolor=(
+                                        (p["rec_paid_bg"] if g_all_paid else p["rec_bg"])
+                                        if g_collapsed
+                                        else p["surface_alt"]
+                                    ),
+                                    border=ft.Border.all(
+                                        1,
+                                        p["rec_paid_border"] if g_all_paid else p["rec_border"],
+                                    ),
+                                    border_radius=11,
+                                    padding=ft.Padding(11, 8, 9, 8),
+                                    ink=True,
+                                    tooltip=t("tip_rec_group_expand" if g_collapsed else "tip_rec_group_minimize"),
+                                    on_click=lambda e, gk=gkey: toggle_recurring_group_mobile(e, gk),
+                                )
+                                cards.append(ft.Container(content=folder_header, padding=ft.Padding(6, 0, 0, 0)))
+                                if not g_collapsed:
+                                    for it in g_items:
+                                        cards.append(
+                                            ft.Container(
+                                                content=build_clean_entry_row(it),
+                                                padding=ft.Padding(14, 0, 0, 0),
+                                            )
+                                        )
+                        else:
+                            for it in recurring_items:
+                                cards.append(build_clean_entry_row(it))
+
+                if recurring_items and other_items:
+                    cards.append(ft.Container(height=4))
+
+                if other_items:
+                    other_sum = sum(float(x.get("price", 0.0)) for x in other_items)
+                    cards.append(
+                        ft.Row(
+                            [
+                                ft.Text(t("trans_sec_other", count=len(other_items)), size=12, weight=ft.FontWeight.BOLD, color=p["muted"]),
+                                ft.Text(fmt_money(other_sum), size=11, weight=ft.FontWeight.W_600, color=p["muted"]),
+                            ],
+                            alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
+                        )
+                    )
+                    limit = tx_visible_limit[0]
+                    for it in other_items[:limit]:
+                        cards.append(build_clean_entry_row(it))
+                    remaining = len(other_items) - limit
+                    if remaining > 0:
+                        def on_show_more_tx(e):
+                            tx_visible_limit[0] += TX_PAGE_SIZE
+                            if refresh_tx_hook:
+                                refresh_tx_hook[0](reset_limit=False)
+                        cards.append(
+                            ft.Container(
+                                content=ft.OutlinedButton(
+                                    content=ft.Text(
+                                        t("btn_show_more", remaining=remaining),
+                                        size=12,
+                                        weight=ft.FontWeight.W_600,
+                                        color=p["primary"],
+                                    ),
+                                    icon=ft.Icons.EXPAND_MORE_ROUNDED,
+                                    on_click=on_show_more_tx,
+                                ),
+                                alignment=ft.Alignment.CENTER,
+                                padding=ft.Padding(0, 4, 0, 4),
+                            )
+                        )
+            return cards
+
+        tx_list_col.controls = build_tx_controls(filtered)
+
+        def refresh_filtered_tx_in_place(reset_limit: bool = True):
+            if reset_limit:
+                tx_visible_limit[0] = TX_PAGE_SIZE
+            fc = active_filter_count()
+            fl = compute_filtered_entries()
+            fsum = sum(float(x.get("price", 0.0)) for x in fl)
+            count_text_ctrl.value = (
+                t("count_entries_filtered", shown=len(fl), total=len(data_mgr.entries), cur=cur, amount=f"{fsum:,.2f}")
+                if len(fl) != len(data_mgr.entries)
+                else t("count_entries_all", total=len(data_mgr.entries), cur=cur, amount=f"{fsum:,.2f}")
+            )
+            is_hi = bool(show_filters_panel or fc)
+            col_hi = p["primary"] if is_hi else p["muted"]
+            filter_pill_icon.color = col_hi
+            filter_pill_lbl.color = col_hi
+            filter_pill_lbl.value = f"{fc}" if fc else t("ph_search").split("...")[0][:10].strip()
+            filter_pill.bgcolor = ft.Colors.with_opacity(0.14, p["primary"]) if is_hi else p["surface"]
+            filter_pill.border = ft.Border.all(1, p["primary"] if is_hi else p["border"])
+            reset_btn_ctrl.visible = bool(fc)
+            new_cards = build_tx_controls(fl)
+            for c in new_cards:
+                scale_control_tree(c)
+            tx_list_col.controls = new_cards
+            page.update()
+
+        refresh_tx_hook.append(refresh_filtered_tx_in_place)
+
+        return ft.Column(
+            [
+                hero,
+                savings_home_card,
+                presets_strip,
+                tx_header_row,
+                *filter_panel_list,
+                tx_list_col,
+                ft.Container(height=80),
+            ],
+            scroll=ft.ScrollMode.ADAPTIVE,
+            expand=True,
+            spacing=10,
+        )
+
+    def open_entry_detail_sheet(item: Dict[str, Any]):
+        """Clean tap-to-inspect sheet with big comfortable Edit / Paid / Delete actions."""
+        p = pal()
+        lang = data_mgr.language
+        is_rec = item.get("recurring_id") is not None
+        is_paid = bool(item.get("paid", False))
+        is_want = item.get("necessity") == "Unnecessary"
+        cat = item.get("category", "Other")
+        cat_color = CATEGORY_COLORS.get(cat, "#64748B")
+
+        rows: List[ft.Control] = [
+            ft.Row(
+                [
+                    ft.Container(
+                        content=ft.Icon(CATEGORY_ICONS.get(cat, ft.Icons.CATEGORY), color=cat_color, size=26),
+                        bgcolor=ft.Colors.with_opacity(0.15, cat_color),
+                        border_radius=14,
+                        width=48,
+                        height=48,
+                        alignment=ft.Alignment.CENTER,
+                    ),
+                    ft.Column(
+                        [
+                            ft.Text(item.get("description", ""), size=18, weight=ft.FontWeight.BOLD, color=p["text"]),
+                            ft.Text(f"{item.get('date', '')} • {tr_category(lang, cat)}", size=12, color=p["muted"]),
+                        ],
+                        spacing=2,
+                        expand=True,
+                    ),
+                    ft.Text(fmt_money(float(item.get("price", 0.0))), size=20, weight=ft.FontWeight.BOLD, color=p["text"]),
+                ],
+                spacing=12,
+                vertical_alignment=ft.CrossAxisAlignment.CENTER,
+            ),
+            ft.Row(
+                [
+                    make_pill(
+                        t("badge_want") if is_want else t("badge_need"),
+                        p["badge_want_bg"] if is_want else p["badge_need_bg"],
+                        p["badge_want_fg"] if is_want else p["badge_need_fg"],
+                    ),
+                    make_pill(
+                        t("badge_recurring") if is_rec else (t("badge_bill") if item.get("type") == "Monthly Bill" else t("badge_everyday")),
+                        p["badge_rec_bg"] if is_rec else (p["badge_bill_bg"] if item.get("type") == "Monthly Bill" else p["badge_day_bg"]),
+                        p["badge_rec_fg"] if is_rec else (p["badge_bill_fg"] if item.get("type") == "Monthly Bill" else p["badge_day_fg"]),
+                    ),
+                    *(
+                        [make_pill(f"📁 {data_mgr.get_entry_recurring_group(item)}", p["badge_rec_bg"], p["badge_rec_fg"])]
+                        if (is_rec and data_mgr.get_entry_recurring_group(item))
+                        else []
+                    ),
+                ],
+                spacing=8,
+                wrap=True,
+            ),
+        ]
+        if (item.get("comment") or "").strip():
+            rows.append(
+                make_card(
+                    padding=10,
+                    radius=10,
+                    bgcolor=p["surface_alt"],
+                    content=ft.Text(f"💬 {item['comment'].strip()}", size=13, color=p["text"]),
+                )
+            )
+
+        if not data_mgr.view_mode:
+            if is_rec:
+                if not is_paid:
+                    rows.append(
+                        ft.FilledButton(
+                            content=ft.Text(t("btn_mark_paid_short"), size=14, weight=ft.FontWeight.BOLD),
+                            icon=ft.Icons.CHECK_CIRCLE_ROUNDED,
+                            bgcolor=p["success_hover"],
+                            color="#FFFFFF",
+                            height=44,
+                            on_click=lambda e: (page.pop_dialog(), on_toggle_paid(item["id"])),
+                        )
+                    )
+                else:
+                    rows.append(
+                        ft.OutlinedButton(
+                            content=ft.Text(t("btn_unmark_paid"), size=14, weight=ft.FontWeight.W_600, color=p["rec_paid_accent"]),
+                            icon=ft.Icons.UNDO_ROUNDED,
+                            icon_color=p["rec_paid_accent"],
+                            height=44,
+                            on_click=lambda e: (page.pop_dialog(), on_toggle_paid(item["id"])),
+                        )
+                    )
+            rows.append(
+                ft.Row(
+                    [
+                        ft.FilledButton(
+                            content=ft.Text(mt("edit"), size=13, weight=ft.FontWeight.W_600),
+                            icon=ft.Icons.EDIT_OUTLINED,
+                            bgcolor=p["primary"],
+                            color=contrast_text_for_bg(p["primary"]),
+                            height=44,
+                            expand=True,
+                            on_click=lambda e: (page.pop_dialog(), open_transaction_sheet(edit_item=item)),
+                        ),
+                        ft.OutlinedButton(
+                            content=ft.Text("✕", size=14, color=p["danger"], weight=ft.FontWeight.BOLD),
+                            icon=ft.Icons.DELETE_OUTLINE,
+                            height=44,
+                            on_click=lambda e: (page.pop_dialog(), confirm_delete_entry(item)),
+                        ),
+                    ],
+                    spacing=10,
+                )
+            )
+
+        open_sheet(ft.Column(rows, spacing=12, tight=True, horizontal_alignment=ft.CrossAxisAlignment.STRETCH))
+
+    # -----------------------------------------------------------------------
+    # Tab 1: Recurring Bills (Clean Summary + Tap-to-Edit Cards)
+    # -----------------------------------------------------------------------
+
+    def build_recurring_view() -> ft.Control:
+        p = pal()
+        lang = data_mgr.language
+        cur = data_mgr.currency
+        ref_month = data_mgr.active_display_month if data_mgr.view_mode else data_mgr.current_month
+        p_s, p_e = data_mgr.period_start, data_mgr.period_end
+        active_total = sum(
+            float(b.get("price", 0.0))
+            for b in data_mgr.recurring_bills
+            if is_recurring_bill_active(b, ref_month, p_s, p_e)
+        )
+
+        # Map recurring_id -> current period entry for paid status badge
+        rec_entries = {e["recurring_id"]: e for e in data_mgr.entries if e.get("recurring_id") is not None}
+
+        header_card = make_card(
+            padding=18,
+            radius=20,
+            content=ft.Column(
+                [
+                    ft.Text(t("rec_list_header", count=len(data_mgr.recurring_bills)), size=12, weight=ft.FontWeight.W_600, color=p["muted"]),
+                    ft.Text(f"{fmt_money(active_total)}{t('per_month_suffix')}", size=30, weight=ft.FontWeight.BOLD, color=p["text"]),
+                    ft.Text(t("rec_active_total", month=data_mgr.format_period(ref_month, compact=True), cur=cur, amount=f"{active_total:,.2f}"), size=12, color=p["primary"], weight=ft.FontWeight.W_500),
+                    ft.Row(
+                        [
+                            ft.FilledTonalButton(
+                                content=ft.Text(t("btn_sync_rec"), size=12),
+                                icon=ft.Icons.SYNC_ROUNDED,
+                                on_click=lambda e: on_manual_sync_recurring(),
+                            ),
+                            ft.OutlinedButton(
+                                content=ft.Text(t("btn_manage_rec_groups"), size=12),
+                                on_click=lambda e: open_recurring_groups_sheet(),
+                            ),
+                        ],
+                        spacing=8,
+                        wrap=True,
+                    ) if not data_mgr.view_mode else ft.Container(),
+                ],
+                spacing=6,
+            ),
+        )
+
+        def build_bill_card(bill: Dict[str, Any]) -> ft.Control:
+            cat = bill.get("category", "Housing")
+            cat_color = CATEGORY_COLORS.get(cat, "#3B82F6")
+            status_text, status_color = recurring_bill_status(bill, ref_month, lang, p_s, p_e)
+            end_disp = (bill.get("end_date") or "").strip() or t("rec_ongoing_word")
+            linked = rec_entries.get(bill["id"])
+
+            right_col_items: List[ft.Control] = [
+                ft.Text(f"{fmt_money(float(bill.get('price', 0.0)))}{t('per_month_suffix')}", size=15, weight=ft.FontWeight.BOLD, color=p["text"]),
+            ]
+            if linked is not None:
+                is_paid = bool(linked.get("paid", False))
+                right_col_items.append(
+                    make_paid_toggle_btn(
+                        is_paid,
+                        on_click=None if data_mgr.view_mode else (lambda e, eid=linked["id"]: on_toggle_paid(eid)),
+                    )
+                )
+
+            return make_card(
+                padding=ft.Padding(12, 11, 12, 11),
+                radius=14,
+                on_click=lambda e, b=bill: open_recurring_detail_sheet(b),
+                content=ft.Row(
+                    [
+                        ft.Container(
+                            content=ft.Icon(CATEGORY_ICONS.get(cat, ft.Icons.EVENT_REPEAT), color=cat_color, size=22),
+                            bgcolor=ft.Colors.with_opacity(0.14, cat_color),
+                            border_radius=12,
+                            width=42,
+                            height=42,
+                            alignment=ft.Alignment.CENTER,
+                        ),
+                        ft.Column(
+                            [
+                                ft.Text(bill.get("description", ""), size=15, weight=ft.FontWeight.W_600, color=p["text"], max_lines=1, overflow=ft.TextOverflow.ELLIPSIS),
+                                ft.Text(f"{tr_category(lang, cat)} • {bill.get('start_date', '')} → {end_disp}", size=11, color=p["muted"]),
+                                ft.Text(status_text, size=11, weight=ft.FontWeight.W_600, color=status_color),
+                            ],
+                            expand=True,
+                            spacing=2,
+                        ),
+                        ft.Column(right_col_items, horizontal_alignment=ft.CrossAxisAlignment.END, spacing=4),
+                    ],
+                    spacing=12,
+                    vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                ),
+            )
+
+        bill_cards: List[ft.Control] = []
+        if not data_mgr.recurring_bills:
+            bill_cards.append(
+                make_card(
+                    padding=28,
+                    radius=16,
+                    content=ft.Column(
+                        [
+                            ft.Icon(ft.Icons.EVENT_REPEAT_OUTLINED, size=44, color=p["muted"]),
+                            ft.Text(t("rec_empty"), color=p["muted"], text_align=ft.TextAlign.CENTER, size=13),
+                        ],
+                        horizontal_alignment=ft.CrossAxisAlignment.CENTER,
+                        spacing=8,
+                    ),
+                )
+            )
+        else:
+            has_groups, buckets = data_mgr.bucket_recurring_items(data_mgr.recurring_bills, is_entries=False)
+            if has_groups:
+                for _gkey, gname, g_bills in buckets:
+                    g_title = (
+                        t("trans_sec_rec_group", name=gname, count=len(g_bills))
+                        if gname
+                        else t("trans_sec_rec_ungrouped", count=len(g_bills))
+                    )
+                    g_sum = sum(float(b.get("price", 0.0)) for b in g_bills)
+                    bill_cards.append(
+                        ft.Container(
+                            content=ft.Row(
+                                [
+                                    ft.Text(
+                                        g_title,
+                                        size=12,
+                                        weight=ft.FontWeight.BOLD,
+                                        color=p["rec_accent"],
+                                        expand=True,
+                                    ),
+                                    ft.Text(
+                                        f"{fmt_money(g_sum)}{t('per_month_suffix')}",
+                                        size=11,
+                                        weight=ft.FontWeight.W_600,
+                                        color=p["rec_accent"],
+                                    ),
+                                ],
+                                alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
+                                spacing=8,
+                            ),
+                            bgcolor=p["rec_bg"],
+                            border=ft.Border.all(1, p["rec_border"]),
+                            border_radius=10,
+                            padding=ft.Padding(12, 7, 12, 7),
+                        )
+                    )
+                    for bill in g_bills:
+                        bill_cards.append(ft.Container(content=build_bill_card(bill), padding=ft.Padding(10, 0, 0, 0)))
+            else:
+                for bill in data_mgr.recurring_bills:
+                    bill_cards.append(build_bill_card(bill))
+
+        return ft.Column(
+            [header_card, *bill_cards, ft.Container(height=80)],
+            scroll=ft.ScrollMode.ADAPTIVE,
+            expand=True,
+            spacing=10,
+        )
+
+    def open_recurring_detail_sheet(bill: Dict[str, Any]):
+        p = pal()
+        lang = data_mgr.language
+        ref_month = data_mgr.active_display_month if data_mgr.view_mode else data_mgr.current_month
+        status_text, status_color = recurring_bill_status(
+            bill, ref_month, lang, data_mgr.period_start, data_mgr.period_end
+        )
+        end_disp = (bill.get("end_date") or "").strip() or t("rec_ongoing_word")
+        bill_group = str(bill.get("group", "") or "").strip()
+
+        pills: List[ft.Control] = [
+            make_pill(status_text, ft.Colors.with_opacity(0.15, status_color), status_color),
+        ]
+        if bill_group:
+            pills.append(make_pill(f"📁 {bill_group}", p["badge_rec_bg"], p["badge_rec_fg"]))
+
+        items: List[ft.Control] = [
+            ft.Row(
+                [
+                    ft.Column(
+                        [
+                            ft.Text(bill.get("description", ""), size=18, weight=ft.FontWeight.BOLD, color=p["text"]),
+                            ft.Text(f"{tr_category(lang, bill.get('category', 'Housing'))} • {bill.get('start_date', '')} → {end_disp}", size=12, color=p["muted"]),
+                        ],
+                        expand=True,
+                        spacing=2,
+                    ),
+                    ft.Text(f"{fmt_money(float(bill.get('price', 0.0)))}{t('per_month_suffix')}", size=18, weight=ft.FontWeight.BOLD, color=p["text"]),
+                ],
+                alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
+            ),
+            ft.Row(pills, spacing=6, wrap=True),
+        ]
+        if (bill.get("comment") or "").strip():
+            items.append(make_card(padding=10, radius=10, bgcolor=p["surface_alt"], content=ft.Text(f"💬 {bill['comment'].strip()}", size=13, color=p["text"])))
+
+        if not data_mgr.view_mode:
+            items.append(
+                ft.Row(
+                    [
+                        ft.FilledButton(
+                            content=ft.Text(mt("edit"), size=13, weight=ft.FontWeight.W_600),
+                            icon=ft.Icons.EDIT_OUTLINED,
+                            bgcolor=p["primary"],
+                            color=contrast_text_for_bg(p["primary"]),
+                            height=44,
+                            expand=True,
+                            on_click=lambda e: (page.pop_dialog(), open_recurring_sheet(edit_bill=bill)),
+                        ),
+                        ft.OutlinedButton(
+                            content=ft.Text("✕", size=14, color=p["danger"], weight=ft.FontWeight.BOLD),
+                            icon=ft.Icons.DELETE_OUTLINE,
+                            height=44,
+                            on_click=lambda e: (page.pop_dialog(), confirm_delete_recurring(bill)),
+                        ),
+                    ],
+                    spacing=10,
+                )
+            )
+        open_sheet(ft.Column(items, spacing=12, tight=True, horizontal_alignment=ft.CrossAxisAlignment.STRETCH))
+
+    # -----------------------------------------------------------------------
+    # Tab 2: Impulse Control & Wishlist (Clean Shield Hero + Cooldown Cards)
+    # -----------------------------------------------------------------------
+
+    def build_impulse_view() -> ft.Control:
+        p = pal()
+        lang = data_mgr.language
+        cur = data_mgr.currency
+        s = data_mgr.compute_summary()
+        want_total = s["wants_spent"]
+        want_limit = s["want_limit"]
+        resisted_total = s["total_resisted"]
+        salary = s["salary"]
+        hourly_rate = s["hourly_rate"]
+
+        # 1. Impulse Shield Hero + Want Cap Progress
+        if want_limit > 0:
+            w_pct = min(1.0, max(0.0, want_total / want_limit))
+            bar_col = "#10B981" if w_pct < 0.75 else ("#F59E0B" if w_pct < 1.0 else "#F43F5E")
+            cap_text = (
+                t("cap_ok_msg", cur=cur, spent=f"{want_total:,.2f}", cap=f"{want_limit:,.2f}", pct=f"{(want_total / want_limit) * 100:.0f}", left=f"{want_limit - want_total:,.2f}")
+                if want_total <= want_limit
+                else t("cap_over_msg", cur=cur, spent=f"{want_total:,.2f}", cap=f"{want_limit:,.2f}", over=f"{want_total - want_limit:,.2f}")
+            )
+        else:
+            w_pct = 0.0
+            bar_col = p["muted"]
+            cap_text = t("cap_unset_msg", cur=cur, spent=f"{want_total:,.2f}")
+
+        def on_mindful_toggle(e):
+            val = bool(e.control.value)
+            data_mgr.set_mindful_check(val)
+            show_toast(t("toast_mindful_on") if val else t("toast_mindful_off"), kind="info")
+
+        shield_hero = make_card(
+            padding=18,
+            radius=20,
+            content=ft.Column(
+                [
+                    ft.Row(
+                        [
+                            ft.Column(
+                                [
+                                    ft.Text(t("kpi_resisted_title"), size=12, weight=ft.FontWeight.W_600, color=p["muted"]),
+                                    ft.Text(fmt_money(resisted_total), size=30, weight=ft.FontWeight.BOLD, color=p["success"]),
+                                    ft.Text(t("kpi_resisted_sub_detail", resisted=s["resisted_count"], wishlist=s["wishlist_count"]), size=12, color=p["muted"]),
+                                ],
+                                spacing=2,
+                                expand=True,
+                            ),
+                            ft.FilledTonalButton(
+                                content=ft.Text(t("btn_set_cap"), size=11),
+                                on_click=lambda e: open_income_sheet(),
+                            ) if not data_mgr.view_mode else ft.Container(),
+                        ],
+                        alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
+                        vertical_alignment=ft.CrossAxisAlignment.START,
+                    ),
+                    ft.Divider(height=10, color=p["border"]),
+                    ft.Text(t("cap_header"), size=12, weight=ft.FontWeight.W_600, color=p["text"]),
+                    ft.ProgressBar(value=w_pct, color=bar_col, bgcolor=p["progress_track"], height=7, border_radius=4),
+                    ft.Text(cap_text, size=11, color=p["muted"]),
+                    ft.Switch(label=t("mindful_switch"), value=data_mgr.mindful_check, on_change=on_mindful_toggle),
+                ],
+                spacing=6,
+            ),
+        )
+
+        # 2. Primary Action Pair + Quick Want Presets
+        action_controls: List[ft.Control] = []
+        if not data_mgr.view_mode:
+            action_controls.append(
+                ft.Row(
+                    [
+                        ft.FilledButton(
+                            content=ft.Text(t("btn_put_wishlist"), size=12, weight=ft.FontWeight.W_600),
+                            icon=ft.Icons.TIMER_OUTLINED,
+                            bgcolor=p["primary"],
+                            color=contrast_text_for_bg(p["primary"]),
+                            height=44,
+                            expand=True,
+                            on_click=lambda e: open_wishlist_sheet(),
+                        ),
+                        ft.FilledButton(
+                            content=ft.Text(t("btn_resist_now"), size=12, weight=ft.FontWeight.W_600),
+                            icon=ft.Icons.SAVINGS_OUTLINED,
+                            bgcolor=p["success"],
+                            color="#FFFFFF",
+                            height=44,
+                            expand=True,
+                            on_click=lambda e: open_instant_resist_sheet(),
+                        ),
+                    ],
+                    spacing=10,
+                )
+            )
+
+        want_presets = [pr for pr in data_mgr.presets if pr.get("necessity") == "Unnecessary"][:6]
+        if want_presets and not data_mgr.view_mode:
+            pills = []
+            for pr in want_presets:
+                pv = float(pr.get("price", 0.0))
+                lbl = f"{pr.get('label', pr.get('description', ''))}" + (f" • {cur}{pv:g}" if pv > 0 else "")
+                pills.append(
+                    ft.Container(
+                        content=ft.Text(lbl, size=12, weight=ft.FontWeight.W_600, color=p["chip_want_fg"]),
+                        bgcolor=p["chip_want_bg"],
+                        border=ft.Border.all(1, p["chip_want_border"]),
+                        border_radius=20,
+                        padding=ft.Padding(12, 7, 12, 7),
+                        on_click=lambda e, preset=pr: open_wishlist_sheet(prefill=preset),
+                    )
+                )
+            action_controls.append(ft.Row(pills, scroll=ft.ScrollMode.AUTO, spacing=8))
+
+        # 3. Cooling-Off Wishlist Cards
+        wish_total = sum(float(w.get("price", 0.0)) for w in data_mgr.wishlist)
+        wish_cards: List[ft.Control] = [
+            ft.Text(t("wish_list_header", count=len(data_mgr.wishlist), cur=cur, total=f"{wish_total:,.2f}"), size=13, weight=ft.FontWeight.BOLD, color=p["text"]),
+        ]
+        if not data_mgr.wishlist:
+            wish_cards.append(
+                make_card(
+                    padding=22,
+                    radius=14,
+                    content=ft.Text(t("wish_empty"), color=p["muted"], size=12, text_align=ft.TextAlign.CENTER),
+                )
+            )
+        else:
+            now_dt = datetime.now()
+            for item in data_mgr.wishlist:
+                w_price = float(item.get("price", 0.0))
+                rem_sec, status_str = format_cooldown_remaining(item.get("created_at", ""), int(item.get("cooldown_hours", 48)), now=now_dt, lang=lang)
+                status_col = p["success"] if rem_sec <= 0 else p["warning"]
+                work_str = (
+                    t("wish_work_hrs", hrs=f"{w_price / hourly_rate:.1f}", pct=f"{(w_price / salary) * 100:.1f}")
+                    if salary > 0 and hourly_rate > 0
+                    else ""
+                )
+                cat_disp = tr_category(lang, item.get("category", "Shopping"))
+
+                card_body: List[ft.Control] = [
+                    ft.Row(
+                        [
+                            ft.Column(
+                                [
+                                    ft.Text(item.get("description", ""), size=15, weight=ft.FontWeight.BOLD, color=p["text"]),
+                                    ft.Text(f"{cat_disp}{work_str}", size=11, color=p["muted"]),
+                                ],
+                                expand=True,
+                                spacing=2,
+                            ),
+                            ft.Column(
+                                [
+                                    ft.Text(fmt_money(w_price), size=16, weight=ft.FontWeight.BOLD, color=p["text"]),
+                                    make_pill(status_str, ft.Colors.with_opacity(0.15, status_col), status_col),
+                                ],
+                                horizontal_alignment=ft.CrossAxisAlignment.END,
+                                spacing=4,
+                            ),
+                        ],
+                        alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
+                    ),
+                ]
+                if not data_mgr.view_mode:
+                    card_body.append(
+                        ft.Row(
+                            [
+                                ft.FilledButton(
+                                    content=ft.Text(t("btn_wish_resist"), size=12, weight=ft.FontWeight.W_600),
+                                    bgcolor=p["success"],
+                                    color="#FFFFFF",
+                                    expand=True,
+                                    on_click=lambda e, w=item: on_resist_wishlist(w),
+                                ),
+                                ft.OutlinedButton(
+                                    content=ft.Text(t("btn_wish_buy"), size=12, color=p["warning"]),
+                                    on_click=lambda e, w=item: on_buy_wishlist(w),
+                                ),
+                                ft.IconButton(
+                                    icon=ft.Icons.CLOSE_ROUNDED,
+                                    icon_size=18,
+                                    icon_color=p["muted"],
+                                    on_click=lambda e, wid=item["id"]: on_remove_wishlist(wid),
+                                ),
+                            ],
+                            spacing=8,
+                        )
+                    )
+                wish_cards.append(make_card(padding=14, radius=14, content=ft.Column(card_body, spacing=10)))
+
+        # 4. Resisted History
+        resisted_section: List[ft.Control] = [
+            ft.Text(t("resisted_list_header", count=len(data_mgr.resisted), cur=cur, total=f"{resisted_total:,.2f}"), size=13, weight=ft.FontWeight.BOLD, color=p["success"]),
+        ]
+        if not data_mgr.resisted:
+            resisted_section.append(
+                make_card(padding=20, radius=14, content=ft.Text(t("resisted_empty"), color=p["muted"], size=12, text_align=ft.TextAlign.CENTER))
+            )
+        else:
+            for r in data_mgr.resisted:
+                resisted_section.append(
+                    make_card(
+                        padding=ft.Padding(12, 10, 12, 10),
+                        radius=14,
+                        content=ft.Row(
+                            [
+                                ft.Column(
+                                    [
+                                        ft.Text(r.get("description", ""), size=14, weight=ft.FontWeight.W_600, color=p["text"]),
+                                        ft.Text(f"{format_short_date(r.get('date', ''))} • {tr_category(lang, r.get('category', 'Other'))}", size=11, color=p["muted"]),
+                                    ],
+                                    expand=True,
+                                    spacing=2,
+                                ),
+                                ft.Text(f"+{fmt_money(float(r.get('price', 0.0)))}", size=15, weight=ft.FontWeight.BOLD, color=p["success"]),
+                                ft.IconButton(
+                                    icon=ft.Icons.CLOSE_ROUNDED,
+                                    icon_size=18,
+                                    icon_color=p["muted"],
+                                    on_click=lambda e, rid=r["id"]: on_remove_resisted(rid),
+                                ) if not data_mgr.view_mode else ft.Container(),
+                            ],
+                            spacing=8,
+                            vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                        ),
+                    )
+                )
+
+        return ft.Column(
+            [shield_hero, *action_controls, *wish_cards, ft.Container(height=4), *resisted_section, ft.Container(height=80)],
+            scroll=ft.ScrollMode.ADAPTIVE,
+            expand=True,
+            spacing=10,
+        )
+
+    # -----------------------------------------------------------------------
+    # Tab 3: Standalone Savings Vault (Carries Over Across All Periods)
+    # -----------------------------------------------------------------------
+
+    def open_savings_withdraw_warning(
+        amount: float,
+        date_str: str,
+        source: str,
+        note: str,
+    ):
+        """Explicit withdrawal warning dialog showing balance drop & future growth impact."""
+        p = pal()
+        cur = data_mgr.currency
+        bal_before = data_mgr.get_savings_balance()
+        bal_after = max(0.0, round(bal_before - amount, 2))
+        drop_pct = (amount / bal_before * 100.0) if bal_before > 0 else 100.0
+        apy = float(data_mgr.savings_apy)
+        yrs = int(data_mgr.savings_proj_years)
+        future_val = amount * ((1.0 + apy / 100.0 / 12.0) ** (yrs * 12)) if apy > 0 else amount
+
+        body_items: List[ft.Control] = [
+            ft.Container(
+                content=ft.Text(
+                    t("sav_withdraw_warn_badge").strip(),
+                    size=11,
+                    weight=ft.FontWeight.BOLD,
+                    color="#FFFFFF",
+                ),
+                bgcolor="#F43F5E",
+                border_radius=8,
+                padding=ft.Padding(10, 5, 10, 5),
+            ),
+            ft.Text(
+                t("sav_withdraw_warn_prompt", cur=cur, amount=f"{amount:,.2f}"),
+                size=14,
+                weight=ft.FontWeight.BOLD,
+                color=p["text"],
+            ),
+            make_card(
+                padding=ft.Padding(12, 10, 12, 10),
+                radius=10,
+                bgcolor=p["surface_alt"],
+                accent_left="#F43F5E",
+                content=ft.Text(
+                    t(
+                        "sav_withdraw_warn_balance",
+                        cur=cur,
+                        before=f"{bal_before:,.2f}",
+                        after=f"{bal_after:,.2f}",
+                        pct=f"{drop_pct:.1f}",
+                    ),
+                    size=13,
+                    weight=ft.FontWeight.W_600,
+                    color="#F43F5E",
+                ),
+            ),
+            ft.Text(t("sav_withdraw_warn_note"), size=12, color=p["muted"]),
+        ]
+        if apy > 0 and future_val > amount + 0.01:
+            body_items.append(
+                ft.Text(
+                    t(
+                        "sav_withdraw_warn_growth",
+                        apy=f"{apy:g}",
+                        years=yrs,
+                        cur=cur,
+                        amount=f"{amount:,.2f}",
+                        future=f"{future_val:,.2f}",
+                    ),
+                    size=12,
+                    weight=ft.FontWeight.W_600,
+                    color="#F59E0B",
+                )
+            )
+        body_items.append(
+            ft.Text(
+                t("sav_withdraw_warn_question"),
+                size=13,
+                weight=ft.FontWeight.W_600,
+                color=p["text"],
+            )
+        )
+
+        def do_withdraw(e):
+            page.pop_dialog()
+            try:
+                data_mgr.add_savings_entry(
+                    "withdraw",
+                    amount,
+                    date_str=date_str,
+                    note=note,
+                    source=source,
+                )
+            except ValueError as err:
+                show_toast(str(err), kind="warn")
+                return
+            new_bal = data_mgr.get_savings_balance()
+            show_toast(
+                t("sav_toast_withdrawn", cur=cur, amount=f"{amount:,.2f}", total=f"{new_bal:,.2f}"),
+                kind="warn",
+            )
+            refresh_all()
+
+        dlg = ft.AlertDialog(
+            title=ft.Text(t("sav_withdraw_warn_title"), color=p["text"], size=17, weight=ft.FontWeight.BOLD),
+            bgcolor=p["surface"],
+            content=ft.Column(body_items, spacing=10, tight=True),
+            actions=[
+                ft.FilledTonalButton(
+                    content=ft.Text(t("sav_withdraw_cancel_btn"), weight=ft.FontWeight.W_600),
+                    on_click=lambda e: page.pop_dialog(),
+                ),
+                ft.FilledButton(
+                    content=ft.Text(t("sav_withdraw_confirm_btn"), weight=ft.FontWeight.BOLD),
+                    bgcolor="#F43F5E",
+                    color="#FFFFFF",
+                    on_click=do_withdraw,
+                ),
+            ],
+        )
+        page.show_dialog(dlg)
+
+    def open_savings_entry_sheet(initial_mode: str = "deposit"):
+        """Bottom sheet to add money to savings or request a withdrawal (with warning)."""
+        if data_mgr.view_mode:
+            return
+        p = pal()
+        lang = data_mgr.language
+        cur = data_mgr.currency
+        mode_state = ["withdraw" if initial_mode == "withdraw" else "deposit"]
+
+        amt_in = ft.TextField(
+            label=t("sav_lbl_amount", cur=cur),
+            hint_text=t("sav_ph_amount"),
+            keyboard_type=ft.KeyboardType.NUMBER,
+            autofocus=True,
+        )
+        date_in = make_date_field(
+            label=t("sav_lbl_date"),
+            value=date.today().isoformat(),
+        )
+        src_dd = ft.Dropdown(
+            label=t("sav_lbl_bucket"),
+            value=SAVINGS_SOURCES[0],
+            options=[
+                ft.DropdownOption(key=s, text=tr_savings_source(lang, s))
+                for s in SAVINGS_SOURCES
+            ],
+        )
+        note_in = ft.TextField(
+            label=t("sav_lbl_note"),
+            hint_text=t("sav_ph_note"),
+        )
+        err_txt = ft.Text("", size=12, color="#F43F5E", visible=False)
+
+        submit_btn = ft.FilledButton(
+            content=ft.Text(t("sav_btn_deposit"), size=14, weight=ft.FontWeight.BOLD),
+            bgcolor="#14B8A6",
+            color="#FFFFFF",
+            height=46,
+            width=400,
+        )
+
+        dep_pill = ft.Container(expand=True, border_radius=10, padding=ft.Padding(10, 9, 10, 9), alignment=ft.Alignment.CENTER)
+        wd_pill = ft.Container(expand=True, border_radius=10, padding=ft.Padding(10, 9, 10, 9), alignment=ft.Alignment.CENTER)
+
+        def sync_mode_ui():
+            is_wd = mode_state[0] == "withdraw"
+            dep_pill.bgcolor = "#14B8A6" if not is_wd else p["surface_alt"]
+            dep_pill.border = ft.Border.all(1, "#14B8A6" if not is_wd else p["border"])
+            dep_pill.content = ft.Text(
+                t("sav_btn_deposit"),
+                size=12,
+                weight=ft.FontWeight.BOLD,
+                color="#FFFFFF" if not is_wd else p["muted"],
+            )
+            wd_pill.bgcolor = "#F43F5E" if is_wd else p["surface_alt"]
+            wd_pill.border = ft.Border.all(1, "#F43F5E" if is_wd else p["border"])
+            wd_pill.content = ft.Text(
+                t("sav_btn_withdraw"),
+                size=12,
+                weight=ft.FontWeight.BOLD,
+                color="#FFFFFF" if is_wd else p["muted"],
+            )
+            submit_btn.content = ft.Text(
+                t("sav_btn_withdraw") if is_wd else t("sav_btn_deposit"),
+                size=14,
+                weight=ft.FontWeight.BOLD,
+            )
+            submit_btn.bgcolor = "#F43F5E" if is_wd else "#14B8A6"
+            err_txt.visible = False
+
+        def set_mode(new_mode: str):
+            mode_state[0] = new_mode
+            sync_mode_ui()
+            page.update()
+
+        dep_pill.on_click = lambda e: set_mode("deposit")
+        wd_pill.on_click = lambda e: set_mode("withdraw")
+        sync_mode_ui()
+
+        def add_quick_amount(delta: float):
+            try:
+                cur_val = float((amt_in.value or "0").replace(",", ".").strip() or "0")
+            except ValueError:
+                cur_val = 0.0
+            amt_in.value = f"{cur_val + delta:g}"
+            err_txt.visible = False
+            page.update()
+
+        quick_row = ft.Row(
+            [
+                ft.Text(t("sav_quick_lbl"), size=12, color=p["muted"]),
+                *[
+                    ft.Container(
+                        content=ft.Text(f"+{cur}{q}", size=12, weight=ft.FontWeight.W_600, color="#14B8A6"),
+                        bgcolor=ft.Colors.with_opacity(0.12, "#14B8A6"),
+                        border=ft.Border.all(1, ft.Colors.with_opacity(0.35, "#14B8A6")),
+                        border_radius=16,
+                        padding=ft.Padding(10, 5, 10, 5),
+                        on_click=lambda e, v=q: add_quick_amount(v),
+                    )
+                    for q in (25, 50, 100, 250)
+                ],
+            ],
+            spacing=6,
+            scroll=ft.ScrollMode.AUTO,
+            vertical_alignment=ft.CrossAxisAlignment.CENTER,
+        )
+
+        def on_submit(e):
+            raw_amt = (amt_in.value or "").replace(",", ".").strip()
+            try:
+                val = round(float(raw_amt), 2)
+                if val <= 0:
+                    raise ValueError
+            except ValueError:
+                err_txt.value = t("sav_err_invalid_amount")
+                err_txt.visible = True
+                page.update()
+                return
+
+            d_str = (date_in.value or "").strip()
+            if not validate_iso_date(d_str):
+                err_txt.value = t("err_date")
+                err_txt.visible = True
+                page.update()
+                return
+
+            src = src_dd.value or SAVINGS_SOURCES[0]
+            note = (note_in.value or "").strip()
+
+            if mode_state[0] == "withdraw":
+                bal = data_mgr.get_savings_balance()
+                if val > bal + 1e-6:
+                    err_txt.value = t(
+                        "sav_err_insufficient_msg",
+                        cur=cur,
+                        amount=f"{val:,.2f}",
+                        bal=f"{bal:,.2f}",
+                    )
+                    err_txt.visible = True
+                    page.update()
+                    return
+                page.pop_dialog()
+                open_savings_withdraw_warning(val, d_str, src, note)
+                return
+
+            data_mgr.add_savings_entry("deposit", val, date_str=d_str, note=note, source=src)
+            new_bal = data_mgr.get_savings_balance()
+            page.pop_dialog()
+            show_toast(
+                t("sav_toast_deposited", cur=cur, amount=f"{val:,.2f}", total=f"{new_bal:,.2f}"),
+                kind="ok",
+            )
+            refresh_all()
+
+        submit_btn.on_click = on_submit
+
+        open_sheet(
+            ft.Column(
+                [
+                    ft.Text(t("sav_form_title"), size=17, weight=ft.FontWeight.BOLD, color=p["text"]),
+                    ft.Row([dep_pill, wd_pill], spacing=8),
+                    amt_in,
+                    quick_row,
+                    date_in.control,
+                    src_dd,
+                    note_in,
+                    err_txt,
+                    submit_btn,
+                ],
+                scroll=ft.ScrollMode.ADAPTIVE,
+                spacing=10,
+                tight=True,
+                horizontal_alignment=ft.CrossAxisAlignment.STRETCH,
+            )
+        )
+
+    def open_savings_goal_sheet():
+        """Bottom sheet to set or clear the standalone Savings Goal."""
+        if data_mgr.view_mode:
+            return
+        p = pal()
+        cur = data_mgr.currency
+        goal_in = ft.TextField(
+            label=t("sav_goal_title"),
+            hint_text=t("sav_goal_ph"),
+            value=f"{data_mgr.savings_goal:g}" if data_mgr.savings_goal > 0 else "",
+            keyboard_type=ft.KeyboardType.NUMBER,
+            autofocus=True,
+        )
+        err_txt = ft.Text("", size=12, color="#F43F5E", visible=False)
+
+        def save_goal(e):
+            raw = (goal_in.value or "").replace(",", ".").strip()
+            if not raw:
+                data_mgr.set_savings_goal(0.0)
+                page.pop_dialog()
+                show_toast(t("sav_toast_goal_cleared"), kind="info")
+                refresh_all()
+                return
+            try:
+                val = round(float(raw), 2)
+                if val < 0:
+                    raise ValueError
+            except ValueError:
+                err_txt.value = t("sav_err_invalid_goal")
+                err_txt.visible = True
+                page.update()
+                return
+            data_mgr.set_savings_goal(val)
+            page.pop_dialog()
+            if val > 0:
+                show_toast(t("sav_toast_goal_set", cur=cur, goal=f"{val:,.0f}"), kind="ok")
+            else:
+                show_toast(t("sav_toast_goal_cleared"), kind="info")
+            refresh_all()
+
+        def clear_goal(e):
+            data_mgr.set_savings_goal(0.0)
+            page.pop_dialog()
+            show_toast(t("sav_toast_goal_cleared"), kind="info")
+            refresh_all()
+
+        open_sheet(
+            ft.Column(
+                [
+                    ft.Text(t("sav_goal_title"), size=17, weight=ft.FontWeight.BOLD, color=p["text"]),
+                    goal_in,
+                    err_txt,
+                    ft.Row(
+                        [
+                            ft.OutlinedButton(
+                                content=ft.Text(t("sav_goal_clear_btn")),
+                                expand=True,
+                                height=44,
+                                on_click=clear_goal,
+                            ),
+                            ft.FilledButton(
+                                content=ft.Text(t("sav_goal_set_btn"), weight=ft.FontWeight.BOLD),
+                                bgcolor="#14B8A6",
+                                color="#FFFFFF",
+                                expand=True,
+                                height=44,
+                                on_click=save_goal,
+                            ),
+                        ],
+                        spacing=8,
+                    ),
+                ],
+                spacing=10,
+                tight=True,
+                horizontal_alignment=ft.CrossAxisAlignment.STRETCH,
+            )
+        )
+
+    def open_savings_proj_custom_sheet(default_monthly: float):
+        """Bottom sheet for custom monthly contribution, extra boost, and APY % simulation."""
+        p = pal()
+        cur = data_mgr.currency
+        cur_monthly = savings_custom_monthly if savings_custom_monthly is not None else default_monthly
+        monthly_in = ft.TextField(
+            label=t("sav_proj_monthly", cur=cur),
+            value=f"{cur_monthly:g}",
+            keyboard_type=ft.KeyboardType.NUMBER,
+        )
+        boost_in = ft.TextField(
+            label=t("sav_proj_boost", cur=cur),
+            value=f"{data_mgr.savings_proj_extra:g}",
+            keyboard_type=ft.KeyboardType.NUMBER,
+        )
+        apy_in = ft.TextField(
+            label=t("sav_proj_apy"),
+            value=f"{data_mgr.savings_apy:g}",
+            keyboard_type=ft.KeyboardType.NUMBER,
+        )
+
+        def apply_custom(e):
+            nonlocal savings_custom_monthly
+            try:
+                m_val = max(0.0, round(float((monthly_in.value or "0").replace(",", ".").strip() or "0"), 2))
+            except ValueError:
+                m_val = default_monthly
+            try:
+                ex_val = max(0.0, round(float((boost_in.value or "0").replace(",", ".").strip() or "0"), 2))
+            except ValueError:
+                ex_val = data_mgr.savings_proj_extra
+            try:
+                apy_val = max(0.0, min(50.0, round(float((apy_in.value or "0").replace(",", ".").strip() or "0"), 2)))
+            except ValueError:
+                apy_val = data_mgr.savings_apy
+            savings_custom_monthly = m_val
+            data_mgr.set_savings_projection_prefs(apy=apy_val, extra=ex_val)
+            page.pop_dialog()
+            render_active_tab()
+            page.update()
+
+        def reset_auto(e):
+            nonlocal savings_custom_monthly
+            savings_custom_monthly = None
+            page.pop_dialog()
+            render_active_tab()
+            page.update()
+
+        open_sheet(
+            ft.Column(
+                [
+                    ft.Text(t("sav_charts_title"), size=17, weight=ft.FontWeight.BOLD, color=p["text"]),
+                    monthly_in,
+                    boost_in,
+                    apy_in,
+                    ft.Row(
+                        [
+                            ft.OutlinedButton(
+                                content=ft.Text(t("sav_proj_auto_btn")),
+                                expand=True,
+                                height=44,
+                                on_click=reset_auto,
+                            ),
+                            ft.FilledButton(
+                                content=ft.Text(t("btn_save"), weight=ft.FontWeight.BOLD),
+                                bgcolor="#14B8A6",
+                                color="#FFFFFF",
+                                expand=True,
+                                height=44,
+                                on_click=apply_custom,
+                            ),
+                        ],
+                        spacing=8,
+                    ),
+                ],
+                spacing=10,
+                tight=True,
+                horizontal_alignment=ft.CrossAxisAlignment.STRETCH,
+            )
+        )
+
+    def confirm_delete_savings_entry(item: Dict[str, Any]):
+        if data_mgr.view_mode:
+            return
+        p = pal()
+        cur = data_mgr.currency
+        is_wd = item.get("type") == "withdraw"
+        amt = float(item.get("amount", 0.0))
+        kind_lbl = t("sav_badge_withdraw") if is_wd else t("sav_badge_deposit")
+
+        def do_del(e):
+            page.pop_dialog()
+            removed = data_mgr.delete_savings_entry(item.get("id"))
+            if removed:
+                show_toast(t("sav_toast_deleted", cur=cur, amount=f"{amt:,.2f}"), kind="info")
+                refresh_all()
+
+        dlg = ft.AlertDialog(
+            title=ft.Text(t("sav_del_title"), color=p["text"]),
+            bgcolor=p["surface"],
+            content=ft.Text(
+                t("sav_del_msg", kind=kind_lbl, cur=cur, amount=f"{amt:,.2f}", date=item.get("date", "")),
+                color=p["text"],
+                size=13,
+            ),
+            actions=[
+                ft.TextButton(content=ft.Text(t("mc_btn_cancel")), on_click=lambda e: page.pop_dialog()),
+                ft.FilledButton(
+                    content=ft.Text(t("btn_delete")),
+                    bgcolor="#F43F5E",
+                    color="#FFFFFF",
+                    on_click=do_del,
+                ),
+            ],
+        )
+        page.show_dialog(dlg)
+
+    def build_savings_view() -> ft.Control:
+        p = pal()
+        lang = data_mgr.language
+        cur = data_mgr.currency
+        stats = data_mgr.get_savings_stats()
+
+        total_bal = float(stats["total_balance"])
+        this_net = float(stats["this_month_net"])
+        avg_m = float(stats["avg_monthly"])
+        streak = int(stats["streak_months"])
+        best_m = stats["best_month"]
+        runway = stats["runway_months"]
+        ess_cost = float(stats["essential_cost"])
+        goal = float(stats["goal"])
+        goal_pct = float(stats["goal_pct"])
+        goal_eta = stats["goal_eta_months"]
+
+        # --- 1. Standalone Vault Hero Card ---
+        def sav_mini_stat(label: str, value: str, color: str) -> ft.Control:
+            return ft.Container(
+                expand=True,
+                bgcolor=p["surface_alt"],
+                border_radius=10,
+                padding=ft.Padding(8, 7, 8, 7),
+                content=ft.Column(
+                    [
+                        ft.Text(label, size=10, color=p["muted"]),
+                        ft.Text(value, size=13, weight=ft.FontWeight.BOLD, color=color),
+                    ],
+                    spacing=2,
+                ),
+            )
+
+        month_sign = "+" if this_net >= 0 else "-"
+        month_col = "#10B981" if this_net >= 0 else "#F43F5E"
+        runway_val = t("sav_kpi_runway_val", months=f"{runway:.1f}") if runway is not None else "—"
+        avg_val = fmt_money(avg_m, 0) if avg_m > 0 else "—"
+
+        hero_meta_parts = [
+            t("sav_kpi_total_sub", dep=stats["deposit_count"], wd=stats["withdraw_count"]),
+        ]
+        if streak > 0 or best_m is not None:
+            best_str = f"{cur}{best_m[1]:,.0f}" if best_m is not None else "—"
+            hero_meta_parts.append(t("sav_kpi_avg_sub", streak=streak, best=best_str))
+        elif ess_cost > 0:
+            hero_meta_parts.append(t("sav_kpi_runway_sub", cur=cur, cost=f"{ess_cost:,.0f}"))
+
+        hero_controls: List[ft.Control] = [
+            ft.Row(
+                [
+                    ft.Column(
+                        [
+                            ft.Text(t("sav_hdr_title"), size=16, weight=ft.FontWeight.BOLD, color=p["text"]),
+                            ft.Text(t("sav_hdr_subtitle"), size=11, color=p["muted"]),
+                        ],
+                        spacing=2,
+                        expand=True,
+                    ),
+                    ft.Container(
+                        content=ft.Icon(ft.Icons.SAVINGS_ROUNDED, size=24, color="#14B8A6"),
+                        bgcolor=ft.Colors.with_opacity(0.14, "#14B8A6"),
+                        border_radius=12,
+                        width=42,
+                        height=42,
+                        alignment=ft.Alignment.CENTER,
+                    ),
+                ],
+                vertical_alignment=ft.CrossAxisAlignment.CENTER,
+            ),
+            ft.Text(fmt_money(total_bal), size=32, weight=ft.FontWeight.BOLD, color="#14B8A6"),
+            ft.Text(" • ".join(hero_meta_parts), size=11, color=p["muted"]),
+            ft.Row(
+                [
+                    sav_mini_stat(t("sav_kpi_month"), f"{month_sign}{cur}{abs(this_net):,.0f}", month_col),
+                    sav_mini_stat(t("sav_kpi_avg"), avg_val, "#0EA5E9"),
+                    sav_mini_stat(t("sav_kpi_runway"), runway_val, "#8B5CF6"),
+                ],
+                spacing=8,
+            ),
+        ]
+        if not data_mgr.view_mode:
+            hero_controls.append(
+                ft.Row(
+                    [
+                        ft.FilledButton(
+                            content=ft.Text(t("sav_btn_deposit"), size=13, weight=ft.FontWeight.BOLD),
+                            bgcolor="#14B8A6",
+                            color="#FFFFFF",
+                            expand=True,
+                            height=42,
+                            on_click=lambda e: open_savings_entry_sheet("deposit"),
+                        ),
+                        ft.OutlinedButton(
+                            content=ft.Text(t("sav_btn_withdraw"), size=13, weight=ft.FontWeight.BOLD, color="#F43F5E"),
+                            style=ft.ButtonStyle(side=ft.BorderSide(1.5, "#F43F5E")),
+                            expand=True,
+                            height=42,
+                            on_click=lambda e: open_savings_entry_sheet("withdraw"),
+                        ),
+                    ],
+                    spacing=8,
+                )
+            )
+
+        vault_hero = make_card(
+            padding=ft.Padding(14, 14, 14, 14),
+            radius=16,
+            bgcolor=p["surface"],
+            accent_left="#14B8A6",
+            content=ft.Column(hero_controls, spacing=10),
+        )
+
+        # --- 2. Savings Goal Card ---
+        goal_body: List[ft.Control] = [
+            ft.Row(
+                [
+                    ft.Text(t("sav_goal_title"), size=14, weight=ft.FontWeight.BOLD, color=p["text"], expand=True),
+                    ft.TextButton(
+                        content=ft.Text(mt("edit") if goal > 0 else t("sav_goal_set_btn"), size=12, color="#14B8A6"),
+                        on_click=lambda e: open_savings_goal_sheet(),
+                    ) if not data_mgr.view_mode else ft.Container(),
+                ],
+                vertical_alignment=ft.CrossAxisAlignment.CENTER,
+            )
+        ]
+        if goal > 0:
+            reached = total_bal >= goal - 1e-6
+            if reached:
+                goal_txt = t("sav_goal_reached", cur=cur, total=f"{total_bal:,.0f}", goal=f"{goal:,.0f}")
+                bar_col = "#10B981"
+            elif goal_eta is not None:
+                goal_txt = t("sav_goal_eta", pct=f"{goal_pct:.0f}", cur=cur, goal=f"{goal:,.0f}", months=goal_eta)
+                bar_col = "#14B8A6"
+            else:
+                left = max(0.0, goal - total_bal)
+                goal_txt = t("sav_goal_progress_no_eta", pct=f"{goal_pct:.0f}", cur=cur, goal=f"{goal:,.0f}", left=f"{left:,.0f}")
+                bar_col = "#14B8A6"
+            goal_body.append(
+                ft.ProgressBar(
+                    value=min(1.0, max(0.0, goal_pct / 100.0)),
+                    color=bar_col,
+                    bgcolor=p["progress_track"],
+                    height=10,
+                    border_radius=5,
+                )
+            )
+            goal_body.append(ft.Text(goal_txt, size=12, color=bar_col if reached else p["muted"], weight=ft.FontWeight.W_600 if reached else ft.FontWeight.NORMAL))
+        else:
+            goal_body.append(ft.Text(t("sav_goal_unset"), size=12, color=p["muted"]))
+
+        goal_card = make_card(
+            padding=ft.Padding(14, 12, 14, 12),
+            radius=14,
+            bgcolor=p["surface"],
+            content=ft.Column(goal_body, spacing=6),
+        )
+
+        # --- 3. Monthly Net Contributions Chart (Last 6 Months) ---
+        recent_months = stats["monthly_series"][-6:]
+        has_any_monthly = any(abs(m[1]) > 0.005 for m in recent_months)
+        if not has_any_monthly:
+            monthly_chart_body: ft.Control = ft.Container(
+                padding=ft.Padding(10, 18, 10, 18),
+                alignment=ft.Alignment.CENTER,
+                content=ft.Text(t("sav_chart_monthly_empty"), size=12, color=p["muted"], text_align=ft.TextAlign.CENTER),
+            )
+        else:
+            max_abs = max(max(abs(m[1]) for m in recent_months), 1.0)
+            bar_cols: List[ft.Control] = []
+            for ym, net_v, _dep_v, _wd_v in recent_months:
+                dt_m = parse_iso_date(f"{ym}-01")
+                m_lbl = dt_m.strftime("%b") if dt_m else ym[5:7]
+                bar_h = max(6.0, (abs(net_v) / max_abs) * 82.0) if abs(net_v) > 0.005 else 4.0
+                b_col = "#14B8A6" if net_v > 0 else ("#F43F5E" if net_v < 0 else p["border"])
+                val_lbl = f"+{net_v:,.0f}" if net_v > 0 else (f"-{abs(net_v):,.0f}" if net_v < 0 else "0")
+                bar_cols.append(
+                    ft.Column(
+                        [
+                            ft.Text(val_lbl, size=10, weight=ft.FontWeight.W_600, color=b_col if abs(net_v) > 0.005 else p["muted"]),
+                            ft.Container(
+                                height=86,
+                                alignment=ft.Alignment.BOTTOM_CENTER,
+                                content=ft.Container(
+                                    width=28,
+                                    height=bar_h,
+                                    bgcolor=b_col,
+                                    border_radius=ft.BorderRadius(6, 6, 3, 3),
+                                ),
+                            ),
+                            ft.Text(m_lbl, size=11, color=p["muted"]),
+                        ],
+                        horizontal_alignment=ft.CrossAxisAlignment.CENTER,
+                        spacing=4,
+                        expand=True,
+                    )
+                )
+            monthly_chart_body = ft.Row(bar_cols, spacing=4, vertical_alignment=ft.CrossAxisAlignment.END)
+
+        monthly_card = make_card(
+            padding=ft.Padding(14, 12, 14, 12),
+            radius=14,
+            bgcolor=p["surface"],
+            content=ft.Column(
+                [
+                    ft.Row(
+                        [
+                            ft.Text(t("sav_chart_monthly_title"), size=14, weight=ft.FontWeight.BOLD, color=p["text"], expand=True),
+                            ft.Container(
+                                content=ft.Text(
+                                    t("sav_chart_monthly_avg", cur=cur, avg=f"{avg_m:,.0f}"),
+                                    size=11,
+                                    weight=ft.FontWeight.W_600,
+                                    color="#14B8A6",
+                                ),
+                                bgcolor=ft.Colors.with_opacity(0.12, "#14B8A6"),
+                                border_radius=12,
+                                padding=ft.Padding(8, 3, 8, 3),
+                            ),
+                        ],
+                        vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                    ),
+                    monthly_chart_body,
+                ],
+                spacing=10,
+            ),
+        )
+
+        # --- 4. Interactive Future Growth Projection Card ---
+        default_base_m = avg_m if avg_m > 0 else (this_net if this_net > 0 else 100.0)
+        base_m = savings_custom_monthly if savings_custom_monthly is not None else default_base_m
+        extra_m = float(data_mgr.savings_proj_extra)
+        apy = float(data_mgr.savings_apy)
+        yrs = int(data_mgr.savings_proj_years)
+
+        proj = project_savings_growth(total_bal, base_m, extra_m, apy, yrs)
+
+        def make_chip(label: str, active: bool, on_tap: Callable) -> ft.Control:
+            return ft.Container(
+                content=ft.Text(
+                    label,
+                    size=11,
+                    weight=ft.FontWeight.BOLD if active else ft.FontWeight.W_500,
+                    color="#FFFFFF" if active else p["text"],
+                ),
+                bgcolor="#14B8A6" if active else p["surface_alt"],
+                border=ft.Border.all(1, "#14B8A6" if active else p["border"]),
+                border_radius=16,
+                padding=ft.Padding(10, 5, 10, 5),
+                on_click=on_tap,
+            )
+
+        def set_horizon(h: int):
+            data_mgr.set_savings_projection_prefs(years=h)
+            render_active_tab()
+            page.update()
+
+        def set_apy(rate: float):
+            data_mgr.set_savings_projection_prefs(apy=rate)
+            render_active_tab()
+            page.update()
+
+        def set_boost(b: float):
+            data_mgr.set_savings_projection_prefs(extra=b)
+            render_active_tab()
+            page.update()
+
+        horizon_row = ft.Row(
+            [
+                ft.Text(t("sav_proj_horizon"), size=11, color=p["muted"], width=62),
+                *[
+                    make_chip(t("sav_proj_yr_short", y=h), yrs == h, lambda e, hv=h: set_horizon(hv))
+                    for h in SAVINGS_HORIZONS
+                ],
+            ],
+            spacing=6,
+            scroll=ft.ScrollMode.AUTO,
+            vertical_alignment=ft.CrossAxisAlignment.CENTER,
+        )
+
+        apy_row = ft.Row(
+            [
+                ft.Text(t("sav_proj_apy"), size=11, color=p["muted"], width=62),
+                *[
+                    make_chip(f"{r:g}%", abs(apy - r) < 1e-4, lambda e, rv=r: set_apy(rv))
+                    for r in (0.0, 4.0, 7.0)
+                ],
+                make_chip(
+                    mt("edit"),
+                    False,
+                    lambda e: open_savings_proj_custom_sheet(default_base_m),
+                ),
+            ],
+            spacing=6,
+            scroll=ft.ScrollMode.AUTO,
+            vertical_alignment=ft.CrossAxisAlignment.CENTER,
+        )
+
+        boost_row = ft.Row(
+            [
+                ft.Text(t("sav_proj_boost", cur=cur), size=11, color=p["muted"], width=62),
+                *[
+                    make_chip(f"+{cur}{b:g}", abs(extra_m - b) < 1e-4, lambda e, bv=b: set_boost(bv))
+                    for b in (25.0, 50.0, 100.0, 200.0)
+                ],
+            ],
+            spacing=6,
+            scroll=ft.ScrollMode.AUTO,
+            vertical_alignment=ft.CrossAxisAlignment.CENTER,
+        )
+
+        max_proj = max(proj["boost_end"], proj["same_end"], proj["no_contrib_end"], 1.0)
+
+        def proj_bar(label: str, val: float, color: str) -> ft.Control:
+            ratio = min(1.0, max(0.0, val / max_proj))
+            return ft.Column(
+                [
+                    ft.Row(
+                        [
+                            ft.Text(label, size=12, color=p["text"], expand=True),
+                            ft.Text(fmt_money(val, 0), size=13, weight=ft.FontWeight.BOLD, color=color),
+                        ],
+                        alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
+                    ),
+                    ft.ProgressBar(value=ratio, color=color, bgcolor=p["progress_track"], height=9, border_radius=5),
+                ],
+                spacing=3,
+            )
+
+        proj_bars = [
+            proj_bar(t("sav_chart_growth_now", cur=cur), proj["no_contrib_end"], "#64748B"),
+            proj_bar(t("sav_chart_growth_same", cur=cur, m=f"{proj['monthly_same']:,.0f}"), proj["same_end"], "#14B8A6"),
+            proj_bar(t("sav_chart_growth_boost", cur=cur, m=f"{proj['monthly_boost']:,.0f}"), proj["boost_end"], "#10B981"),
+        ]
+
+        proj_badges: List[ft.Control] = []
+        if proj["extra_gain"] > 0:
+            proj_badges.append(
+                ft.Container(
+                    content=ft.Text(
+                        t("sav_proj_summary_gain", cur=cur, diff=f"{proj['extra_gain']:,.0f}"),
+                        size=11,
+                        weight=ft.FontWeight.BOLD,
+                        color="#10B981",
+                    ),
+                    bgcolor=ft.Colors.with_opacity(0.14, "#10B981"),
+                    border_radius=12,
+                    padding=ft.Padding(10, 4, 10, 4),
+                )
+            )
+        if proj["boost_interest"] > 0:
+            proj_badges.append(
+                ft.Container(
+                    content=ft.Text(
+                        t("sav_proj_summary_interest", cur=cur, interest=f"{proj['boost_interest']:,.0f}"),
+                        size=11,
+                        weight=ft.FontWeight.W_600,
+                        color="#0EA5E9",
+                    ),
+                    bgcolor=ft.Colors.with_opacity(0.12, "#0EA5E9"),
+                    border_radius=12,
+                    padding=ft.Padding(10, 4, 10, 4),
+                )
+            )
+
+        growth_card = make_card(
+            padding=ft.Padding(14, 12, 14, 12),
+            radius=14,
+            bgcolor=p["surface"],
+            content=ft.Column(
+                [
+                    ft.Text(t("sav_charts_title"), size=14, weight=ft.FontWeight.BOLD, color=p["text"]),
+                    ft.Text(t("sav_chart_growth_title", years=yrs, apy=f"{apy:g}"), size=12, color=p["muted"]),
+                    horizon_row,
+                    apy_row,
+                    boost_row,
+                    ft.Divider(height=6, color=p["border"]),
+                    *proj_bars,
+                    ft.Text(
+                        t("sav_proj_summary_same", years=yrs, cur=cur, m=f"{proj['monthly_same']:,.0f}", total=f"{proj['same_end']:,.0f}"),
+                        size=12,
+                        color=p["muted"],
+                    ),
+                    ft.Text(
+                        t("sav_proj_summary_boost", cur=cur, extra=f"{extra_m:,.0f}", m=f"{proj['monthly_boost']:,.0f}", total=f"{proj['boost_end']:,.0f}"),
+                        size=12,
+                        weight=ft.FontWeight.W_600,
+                        color="#10B981",
+                    ),
+                    *(
+                        [ft.Row(proj_badges, spacing=6, wrap=True)]
+                        if proj_badges
+                        else []
+                    ),
+                ],
+                spacing=8,
+            ),
+        )
+
+        # --- 5. Savings Activity History ---
+        sorted_entries = sorted(
+            data_mgr.savings_entries,
+            key=lambda x: (str(x.get("date", "")), int(x.get("id", 0))),
+            reverse=True,
+        )
+        history_header = ft.Row(
+            [
+                ft.Text(t("sav_history_title"), size=15, weight=ft.FontWeight.BOLD, color=p["text"], expand=True),
+                ft.Text(t("sav_history_count", count=len(sorted_entries)), size=12, color=p["muted"]),
+            ],
+            vertical_alignment=ft.CrossAxisAlignment.CENTER,
+        )
+
+        history_col = ft.Column([], spacing=10)
+        sav_shown = [0]
+
+        def make_sav_history_card(item: Dict[str, Any]) -> ft.Control:
+            is_wd = item.get("type") == "withdraw"
+            amt = float(item.get("amount", 0.0))
+            accent = "#F43F5E" if is_wd else "#14B8A6"
+            sign = "-" if is_wd else "+"
+            badge_txt = t("sav_badge_withdraw") if is_wd else t("sav_badge_deposit")
+            src_loc = tr_savings_source(lang, item.get("source", "General"))
+            note_txt = str(item.get("note", "") or "").strip()
+            sub_line = f"{format_short_date(item.get('date', ''))} • {src_loc}" + (f" • {note_txt}" if note_txt else "")
+            row_trail: List[ft.Control] = [
+                ft.Text(f"{sign}{cur}{amt:,.2f}", size=14, weight=ft.FontWeight.BOLD, color=accent),
+            ]
+            if not data_mgr.view_mode:
+                row_trail.append(
+                    ft.IconButton(
+                        icon=ft.Icons.DELETE_OUTLINE_ROUNDED,
+                        icon_size=18,
+                        icon_color=p["muted"],
+                        tooltip=t("btn_delete"),
+                        on_click=lambda e, it=item: confirm_delete_savings_entry(it),
+                    )
+                )
+            return make_card(
+                padding=ft.Padding(12, 10, 6, 10),
+                radius=12,
+                bgcolor=p["surface"],
+                accent_left=accent,
+                content=ft.Row(
+                    [
+                        ft.Column(
+                            [
+                                ft.Row(
+                                    [
+                                        ft.Container(
+                                            content=ft.Text(badge_txt, size=9, weight=ft.FontWeight.BOLD, color="#FFFFFF"),
+                                            bgcolor=accent,
+                                            border_radius=6,
+                                            padding=ft.Padding(6, 2, 6, 2),
+                                        ),
+                                        ft.Text(src_loc, size=13, weight=ft.FontWeight.W_600, color=p["text"], expand=True),
+                                    ],
+                                    spacing=6,
+                                    vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                                ),
+                                ft.Text(sub_line, size=11, color=p["muted"]),
+                            ],
+                            spacing=3,
+                            expand=True,
+                        ),
+                        ft.Row(row_trail, spacing=0, vertical_alignment=ft.CrossAxisAlignment.CENTER),
+                    ],
+                    spacing=8,
+                    vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                ),
+            )
+
+        if not sorted_entries:
+            history_col.controls.append(
+                make_card(
+                    padding=ft.Padding(16, 20, 16, 20),
+                    radius=14,
+                    bgcolor=p["surface"],
+                    content=ft.Column(
+                        [
+                            ft.Icon(ft.Icons.SAVINGS_OUTLINED, size=38, color=p["muted"]),
+                            ft.Text(t("sav_history_empty"), size=12, color=p["muted"], text_align=ft.TextAlign.CENTER),
+                        ],
+                        horizontal_alignment=ft.CrossAxisAlignment.CENTER,
+                        spacing=8,
+                    ),
+                )
+            )
+        else:
+            more_btn_slot: List[Optional[ft.Control]] = [None]
+
+            def append_sav_page(update_page: bool = False):
+                if more_btn_slot[0] is not None and more_btn_slot[0] in history_col.controls:
+                    history_col.controls.remove(more_btn_slot[0])
+                    more_btn_slot[0] = None
+                start = sav_shown[0]
+                end = min(start + SAV_PAGE_SIZE, len(sorted_entries))
+                new_ctrls: List[ft.Control] = [make_sav_history_card(it) for it in sorted_entries[start:end]]
+                sav_shown[0] = end
+                rem = len(sorted_entries) - end
+                if rem > 0:
+                    more_ctrl = ft.Container(
+                        content=ft.OutlinedButton(
+                            content=ft.Text(
+                                t("btn_show_more", remaining=rem),
+                                size=12,
+                                weight=ft.FontWeight.W_600,
+                                color=p["primary"],
+                            ),
+                            icon=ft.Icons.EXPAND_MORE_ROUNDED,
+                            on_click=lambda e: append_sav_page(update_page=True),
+                        ),
+                        alignment=ft.Alignment.CENTER,
+                        padding=ft.Padding(0, 4, 0, 4),
+                    )
+                    more_btn_slot[0] = more_ctrl
+                    new_ctrls.append(more_ctrl)
+                if update_page:
+                    for c in new_ctrls:
+                        scale_control_tree(c)
+                history_col.controls.extend(new_ctrls)
+                if update_page:
+                    page.update()
+
+            append_sav_page(update_page=False)
+
+        return ft.Column(
+            [
+                vault_hero,
+                goal_card,
+                monthly_card,
+                growth_card,
+                history_header,
+                history_col,
+                ft.Container(height=80),
+            ],
+            scroll=ft.ScrollMode.ADAPTIVE,
+            expand=True,
+            spacing=10,
+        )
+
+    # -----------------------------------------------------------------------
+    # Tab 4: Analytics (Clean Visual Charts + 6 Smart Insights)
+    # -----------------------------------------------------------------------
+
+    def build_bar_row(label: str, amount: float, max_val: float, color: str, decimals: int = 2) -> ft.Control:
+        p = pal()
+        ratio = min(1.0, max(0.0, amount / max_val)) if max_val > 0 else 0.0
+        return ft.Column(
+            [
+                ft.Row(
+                    [
+                        ft.Text(label.replace("\n", " "), size=13, weight=ft.FontWeight.W_500, color=p["text"], expand=True),
+                        ft.Text(fmt_money(amount, decimals=decimals), size=13, weight=ft.FontWeight.BOLD, color=color),
+                    ],
+                    alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
+                ),
+                ft.ProgressBar(value=ratio, color=color, bgcolor=p["progress_track"], height=8, border_radius=4),
+            ],
+            spacing=4,
+        )
+
+    def build_analytics_view() -> ft.Control:
+        nonlocal analytics_scope, analytics_year
+        p = pal()
+        lang = data_mgr.language
+        cur = data_mgr.currency
+
+        def set_scope(new_scope: str):
+            nonlocal analytics_scope, analytics_year
+            if new_scope == analytics_scope:
+                return
+            analytics_scope = new_scope
+            if new_scope == "year" and analytics_year is None:
+                analytics_year = int(data_mgr.period_start.year)
+            render_active_tab()
+            page.update()
+
+        def step_year(delta: int):
+            nonlocal analytics_year
+            cur_yr = int(analytics_year if analytics_year is not None else data_mgr.period_start.year)
+            new_yr = cur_yr + delta
+            if 2000 <= new_yr <= 2100:
+                analytics_year = new_yr
+                render_active_tab()
+                page.update()
+
+        def scope_pill(label: str, active: bool, on_tap: Callable) -> ft.Control:
+            return ft.Container(
+                expand=True,
+                alignment=ft.Alignment.CENTER,
+                bgcolor=p["primary"] if active else p["surface_alt"],
+                border=ft.Border.all(1, p["primary"] if active else p["border"]),
+                border_radius=12,
+                padding=ft.Padding(10, 8, 10, 8),
+                content=ft.Text(
+                    label,
+                    size=13,
+                    weight=ft.FontWeight.BOLD if active else ft.FontWeight.W_600,
+                    color=contrast_text_for_bg(p["primary"]) if active else p["muted"],
+                ),
+                on_click=on_tap,
+            )
+
+        scope_toggle_row = ft.Row(
+            [
+                scope_pill(t("ana_scope_month"), analytics_scope == "month", lambda e: set_scope("month")),
+                scope_pill(t("ana_scope_year"), analytics_scope == "year", lambda e: set_scope("year")),
+            ],
+            spacing=8,
+        )
+
+        def ins_card(title: str, val_pair, accent: str) -> ft.Control:
+            return make_card(
+                padding=ft.Padding(12, 10, 12, 10),
+                radius=14,
+                accent_left=accent,
+                content=ft.Column(
+                    [
+                        ft.Text(title, size=11, weight=ft.FontWeight.W_600, color=p["muted"]),
+                        ft.Text(val_pair[0], size=14, weight=ft.FontWeight.BOLD, color=val_pair[1]),
+                    ],
+                    spacing=2,
+                ),
+            )
+
+        if analytics_scope == "year":
+            target_yr = int(analytics_year if analytics_year is not None else data_mgr.period_start.year)
+            yr_data = data_mgr.compute_year_analytics(target_yr)
+            yr = yr_data["year"]
+            analytics_year = yr
+            month_names = SHORT_MONTHS.get(lang, SHORT_MONTHS["en"])
+
+            year_stepper_bar = make_card(
+                padding=ft.Padding(10, 8, 10, 8),
+                radius=14,
+                content=ft.Column(
+                    [
+                        scope_toggle_row,
+                        ft.Row(
+                            [
+                                ft.IconButton(
+                                    icon=ft.Icons.CHEVRON_LEFT_ROUNDED,
+                                    icon_size=22,
+                                    icon_color=p["text"],
+                                    on_click=lambda e: step_year(-1),
+                                ),
+                                ft.Column(
+                                    [
+                                        ft.Text(str(yr), size=16, weight=ft.FontWeight.BOLD, color=p["primary"], text_align=ft.TextAlign.CENTER),
+                                        ft.Text(
+                                            t("ana_yr_kpi_income_sub", count=yr_data["tracked_months"]),
+                                            size=11,
+                                            color=p["muted"],
+                                            text_align=ft.TextAlign.CENTER,
+                                        ),
+                                    ],
+                                    horizontal_alignment=ft.CrossAxisAlignment.CENTER,
+                                    spacing=0,
+                                    expand=True,
+                                ),
+                                ft.IconButton(
+                                    icon=ft.Icons.CHEVRON_RIGHT_ROUNDED,
+                                    icon_size=22,
+                                    icon_color=p["text"],
+                                    on_click=lambda e: step_year(1),
+                                ),
+                            ],
+                            vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                        ),
+                    ],
+                    spacing=8,
+                ),
+            )
+
+            # Annual 4-KPI Overview Grid
+            tot_inc = yr_data["total_income"]
+            tot_spent = yr_data["total_spent"]
+            tot_net = yr_data["total_net"]
+            sr_pct = yr_data["savings_rate_pct"]
+            v_net = yr_data["vault_net"]
+
+            def yr_kpi_tile(title: str, val: str, sub: str, color: str) -> ft.Control:
+                return ft.Container(
+                    expand=True,
+                    bgcolor=p["surface_alt"],
+                    border_radius=12,
+                    border=ft.Border.all(1, p["border"]),
+                    padding=ft.Padding(10, 9, 10, 9),
+                    content=ft.Column(
+                        [
+                            ft.Text(title, size=10, weight=ft.FontWeight.BOLD, color=p["muted"]),
+                            ft.Text(val, size=16, weight=ft.FontWeight.BOLD, color=color, max_lines=1, overflow=ft.TextOverflow.ELLIPSIS),
+                            ft.Text(sub, size=10, color=p["muted"]),
+                        ],
+                        spacing=2,
+                    ),
+                )
+
+            net_sign = "+" if tot_net > 0 else ("-" if tot_net < 0 else "")
+            net_col = "#10B981" if tot_net >= 0 else "#F43F5E"
+            if sr_pct is not None and tot_net >= 0:
+                net_sub = t("ana_yr_kpi_net_rate", rate=f"{sr_pct:.1f}")
+            elif sr_pct is not None:
+                net_sub = t("ana_yr_kpi_net_over", cur=cur, over=f"{abs(tot_net):,.0f}")
+            else:
+                net_sub = t("ana_yr_kpi_net_unset")
+
+            v_sign = "+" if v_net >= 0 else "-"
+            v_sub = (
+                t("ana_yr_kpi_vault_sub", cur=cur, dep=f"{yr_data['vault_deposits']:,.0f}", wd=f"{yr_data['vault_withdrawals']:,.0f}")
+                if (yr_data["vault_deposits"] > 0 or yr_data["vault_withdrawals"] > 0)
+                else t("ana_yr_kpi_resisted_sub", cur=cur, res=f"{yr_data['total_resisted']:,.0f}")
+            )
+
+            yr_kpi_card = make_card(
+                padding=12,
+                radius=16,
+                content=ft.Column(
+                    [
+                        ft.Row(
+                            [
+                                yr_kpi_tile(
+                                    t("ana_yr_kpi_income"),
+                                    fmt_money(tot_inc, 0),
+                                    t("ana_yr_kpi_income_sub", count=yr_data["tracked_months"]),
+                                    "#10B981",
+                                ),
+                                yr_kpi_tile(
+                                    t("ana_yr_kpi_spent"),
+                                    fmt_money(tot_spent, 0),
+                                    t("ana_yr_kpi_spent_sub", cur=cur, avg=f"{yr_data['avg_monthly_spent']:,.0f}"),
+                                    "#F43F5E",
+                                ),
+                            ],
+                            spacing=8,
+                        ),
+                        ft.Row(
+                            [
+                                yr_kpi_tile(t("ana_yr_kpi_net"), f"{net_sign}{cur}{abs(tot_net):,.0f}", net_sub, net_col),
+                                yr_kpi_tile(
+                                    t("ana_yr_kpi_vault", year=yr),
+                                    f"{v_sign}{cur}{abs(v_net):,.0f}",
+                                    v_sub,
+                                    "#14B8A6" if v_net >= 0 else "#F43F5E",
+                                ),
+                            ],
+                            spacing=8,
+                        ),
+                    ],
+                    spacing=8,
+                ),
+            )
+
+            # Chart 1: 12-Month Income vs Spending Trend (Horizontal scrollable paired vertical bars)
+            monthly = yr_data["monthly"]
+            max_m_val = max(
+                [max(m["income"], m["spent"]) for m in monthly] + [yr_data["avg_monthly_spent"], 0.0]
+            )
+            if max_m_val <= 0:
+                trend_body: ft.Control = ft.Container(
+                    padding=18,
+                    alignment=ft.Alignment.CENTER,
+                    content=ft.Text(t("ana_yr_chart_empty", year=yr), size=12, color=p["muted"]),
+                )
+            else:
+                m_cols: List[ft.Control] = []
+                for idx, m in enumerate(monthly):
+                    inc_v = m["income"]
+                    sp_v = m["spent"]
+                    inc_h = max(4.0, (inc_v / max_m_val) * 86.0) if inc_v > 0 else 2.0
+                    sp_h = max(4.0, (sp_v / max_m_val) * 86.0) if sp_v > 0 else 2.0
+                    top_lbl = f"{sp_v:,.0f}" if sp_v > 0 else ("—" if inc_v <= 0 else "0")
+                    m_cols.append(
+                        ft.Column(
+                            [
+                                ft.Text(top_lbl, size=9, weight=ft.FontWeight.W_600, color="#F43F5E" if sp_v > 0 else p["muted"]),
+                                ft.Container(
+                                    height=90,
+                                    alignment=ft.Alignment.BOTTOM_CENTER,
+                                    content=ft.Row(
+                                        [
+                                            ft.Container(
+                                                width=10,
+                                                height=inc_h,
+                                                bgcolor="#10B981" if inc_v > 0 else p["border"],
+                                                border_radius=ft.BorderRadius(4, 4, 2, 2),
+                                            ),
+                                            ft.Container(
+                                                width=10,
+                                                height=sp_h,
+                                                bgcolor="#F43F5E" if sp_v > 0 else p["border"],
+                                                border_radius=ft.BorderRadius(4, 4, 2, 2),
+                                            ),
+                                        ],
+                                        spacing=3,
+                                        vertical_alignment=ft.CrossAxisAlignment.END,
+                                    ),
+                                ),
+                                ft.Text(month_names[idx], size=10, color=p["text"] if m["has_data"] else p["muted"]),
+                            ],
+                            horizontal_alignment=ft.CrossAxisAlignment.CENTER,
+                            spacing=4,
+                            width=42,
+                        )
+                    )
+                trend_legend = ft.Row(
+                    [
+                        ft.Row(
+                            [
+                                ft.Container(width=10, height=10, bgcolor="#10B981", border_radius=3),
+                                ft.Text(t("ana_yr_chart_income"), size=11, color=p["muted"]),
+                            ],
+                            spacing=4,
+                        ),
+                        ft.Row(
+                            [
+                                ft.Container(width=10, height=10, bgcolor="#F43F5E", border_radius=3),
+                                ft.Text(t("ana_yr_chart_spent"), size=11, color=p["muted"]),
+                            ],
+                            spacing=4,
+                        ),
+                        ft.Container(
+                            content=ft.Text(
+                                t("ana_yr_chart_avg_line", cur=cur, avg=f"{yr_data['avg_monthly_spent']:,.0f}"),
+                                size=10,
+                                weight=ft.FontWeight.W_600,
+                                color="#0EA5E9",
+                            ),
+                            bgcolor=ft.Colors.with_opacity(0.12, "#0EA5E9"),
+                            border_radius=10,
+                            padding=ft.Padding(8, 3, 8, 3),
+                        ),
+                    ],
+                    spacing=10,
+                    wrap=True,
+                    vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                )
+                trend_body = ft.Column(
+                    [
+                        trend_legend,
+                        ft.Row(m_cols, scroll=ft.ScrollMode.AUTO, spacing=6, vertical_alignment=ft.CrossAxisAlignment.END),
+                    ],
+                    spacing=10,
+                )
+
+            trend_card = make_card(
+                padding=16,
+                radius=18,
+                content=ft.Column(
+                    [
+                        ft.Text(t("ana_yr_chart_trend_title", year=yr), size=15, weight=ft.FontWeight.BOLD, color=p["text"]),
+                        trend_body,
+                    ],
+                    spacing=10,
+                ),
+            )
+
+            # Chart 2: Annual Spending by Category (with monthly average!)
+            cat_totals = yr_data["category_totals"]
+            denom_mo = max(1, yr_data["spending_months"] or yr_data["tracked_months"] or 1)
+            if not cat_totals or tot_spent <= 0:
+                yr_cat_body: ft.Control = ft.Container(
+                    padding=18,
+                    alignment=ft.Alignment.CENTER,
+                    content=ft.Text(t("ana_yr_chart_empty", year=yr), color=p["muted"], size=13),
+                )
+            else:
+                sorted_cats = sorted(cat_totals.items(), key=lambda kv: kv[1], reverse=True)
+                segs: List[ft.Control] = []
+                rows: List[ft.Control] = []
+                for cat, amt in sorted_cats:
+                    pct = (amt / tot_spent) * 100.0
+                    cc = CATEGORY_COLORS.get(cat, "#64748B")
+                    segs.append(ft.Container(bgcolor=cc, expand=max(1, int(pct * 10)), height=18))
+                    rows.append(
+                        ft.Row(
+                            [
+                                ft.Container(
+                                    content=ft.Icon(CATEGORY_ICONS.get(cat, ft.Icons.CATEGORY), size=16, color=cc),
+                                    bgcolor=ft.Colors.with_opacity(0.14, cc),
+                                    border_radius=8,
+                                    width=30,
+                                    height=30,
+                                    alignment=ft.Alignment.CENTER,
+                                ),
+                                ft.Column(
+                                    [
+                                        ft.Row(
+                                            [
+                                                ft.Text(tr_category(lang, cat), size=13, weight=ft.FontWeight.W_600, color=p["text"], expand=True),
+                                                ft.Text(f"{fmt_money(amt, 0)} ({pct:.0f}%)", size=13, weight=ft.FontWeight.BOLD, color=p["text"]),
+                                            ],
+                                        ),
+                                        ft.Row(
+                                            [
+                                                ft.Container(
+                                                    content=ft.ProgressBar(value=pct / 100.0, color=cc, bgcolor=p["progress_track"], height=6, border_radius=3),
+                                                    expand=True,
+                                                ),
+                                                ft.Text(f"{cur}{amt / denom_mo:,.0f}/mo", size=10, color=p["muted"]),
+                                            ],
+                                            spacing=8,
+                                            vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                                        ),
+                                    ],
+                                    expand=True,
+                                    spacing=4,
+                                ),
+                            ],
+                            spacing=10,
+                            vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                        )
+                    )
+                yr_cat_body = ft.Column(
+                    [
+                        ft.Row(
+                            [
+                                ft.Text(t("chart_total_spent"), size=12, color=p["muted"]),
+                                ft.Text(fmt_money(tot_spent), size=18, weight=ft.FontWeight.BOLD, color=p["text"]),
+                            ],
+                            alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
+                        ),
+                        ft.Container(content=ft.Row(segs, spacing=2), border_radius=9, clip_behavior=ft.ClipBehavior.HARD_EDGE),
+                        ft.Column(rows, spacing=10),
+                    ],
+                    spacing=12,
+                )
+
+            yr_cat_card = make_card(
+                padding=16,
+                radius=18,
+                content=ft.Column(
+                    [ft.Text(t("ana_yr_chart_cat_title", year=yr), size=15, weight=ft.FontWeight.BOLD, color=p["text"]), yr_cat_body],
+                    spacing=10,
+                ),
+            )
+
+            # Chart 3: Annual Need vs Want & Bills vs Everyday Breakdown
+            yr_nwr_max = max(
+                yr_data["total_essential"],
+                yr_data["total_wants"],
+                yr_data["total_resisted"],
+                yr_data["total_bills"],
+                yr_data["total_everyday_essential"] + yr_data["total_everyday_want"],
+                1.0,
+            )
+            yr_mix_card = make_card(
+                padding=16,
+                radius=18,
+                content=ft.Column(
+                    [
+                        ft.Text(t("ana_yr_bills_vs_day", year=yr), size=15, weight=ft.FontWeight.BOLD, color=p["text"]),
+                        build_bar_row(t("chart_lbl_essential"), yr_data["total_essential"], yr_nwr_max, "#6366F1", decimals=0),
+                        build_bar_row(t("chart_lbl_unnecessary"), yr_data["total_wants"], yr_nwr_max, "#F59E0B", decimals=0),
+                        build_bar_row(t("chart_lbl_resisted"), yr_data["total_resisted"], yr_nwr_max, "#10B981", decimals=0),
+                        ft.Divider(height=6, color=p["border"]),
+                        build_bar_row(t("chart_cf_bills"), yr_data["total_bills"], yr_nwr_max, "#0EA5E9", decimals=0),
+                        build_bar_row(
+                            f"{t('chart_cf_day_need')} + {t('chart_cf_day_want')}",
+                            yr_data["total_everyday_essential"] + yr_data["total_everyday_want"],
+                            yr_nwr_max,
+                            "#8B5CF6",
+                            decimals=0,
+                        ),
+                    ],
+                    spacing=9,
+                ),
+            )
+
+            # 6 Annual Smart Insights (matching PC Desktop formulas)
+            if sr_pct is not None and tot_net >= 0:
+                y_ins1 = (
+                    t("ins_yr_rate_ok", rate=f"{sr_pct:.1f}", cur=cur, net=f"{tot_net:,.0f}"),
+                    p["success"] if sr_pct >= 20 else p["warning"],
+                )
+            elif sr_pct is not None:
+                y_ins1 = (t("ins_yr_rate_over", cur=cur, over=f"{abs(tot_net):,.0f}", rate=f"{sr_pct:.1f}"), p["danger"])
+            else:
+                y_ins1 = (t("ins_yr_rate_unset"), p["muted"])
+
+            if tot_spent > 0:
+                cnt_m = yr_data["spending_months"] or yr_data["tracked_months"]
+                y_ins2 = (
+                    t("ins_yr_avg_val", cur=cur, avg=f"{yr_data['avg_monthly_spent']:,.0f}", count=cnt_m, pace=f"{yr_data['annualized_spent_pace']:,.0f}"),
+                    p["primary"],
+                )
+            else:
+                y_ins2 = (t("ins_no_expenses"), p["muted"])
+
+            pk = yr_data["peak_month"]
+            lo = yr_data["lowest_month"]
+            if pk is not None and lo is not None and pk[0] != lo[0]:
+                y_ins3 = (
+                    t("ins_yr_extremes_val", hi_m=month_names[pk[0] - 1], cur=cur, hi=f"{pk[1]:,.0f}", lo_m=month_names[lo[0] - 1], lo=f"{lo[1]:,.0f}"),
+                    p["warning"],
+                )
+            elif pk is not None:
+                y_ins3 = (t("ins_yr_extremes_single", hi_m=month_names[pk[0] - 1], cur=cur, hi=f"{pk[1]:,.0f}"), p["primary"])
+            else:
+                y_ins3 = (t("ins_na"), p["muted"])
+
+            if cat_totals and tot_spent > 0:
+                tc, ta = max(cat_totals.items(), key=lambda kv: kv[1])
+                y_ins4 = (
+                    t("ins_yr_top_cat_val", cat=tr_category(lang, tc), cur=cur, amt=f"{ta:,.0f}", pct=f"{(ta / tot_spent) * 100:.0f}", per_mo=f"{ta / denom_mo:,.0f}"),
+                    p["primary"],
+                )
+            else:
+                y_ins4 = (t("ins_no_expenses"), p["muted"])
+
+            if tot_spent > 0:
+                ep = (yr_data["total_essential"] / tot_spent) * 100.0
+                wp = (yr_data["total_wants"] / tot_spent) * 100.0
+                y_ins5 = (
+                    t("ins_yr_ratio_val", ess=f"{ep:.0f}", want=f"{wp:.0f}", cur=cur, want_amt=f"{yr_data['total_wants']:,.0f}"),
+                    p["success"] if wp <= 25 else p["warning"],
+                )
+            else:
+                y_ins5 = (t("ins_na"), p["muted"])
+
+            tot_res = yr_data["total_resisted"]
+            tot_w = yr_data["total_wants"]
+            if tot_w + tot_res > 0:
+                rr = (tot_res / (tot_w + tot_res)) * 100.0
+                y_ins6 = (
+                    t("ins_yr_impulse_val", rate=f"{rr:.0f}", cur=cur, res=f"{tot_res:,.0f}", sign=v_sign, vault=f"{abs(v_net):,.0f}"),
+                    p["success"] if rr >= 50 or v_net > 0 else p["warning"],
+                )
+            elif v_net != 0:
+                y_ins6 = (
+                    t("ins_yr_impulse_vault_only", sign=v_sign, cur=cur, vault=f"{abs(v_net):,.0f}", year=yr),
+                    "#14B8A6" if v_net > 0 else p["danger"],
+                )
+            else:
+                y_ins6 = (t("ins_resist_empty"), p["muted"])
+
+            yr_insights_block = ft.Column(
+                [
+                    ft.Text(t("ana_yr_insights_header", year=yr), size=15, weight=ft.FontWeight.BOLD, color=p["text"]),
+                    ins_card(t("ins_yr_rate_title"), y_ins1, "#10B981"),
+                    ins_card(t("ins_yr_avg_title"), y_ins2, "#6366F1"),
+                    ins_card(t("ins_yr_extremes_title"), y_ins3, "#F59E0B"),
+                    ins_card(t("ins_yr_top_cat_title"), y_ins4, "#0EA5E9"),
+                    ins_card(t("ins_yr_ratio_title"), y_ins5, "#8B5CF6"),
+                    ins_card(t("ins_yr_impulse_title", year=yr), y_ins6, "#14B8A6"),
+                ],
+                spacing=8,
+            )
+
+            return ft.Column(
+                [year_stepper_bar, yr_kpi_card, trend_card, yr_cat_card, yr_mix_card, yr_insights_block, ft.Container(height=28)],
+                scroll=ft.ScrollMode.ADAPTIVE,
+                expand=True,
+                spacing=12,
+            )
+
+        # --- This Month Mode (existing period analytics + top toggle bar) ---
+        month_toggle_card = make_card(
+            padding=ft.Padding(10, 8, 10, 8),
+            radius=14,
+            content=scope_toggle_row,
+        )
+
+        s = data_mgr.compute_summary()
+
+        total_spent = s["total_spent"]
+        essential_total = s["needs_spent"]
+        want_total = s["wants_spent"]
+        resisted_total = s["total_resisted"]
+        want_limit = s["want_limit"]
+        salary = float(s.get("effective_income", s["salary"]))
+        remaining = s["remaining_salary"]
+        days_left = s["days_left"]
+        cat_totals = s["category_totals"]
+        want_by_cat = s["want_by_category"]
+
+        # Chart 1: Spending by Category
+        if not cat_totals or total_spent <= 0:
+            cat_body: ft.Control = ft.Container(
+                padding=20,
+                alignment=ft.Alignment.CENTER,
+                content=ft.Column(
+                    [ft.Icon(ft.Icons.PIE_CHART_OUTLINE, size=42, color=p["muted"]), ft.Text(t("chart_no_data"), color=p["muted"], size=13)],
+                    horizontal_alignment=ft.CrossAxisAlignment.CENTER,
+                    spacing=6,
+                ),
+            )
+        else:
+            sorted_cats = sorted(cat_totals.items(), key=lambda kv: kv[1], reverse=True)
+            segs_m: List[ft.Control] = []
+            rows_m: List[ft.Control] = []
+            for cat, amt in sorted_cats:
+                pct = (amt / total_spent) * 100.0
+                cc = CATEGORY_COLORS.get(cat, "#64748B")
+                segs_m.append(ft.Container(bgcolor=cc, expand=max(1, int(pct * 10)), height=18))
+                rows_m.append(
+                    ft.Row(
+                        [
+                            ft.Container(
+                                content=ft.Icon(CATEGORY_ICONS.get(cat, ft.Icons.CATEGORY), size=16, color=cc),
+                                bgcolor=ft.Colors.with_opacity(0.14, cc),
+                                border_radius=8,
+                                width=30,
+                                height=30,
+                                alignment=ft.Alignment.CENTER,
+                            ),
+                            ft.Column(
+                                [
+                                    ft.Row(
+                                        [
+                                            ft.Text(tr_category(lang, cat), size=13, weight=ft.FontWeight.W_600, color=p["text"], expand=True),
+                                            ft.Text(f"{fmt_money(amt)} ({pct:.0f}%)", size=13, weight=ft.FontWeight.BOLD, color=p["text"]),
+                                        ],
+                                    ),
+                                    ft.ProgressBar(value=pct / 100.0, color=cc, bgcolor=p["progress_track"], height=6, border_radius=3),
+                                ],
+                                expand=True,
+                                spacing=4,
+                            ),
+                        ],
+                        spacing=10,
+                        vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                    )
+                )
+            cat_body = ft.Column(
+                [
+                    ft.Row(
+                        [
+                            ft.Text(t("chart_total_spent"), size=12, color=p["muted"]),
+                            ft.Text(fmt_money(total_spent), size=18, weight=ft.FontWeight.BOLD, color=p["text"]),
+                        ],
+                        alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
+                    ),
+                    ft.Container(content=ft.Row(segs_m, spacing=2), border_radius=9, clip_behavior=ft.ClipBehavior.HARD_EDGE),
+                    ft.Column(rows_m, spacing=10),
+                ],
+                spacing=12,
+            )
+
+        cat_card = make_card(
+            padding=16,
+            radius=18,
+            content=ft.Column(
+                [ft.Text(t("chart_cat_title", month=data_mgr.format_period(compact=True)), size=15, weight=ft.FontWeight.BOLD, color=p["text"]), cat_body],
+                spacing=10,
+            ),
+        )
+
+        # Chart 2: Need vs. Want vs. Resisted
+        nwr_max = max(essential_total, want_total, resisted_total, want_limit, 1.0)
+        nwr_rows: List[ft.Control] = [
+            ft.Text(t("chart_nwr_title"), size=15, weight=ft.FontWeight.BOLD, color=p["text"]),
+            build_bar_row(t("chart_lbl_essential"), essential_total, nwr_max, "#6366F1", decimals=0),
+            build_bar_row(t("chart_lbl_unnecessary"), want_total, nwr_max, "#F59E0B", decimals=0),
+            build_bar_row(t("chart_lbl_resisted"), resisted_total, nwr_max, "#10B981", decimals=0),
+        ]
+        if want_limit > 0:
+            nwr_rows.append(ft.Text(f"⚑ {t('chart_want_cap', cur=cur, cap=f'{want_limit:,.0f}')}", size=12, weight=ft.FontWeight.W_600, color="#F43F5E"))
+        nwr_card = make_card(padding=16, radius=18, content=ft.Column(nwr_rows, spacing=10))
+
+        # Chart 3: Monthly Cashflow Overview
+        cf_max = max(remaining, s["bills_total"], s["everyday_essential"], s["everyday_want"], s["net_savings"], 1.0)
+        cf_card = make_card(
+            padding=16,
+            radius=18,
+            content=ft.Column(
+                [
+                    ft.Text(t("chart_cf_title"), size=15, weight=ft.FontWeight.BOLD, color=p["text"]),
+                    build_bar_row(t("chart_cf_remaining"), remaining, cf_max, "#10B981"),
+                    build_bar_row(t("chart_cf_bills"), s["bills_total"], cf_max, "#6366F1"),
+                    build_bar_row(t("chart_cf_day_need"), s["everyday_essential"], cf_max, "#0EA5E9"),
+                    build_bar_row(t("chart_cf_day_want"), s["everyday_want"], cf_max, "#F59E0B"),
+                    build_bar_row(t("chart_cf_savings"), s["net_savings"], cf_max, "#8B5CF6"),
+                ],
+                spacing=10,
+            ),
+        )
+
+        # 6 Smart Insights (exact formulas from budget_app.py)
+        if cat_totals and total_spent > 0:
+            tc, ta = max(cat_totals.items(), key=lambda kv: kv[1])
+            ins1 = (f"{tr_category(lang, tc)}: {fmt_money(ta)} ({ta / total_spent * 100:.1f}%)", p["primary"])
+        else:
+            ins1 = (t("ins_no_expenses"), p["muted"])
+
+        if want_by_cat and want_total > 0:
+            twc, twa = max(want_by_cat.items(), key=lambda kv: kv[1])
+            ins2 = (t("ins_top_want_val", cat=tr_category(lang, twc), cur=cur, amount=f"{twa:,.2f}", pct=f"{twa / want_total * 100:.0f}"), p["warning"])
+        else:
+            ins2 = (t("ins_zero_want"), p["success"])
+
+        tot_imp = want_total + resisted_total
+        if tot_imp > 0:
+            rr = (resisted_total / tot_imp) * 100.0
+            ins3 = (t("ins_resist_val", rate=f"{rr:.0f}", cur=cur, saved=f"{resisted_total:,.2f}"), p["success"] if rr >= 50 else p["warning"])
+        else:
+            ins3 = (t("ins_resist_empty"), p["muted"])
+
+        if total_spent > 0:
+            ep, wp = essential_total / total_spent * 100.0, want_total / total_spent * 100.0
+            ins4 = (t("ins_ratio_val", ess=f"{ep:.0f}", want=f"{wp:.0f}"), p["success"] if wp <= 25 else p["warning"])
+        else:
+            ins4 = (t("ins_na"), p["muted"])
+
+        ins5 = (
+            (t("ins_avg_val", cur=cur, avg=f"{total_spent / len(data_mgr.entries):,.2f}", count=len(data_mgr.entries)), p["primary"])
+            if data_mgr.entries
+            else (t("ins_na"), p["muted"])
+        )
+
+        if salary > 0:
+            ins6 = (
+                (t("ins_daily_ok", cur=cur, daily=f"{remaining / days_left:,.2f}", days=days_left), p["success"])
+                if remaining >= 0
+                else (t("ins_daily_over", cur=cur, over=f"{abs(remaining):,.2f}"), p["danger"])
+            )
+        else:
+            ins6 = (t("ins_daily_unset"), p["muted"])
+
+        insights_block = ft.Column(
+            [
+                ft.Text(t("insights_header"), size=15, weight=ft.FontWeight.BOLD, color=p["text"]),
+                ins_card(t("ins_top_cat_title"), ins1, "#6366F1"),
+                ins_card(t("ins_top_want_title"), ins2, "#F59E0B"),
+                ins_card(t("ins_resist_title"), ins3, "#10B981"),
+                ins_card(t("ins_ratio_title"), ins4, "#0EA5E9"),
+                ins_card(t("ins_avg_title"), ins5, "#8B5CF6"),
+                ins_card(t("ins_daily_title"), ins6, "#14B8A6"),
+            ],
+            spacing=8,
+        )
+
+        return ft.Column(
+            [month_toggle_card, cat_card, nwr_card, cf_card, insights_block, ft.Container(height=28)],
+            scroll=ft.ScrollMode.ADAPTIVE,
+            expand=True,
+            spacing=12,
+        )
+
+    # -----------------------------------------------------------------------
+    # Action Handlers & Mobile Bottom Sheets (Add/Edit/Mindful/Settings/etc.)
+    # -----------------------------------------------------------------------
+
+    def on_toggle_paid(entry_id: int):
+        updated = data_mgr.toggle_recurring_entry_paid(entry_id)
+        if updated:
+            show_toast(
+                t("toast_rec_paid", desc=updated.get("description", ""))
+                if updated.get("paid")
+                else t("toast_rec_unpaid", desc=updated.get("description", "")),
+                kind="ok" if updated.get("paid") else "info",
+            )
+            refresh_all()
+
+    def on_manual_sync_recurring():
+        if data_mgr.view_mode:
+            return
+        added = data_mgr.sync_recurring_bills_for_current_month(force_restore_dismissed=True)
+        show_toast(
+            t("toast_rec_synced", month=data_mgr.format_period(data_mgr.current_month, compact=True), added=added),
+            kind="ok",
+        )
+        refresh_all()
+
+    def confirm_delete_entry(item: Dict[str, Any]):
+        p = pal()
+        cur = data_mgr.currency
+
+        def do_delete(e):
+            deleted = data_mgr.delete_entry(item["id"])
+            page.pop_dialog()
+            if deleted:
+                show_toast(t("toast_entry_deleted", desc=deleted.get("description", "")), kind="warn")
+                refresh_all()
+
+        dlg = ft.AlertDialog(
+            title=ft.Text(t("dlg_del_confirm_title"), color=p["text"]),
+            bgcolor=p["surface"],
+            content=ft.Text(t("dlg_del_entry_msg", desc=item.get("description", ""), cur=cur, price=f"{float(item.get('price', 0.0)):,.2f}"), color=p["text"]),
+            actions=[
+                ft.TextButton(content=ft.Text(t("mc_btn_cancel")), on_click=lambda e: page.pop_dialog()),
+                ft.FilledButton(content=ft.Text("✕"), bgcolor=p["danger"], color="#FFFFFF", on_click=do_delete),
+            ],
+        )
+        page.show_dialog(dlg)
+
+    def run_daily_budget_check(desc: str, price: float, on_confirm: Callable[[], None], exclude_entry_id: Optional[int] = None):
+        if data_mgr.view_mode or data_mgr.get_effective_income() <= 0:
+            on_confirm()
+            return
+        stats = data_mgr.calculate_daily_budget(exclude_entry_id=exclude_entry_id)
+        daily = stats["daily_budget"]
+        if price <= daily + 1e-9:
+            on_confirm()
+            return
+
+        p = pal()
+        cur = data_mgr.currency
+        safe_daily = max(0.0, daily)
+        over_by = price - safe_daily
+        days_left = stats["days_left"]
+        new_rem = stats["remaining"] - price
+        new_daily = max(0.0, new_rem / days_left)
+
+        msg = t(
+            "dlg_daily_over_msg",
+            desc=desc,
+            cur=cur,
+            price=f"{price:,.2f}",
+            daily=f"{safe_daily:,.2f}",
+            over=f"{over_by:,.2f}",
+            new_rem=f"{new_rem:,.2f}",
+            days=days_left,
+            new_daily=f"{new_daily:,.2f}",
+        )
+
+        def proceed(e):
+            page.pop_dialog()
+            on_confirm()
+
+        dlg = ft.AlertDialog(
+            title=ft.Text(t("dlg_daily_over_title"), color=p["warning"], weight=ft.FontWeight.BOLD),
+            bgcolor=p["surface"],
+            content=ft.Text(msg, color=p["text"], size=13),
+            actions=[
+                ft.TextButton(content=ft.Text(t("mc_btn_cancel")), on_click=lambda e: page.pop_dialog()),
+                ft.FilledButton(content=ft.Text(t("mc_btn_buy")), bgcolor=p["warning_btn"], color="#FFFFFF", on_click=proceed),
+            ],
+        )
+        page.show_dialog(dlg)
+
+    def open_mindful_check_sheet(entry_data: Dict[str, Any]):
+        """Clean mobile Mindful Pause bottom sheet (work hours + want cap + 4 actions)."""
+        p = pal()
+        lang = data_mgr.language
+        cur = data_mgr.currency
+        desc = entry_data["description"]
+        price = float(entry_data["price"])
+        cat = entry_data["category"]
+        entry_type = entry_data["type"]
+
+        want_spent = sum(float(e.get("price", 0.0)) for e in data_mgr.entries if e.get("necessity") == "Unnecessary")
+        projected_want = want_spent + price
+
+        lines: List[ft.Control] = [
+            make_pill(t("mc_badge").strip(), p["badge_want_bg"], p["badge_want_fg"]),
+            ft.Text(t("mc_prompt", cur=cur, price=f"{price:,.2f}"), size=13, color=p["muted"]),
+            ft.Text(f"“{desc}” • {tr_category(lang, cat)}", size=18, weight=ft.FontWeight.BOLD, color=p["text"]),
+        ]
+
+        if data_mgr.salary > 0:
+            hours_base = data_mgr.work_hours_per_month if data_mgr.work_hours_per_month > 0 else WORK_HOURS_PER_MONTH
+            hourly = data_mgr.salary / hours_base
+            lines.append(
+                make_card(
+                    padding=10,
+                    radius=10,
+                    bgcolor=p["surface_alt"],
+                    content=ft.Text(
+                        t("mc_work_time", hrs=f"{price / hourly:.1f}", pct=f"{(price / data_mgr.salary) * 100:.1f}"),
+                        size=13,
+                        color=p["text"],
+                        weight=ft.FontWeight.W_500,
+                    ),
+                )
+            )
+
+        if data_mgr.want_limit > 0:
+            if projected_want > data_mgr.want_limit:
+                lines.append(
+                    ft.Text(
+                        t("mc_want_over", cur=cur, cap=f"{data_mgr.want_limit:,.2f}", over=f"{projected_want - data_mgr.want_limit:,.2f}"),
+                        size=13,
+                        color=p["danger"],
+                        weight=ft.FontWeight.BOLD,
+                    )
+                )
+            else:
+                lines.append(
+                    ft.Text(
+                        t("mc_want_after", cur=cur, proj=f"{projected_want:,.2f}", cap=f"{data_mgr.want_limit:,.2f}", pct=f"{(projected_want / data_mgr.want_limit) * 100:.0f}"),
+                        size=13,
+                        color=p["warning"],
+                    )
+                )
+        else:
+            lines.append(ft.Text(t("mc_want_total", cur=cur, proj=f"{projected_want:,.2f}"), size=13, color=p["muted"]))
+
+        lines.append(ft.Text(t("mc_question"), size=13, italic=True, color=p["text"]))
+
+        def choose_wait(e):
+            page.pop_dialog()
+            data_mgr.add_wishlist_item({"description": desc, "price": price, "category": cat, "cooldown_hours": 48})
+            show_toast(t("toast_wish_48h", desc=desc), kind="info")
+            refresh_all()
+
+        def choose_resist(e):
+            page.pop_dialog()
+            data_mgr.log_resisted_impulse(desc, price, cat)
+            show_toast(t("toast_resisted", desc=desc, cur=cur, price=f"{price:,.2f}"), kind="ok")
+            refresh_all()
+
+        def choose_buy(e):
+            page.pop_dialog()
+
+            def commit():
+                data_mgr.add_entry(entry_data)
+                show_toast(t("toast_entry_added", desc=desc, cur=cur, price=f"{price:,.2f}"), kind="ok")
+                refresh_all()
+
+            if entry_type != "Monthly Bill":
+                run_daily_budget_check(desc, price, commit)
+            else:
+                commit()
+
+        lines.extend([
+            ft.FilledButton(content=ft.Text(t("mc_btn_wait"), size=13, weight=ft.FontWeight.W_600), bgcolor=p["primary"], color=contrast_text_for_bg(p["primary"]), height=46, on_click=choose_wait),
+            ft.FilledButton(content=ft.Text(t("mc_btn_resist"), size=13, weight=ft.FontWeight.W_600), bgcolor=p["success"], color="#FFFFFF", height=46, on_click=choose_resist),
+            ft.OutlinedButton(content=ft.Text(t("mc_btn_buy"), size=13, color=p["warning"]), height=44, on_click=choose_buy),
+            ft.TextButton(content=ft.Text(t("mc_btn_cancel"), size=13, color=p["muted"]), on_click=lambda e: page.pop_dialog()),
+        ])
+        open_sheet(ft.Column(lines, spacing=10, tight=True, horizontal_alignment=ft.CrossAxisAlignment.STRETCH))
+
+    def open_transaction_sheet(prefill: Optional[Dict[str, Any]] = None, edit_item: Optional[Dict[str, Any]] = None):
+        """Fast 3-second mobile Add/Edit Expense bottom sheet."""
+        if data_mgr.view_mode:
+            return
+        p = pal()
+        lang = data_mgr.language
+        cur = data_mgr.currency
+        is_edit = edit_item is not None
+        initial = edit_item or prefill or {}
+
+        init_price = float(initial.get("price", 0.0)) if "price" in initial else 0.0
+        price_in = ft.TextField(
+            label=t("ph_price", cur=cur),
+            value=f"{init_price:.2f}" if init_price > 0 else "",
+            keyboard_type=ft.KeyboardType.NUMBER,
+            text_style=ft.TextStyle(size=22, weight=ft.FontWeight.BOLD),
+            autofocus=not is_edit,
+        )
+        desc_in = ft.TextField(
+            label=t("csv_desc"),
+            hint_text=t("ph_desc"),
+            value=initial.get("description", ""),
+        )
+        cat_dd = ft.Dropdown(
+            label=t("csv_cat"),
+            value=initial.get("category", "Food") if initial.get("category") in CATEGORIES else "Other",
+            options=[ft.DropdownOption(key=c, text=tr_category(lang, c)) for c in CATEGORIES],
+        )
+        nec_seg = ft.SegmentedButton(
+            segments=[
+                ft.Segment(value="Essential", label=ft.Text(tr_necessity(lang, "Essential"), size=12)),
+                ft.Segment(value="Unnecessary", label=ft.Text(tr_necessity(lang, "Unnecessary"), size=12)),
+            ],
+            selected=[initial.get("necessity", "Essential")],
+        )
+        type_seg = ft.SegmentedButton(
+            segments=[
+                ft.Segment(value="Everyday Expense", label=ft.Text(tr_type(lang, "Everyday Expense"), size=12)),
+                ft.Segment(value="Monthly Bill", label=ft.Text(tr_type(lang, "Monthly Bill"), size=12)),
+            ],
+            selected=[initial.get("type", "Everyday Expense")],
+        )
+        date_in = make_date_field(
+            label=t("csv_date"),
+            placeholder=t("ph_date"),
+            value=initial.get("date", date.today().isoformat()),
+        )
+        comment_in = ft.TextField(label=t("csv_comment"), hint_text=t("ph_comment"), value=initial.get("comment", ""), dense=True)
+
+        def save(e):
+            try:
+                price = float((price_in.value or "").replace(",", "."))
+                if price <= 0:
+                    raise ValueError
+            except (ValueError, TypeError):
+                price_in.error = t("dlg_invalid_price_pos")
+                page.update()
+                return
+            price_in.error = None
+
+            desc = (desc_in.value or "").strip()
+            if not desc:
+                desc_in.error = t("dlg_missing_desc_entry")
+                page.update()
+                return
+            desc_in.error = None
+
+            d_val = (date_in.value or "").strip()
+            if not validate_iso_date(d_val):
+                date_in.error = t("dlg_invalid_date_msg")
+                page.update()
+                return
+            date_in.error = None
+
+            sel_type = list(type_seg.selected)[0] if type_seg.selected else "Everyday Expense"
+            sel_nec = list(nec_seg.selected)[0] if nec_seg.selected else "Essential"
+            entry_data = {
+                "date": d_val,
+                "description": desc,
+                "price": price,
+                "category": cat_dd.value or "Other",
+                "type": sel_type,
+                "necessity": sel_nec,
+                "comment": (comment_in.value or "").strip(),
+            }
+            page.pop_dialog()
+
+            if is_edit and edit_item is not None:
+                old_p = float(edit_item.get("price", 0.0))
+
+                def commit_edit():
+                    data_mgr.update_entry(edit_item["id"], entry_data)
+                    show_toast(t("toast_entry_updated", desc=desc, cur=cur, price=f"{price:,.2f}"), kind="ok")
+                    refresh_all()
+
+                if sel_type != "Monthly Bill" and price > old_p:
+                    run_daily_budget_check(desc, price, commit_edit, exclude_entry_id=edit_item["id"])
+                else:
+                    commit_edit()
+                return
+
+            if sel_nec == "Unnecessary" and data_mgr.mindful_check:
+                open_mindful_check_sheet(entry_data)
+                return
+
+            def commit_add():
+                data_mgr.add_entry(entry_data)
+                show_toast(t("toast_entry_added", desc=desc, cur=cur, price=f"{price:,.2f}"), kind="ok")
+                refresh_all()
+
+            if sel_type != "Monthly Bill":
+                run_daily_budget_check(desc, price, commit_add)
+            else:
+                commit_add()
+
+        def send_wishlist(e):
+            desc = (desc_in.value or "").strip()
+            if not desc:
+                desc_in.error = t("dlg_missing_desc_wish")
+                page.update()
+                return
+            try:
+                price = float((price_in.value or "").replace(",", "."))
+                if price <= 0:
+                    raise ValueError
+            except (ValueError, TypeError):
+                price_in.error = t("dlg_invalid_price_wish")
+                page.update()
+                return
+            data_mgr.add_wishlist_item({"description": desc, "price": price, "category": cat_dd.value or "Shopping", "cooldown_hours": 48})
+            page.pop_dialog()
+            show_toast(t("toast_wish_48h_price", desc=desc, cur=cur, price=f"{price:,.2f}"), kind="info")
+            refresh_all()
+
+        def save_preset(e):
+            desc = (desc_in.value or "").strip()
+            if not desc:
+                desc_in.error = t("dlg_missing_desc_preset")
+                page.update()
+                return
+            raw_p = (price_in.value or "").strip().replace(",", ".")
+            try:
+                price = 0.0 if not raw_p else float(raw_p)
+                if price < 0:
+                    raise ValueError
+            except ValueError:
+                price_in.error = t("dlg_invalid_price_nonneg")
+                page.update()
+                return
+            sel_type = list(type_seg.selected)[0] if type_seg.selected else "Everyday Expense"
+            sel_nec = list(nec_seg.selected)[0] if nec_seg.selected else "Unnecessary"
+            data_mgr.save_form_as_preset(desc, price, cat_dd.value or "Other", sel_type, sel_nec)
+            show_toast(t("toast_preset_saved", desc=desc), kind="ok")
+            refresh_all()
+
+        controls: List[ft.Control] = [
+            ft.Text(
+                t("form_edit_entry", desc=edit_item.get("description", "")) if is_edit and edit_item else t("form_add_entry"),
+                size=18,
+                weight=ft.FontWeight.BOLD,
+                color=p["text"],
+            ),
+            price_in,
+            desc_in,
+            cat_dd,
+            nec_seg,
+            type_seg,
+            date_in.control,
+            comment_in,
+            ft.FilledButton(
+                content=ft.Text(t("btn_save_changes") if is_edit else t("btn_add_entry"), size=14, weight=ft.FontWeight.W_600),
+                bgcolor=p["primary"],
+                color=contrast_text_for_bg(p["primary"]),
+                height=48,
+                on_click=save,
+            ),
+        ]
+        if not is_edit:
+            controls.append(
+                ft.Row(
+                    [
+                        ft.OutlinedButton(content=ft.Text(t("btn_wait_48h"), size=12), on_click=send_wishlist, expand=True),
+                        ft.OutlinedButton(content=ft.Text(t("btn_save_preset"), size=12), on_click=save_preset, expand=True),
+                    ],
+                    spacing=8,
+                )
+            )
+        open_sheet(ft.Column(controls, scroll=ft.ScrollMode.ADAPTIVE, spacing=10, tight=True, horizontal_alignment=ft.CrossAxisAlignment.STRETCH))
+
+    # --- Recurring Bill Sheet ---
+
+    def open_recurring_sheet(edit_bill: Optional[Dict[str, Any]] = None):
+        if data_mgr.view_mode:
+            return
+        p = pal()
+        lang = data_mgr.language
+        cur = data_mgr.currency
+        is_edit = edit_bill is not None
+        initial = edit_bill or {}
+
+        desc_in = ft.TextField(label=t("csv_desc"), hint_text=t("ph_rec_desc"), value=initial.get("description", ""), autofocus=not is_edit)
+        price_in = ft.TextField(
+            label=t("ph_rec_price", cur=cur),
+            value=f"{float(initial['price']):.2f}" if "price" in initial else "",
+            keyboard_type=ft.KeyboardType.NUMBER,
+        )
+        cat_dd = ft.Dropdown(
+            label=t("csv_cat"),
+            value=initial.get("category", "Housing") if initial.get("category") in CATEGORIES else "Housing",
+            options=[ft.DropdownOption(key=c, text=tr_category(lang, c)) for c in CATEGORIES],
+        )
+        nec_seg = ft.SegmentedButton(
+            segments=[
+                ft.Segment(value="Essential", label=ft.Text(tr_necessity(lang, "Essential"), size=12)),
+                ft.Segment(value="Unnecessary", label=ft.Text(tr_necessity(lang, "Unnecessary"), size=12)),
+            ],
+            selected=[initial.get("necessity", "Essential")],
+        )
+        init_group = str(initial.get("group", "") or "").strip()
+        group_options = [ft.DropdownOption(key="", text=t("rec_group_none"))] + [
+            ft.DropdownOption(key=g, text=f"📁 {g}") for g in data_mgr.recurring_groups
+        ]
+        if init_group and init_group not in data_mgr.recurring_groups:
+            group_options.append(ft.DropdownOption(key=init_group, text=f"📁 {init_group}"))
+        group_dd = ft.Dropdown(
+            label=t("lbl_rec_group"),
+            value=init_group,
+            options=group_options,
+            dense=True,
+        )
+        new_group_in = ft.TextField(
+            hint_text=t("rg_ph_new_inline"),
+            dense=True,
+        )
+        start_in = make_date_field(
+            label=t("lbl_start_date"),
+            placeholder=t("ph_date"),
+            value=initial.get("start_date", date.today().isoformat()),
+        )
+        end_in = make_date_field(
+            label=t("lbl_end_date"),
+            placeholder=t("ph_ongoing"),
+            value=initial.get("end_date", ""),
+            allow_clear=True,
+        )
+        comment_in = ft.TextField(label=t("csv_comment"), hint_text=t("ph_comment"), value=initial.get("comment", ""), dense=True)
+
+        def save(e):
+            desc = (desc_in.value or "").strip()
+            if not desc:
+                desc_in.error = t("dlg_missing_bill_msg")
+                page.update()
+                return
+            desc_in.error = None
+
+            try:
+                price = float((price_in.value or "").replace(",", "."))
+                if price <= 0:
+                    raise ValueError
+            except (ValueError, TypeError):
+                price_in.error = t("dlg_invalid_amount_msg")
+                page.update()
+                return
+            price_in.error = None
+
+            start_s = (start_in.value or "").strip()
+            start_dt = parse_iso_date(start_s)
+            if start_dt is None:
+                start_in.error = t("dlg_invalid_start_msg")
+                page.update()
+                return
+            start_in.error = None
+
+            end_s = (end_in.value or "").strip()
+            if end_s:
+                end_dt = parse_iso_date(end_s)
+                if end_dt is None:
+                    end_in.error = t("dlg_invalid_end_msg")
+                    page.update()
+                    return
+                if end_dt < start_dt:
+                    end_in.error = t("dlg_invalid_range_msg")
+                    page.update()
+                    return
+            end_in.error = None
+
+            typed_grp = (new_group_in.value or "").strip()
+            selected_grp = typed_grp if typed_grp else (group_dd.value or "").strip()
+            if selected_grp == UNGROUPED_REC_GROUP_KEY:
+                selected_grp = ""
+
+            payload = {
+                "description": desc,
+                "price": price,
+                "category": cat_dd.value or "Housing",
+                "necessity": list(nec_seg.selected)[0] if nec_seg.selected else "Essential",
+                "start_date": start_s,
+                "end_date": end_s,
+                "comment": (comment_in.value or "").strip(),
+                "group": selected_grp,
+            }
+            if is_edit and edit_bill is not None:
+                data_mgr.update_recurring_bill(edit_bill["id"], payload)
+            else:
+                data_mgr.add_recurring_bill(payload)
+            page.pop_dialog()
+            show_toast(t("toast_rec_saved", desc=desc), kind="ok")
+            refresh_all()
+
+        open_sheet(
+            ft.Column(
+                [
+                    ft.Text(
+                        t("rec_form_edit", desc=edit_bill.get("description", "")) if is_edit and edit_bill else t("rec_form_add"),
+                        size=18,
+                        weight=ft.FontWeight.BOLD,
+                        color=p["text"],
+                    ),
+                    desc_in,
+                    price_in,
+                    cat_dd,
+                    nec_seg,
+                    group_dd,
+                    new_group_in,
+                    ft.Row(
+                        [
+                            ft.Container(content=start_in.control, expand=True),
+                            ft.Container(content=end_in.control, expand=True),
+                        ],
+                        spacing=8,
+                        vertical_alignment=ft.CrossAxisAlignment.START,
+                    ),
+                    comment_in,
+                    ft.FilledButton(
+                        content=ft.Text(t("btn_save_rec") if is_edit else t("btn_add_rec"), size=14, weight=ft.FontWeight.W_600),
+                        bgcolor=p["primary"],
+                        color=contrast_text_for_bg(p["primary"]),
+                        height=48,
+                        on_click=save,
+                    ),
+                ],
+                scroll=ft.ScrollMode.ADAPTIVE,
+                spacing=10,
+                tight=True,
+                horizontal_alignment=ft.CrossAxisAlignment.STRETCH,
+            )
+        )
+
+    def open_recurring_groups_sheet():
+        if data_mgr.view_mode:
+            return
+        p = pal()
+        editing_name = [None]
+        name_in = ft.TextField(hint_text=t("rg_ph_name"), dense=True, expand=True)
+        save_btn_txt = ft.Text(t("rg_btn_add"), size=13, weight=ft.FontWeight.W_600)
+        cancel_btn = ft.OutlinedButton(
+            content=ft.Text(t("rg_btn_cancel"), size=12),
+            height=40,
+            visible=False,
+        )
+        list_col = ft.Column(spacing=8)
+
+        def reset_form():
+            editing_name[0] = None
+            name_in.value = ""
+            name_in.error = None
+            save_btn_txt.value = t("rg_btn_add")
+            cancel_btn.visible = False
+
+        def on_cancel(e):
+            reset_form()
+            page.update()
+
+        cancel_btn.on_click = on_cancel
+
+        def start_rename(gname: str):
+            editing_name[0] = gname
+            name_in.value = gname
+            name_in.error = None
+            save_btn_txt.value = t("rg_btn_save")
+            cancel_btn.visible = True
+            page.update()
+
+        def confirm_delete_group(gname: str):
+            def do_del(e):
+                if editing_name[0] == gname:
+                    reset_form()
+                data_mgr.delete_recurring_group(gname)
+                page.pop_dialog()
+                show_toast(t("toast_rg_deleted", name=gname), kind="warn")
+                refresh_all()
+                open_recurring_groups_sheet()
+
+            dlg = ft.AlertDialog(
+                modal=True,
+                title=ft.Text(t("dlg_rg_del_title"), weight=ft.FontWeight.BOLD),
+                content=ft.Text(t("dlg_rg_del_msg", name=gname), size=13),
+                actions=[
+                    ft.TextButton(content=ft.Text(mt("cancel")), on_click=lambda e: page.pop_dialog()),
+                    ft.FilledButton(
+                        content=ft.Text(mt("delete"), color="#FFFFFF"),
+                        bgcolor=p["danger"],
+                        on_click=do_del,
+                    ),
+                ],
+            )
+            page.show_dialog(dlg)
+
+        def rebuild_group_rows(apply_scale: bool = False):
+            rows: List[ft.Control] = []
+            if not data_mgr.recurring_groups:
+                rows.append(
+                    make_card(
+                        padding=18,
+                        radius=12,
+                        bgcolor=p["surface_alt"],
+                        content=ft.Text(
+                            t("rg_empty"),
+                            size=12,
+                            color=p["muted"],
+                            text_align=ft.TextAlign.CENTER,
+                        ),
+                    )
+                )
+            else:
+                for gname in data_mgr.recurring_groups:
+                    cnt = data_mgr.count_bills_in_group(gname)
+                    cnt_txt = t("rg_bills_count_1") if cnt == 1 else t("rg_bills_count", count=cnt)
+                    rows.append(
+                        make_card(
+                            padding=ft.Padding(12, 8, 8, 8),
+                            radius=12,
+                            bgcolor=p["surface_alt"],
+                            content=ft.Row(
+                                [
+                                    ft.Text(
+                                        f"📁 {gname}",
+                                        size=14,
+                                        weight=ft.FontWeight.W_600,
+                                        color=p["text"],
+                                        max_lines=1,
+                                        overflow=ft.TextOverflow.ELLIPSIS,
+                                        expand=True,
+                                    ),
+                                    make_pill(cnt_txt, p["badge_rec_bg"], p["badge_rec_fg"]),
+                                    ft.IconButton(
+                                        icon=ft.Icons.EDIT_OUTLINED,
+                                        icon_size=18,
+                                        icon_color=p["muted"],
+                                        on_click=lambda e, n=gname: start_rename(n),
+                                    ),
+                                    ft.IconButton(
+                                        icon=ft.Icons.DELETE_OUTLINE,
+                                        icon_size=18,
+                                        icon_color=p["danger"],
+                                        on_click=lambda e, n=gname: confirm_delete_group(n),
+                                    ),
+                                ],
+                                spacing=4,
+                                vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                            ),
+                        )
+                    )
+            if apply_scale:
+                for r in rows:
+                    scale_control_tree(r)
+            list_col.controls = rows
+
+        def on_save(e):
+            val = (name_in.value or "").strip()
+            if not val or val == UNGROUPED_REC_GROUP_KEY:
+                name_in.error = t("dlg_rg_missing_msg")
+                page.update()
+                return
+            if editing_name[0] is not None:
+                ok = data_mgr.rename_recurring_group(editing_name[0], val)
+                if not ok:
+                    name_in.error = t("dlg_rg_dup_msg", name=val)
+                    page.update()
+                    return
+                show_toast(t("toast_rg_renamed", name=val), kind="ok")
+            else:
+                ok = data_mgr.add_recurring_group(val)
+                if not ok:
+                    name_in.error = t("dlg_rg_dup_msg", name=val)
+                    page.update()
+                    return
+                show_toast(t("toast_rg_added", name=val), kind="ok")
+            reset_form()
+            rebuild_group_rows(apply_scale=True)
+            refresh_all()
+            page.update()
+
+        name_in.on_submit = on_save
+        rebuild_group_rows(apply_scale=False)
+
+        open_sheet(
+            ft.Column(
+                [
+                    ft.Text(t("rg_title"), size=18, weight=ft.FontWeight.BOLD, color=p["text"]),
+                    ft.Text(t("rg_subtitle"), size=12, color=p["muted"]),
+                    ft.Row(
+                        [
+                            name_in,
+                            ft.FilledButton(
+                                content=save_btn_txt,
+                                bgcolor=p["primary"],
+                                color=contrast_text_for_bg(p["primary"]),
+                                height=40,
+                                on_click=on_save,
+                            ),
+                            cancel_btn,
+                        ],
+                        spacing=6,
+                        vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                    ),
+                    list_col,
+                ],
+                scroll=ft.ScrollMode.ADAPTIVE,
+                spacing=10,
+                tight=True,
+                horizontal_alignment=ft.CrossAxisAlignment.STRETCH,
+            )
+        )
+
+    def confirm_delete_recurring(bill: Dict[str, Any]):
+        p = pal()
+        cur = data_mgr.currency
+        bill_id = bill["id"]
+        desc = bill.get("description", "")
+
+        def finish_delete(remove_month: bool):
+            data_mgr.delete_recurring_bill(bill_id, remove_from_month=remove_month)
+            page.pop_dialog()
+            show_toast(t("toast_rec_deleted", desc=desc), kind="warn")
+            refresh_all()
+
+        def on_confirm_template(e):
+            page.pop_dialog()
+            if data_mgr.has_recurring_entry_in_month(bill_id):
+                dlg2 = ft.AlertDialog(
+                    title=ft.Text(t("dlg_del_rec_month_title"), color=p["text"]),
+                    bgcolor=p["surface"],
+                    content=ft.Text(
+                        t("dlg_del_rec_month_msg", desc=desc, month=data_mgr.format_period(data_mgr.current_month, compact=True)),
+                        color=p["text"],
+                    ),
+                    actions=[
+                        ft.TextButton(content=ft.Text(t("mc_btn_cancel")), on_click=lambda e2: finish_delete(False)),
+                        ft.FilledButton(content=ft.Text("✓"), bgcolor=p["danger"], color="#FFFFFF", on_click=lambda e2: finish_delete(True)),
+                    ],
+                )
+                page.show_dialog(dlg2)
+            else:
+                data_mgr.delete_recurring_bill(bill_id, remove_from_month=False)
+                show_toast(t("toast_rec_deleted", desc=desc), kind="warn")
+                refresh_all()
+
+        dlg = ft.AlertDialog(
+            title=ft.Text(t("dlg_del_rec_title"), color=p["text"]),
+            bgcolor=p["surface"],
+            content=ft.Text(t("dlg_del_rec_msg", desc=desc, cur=cur, price=f"{float(bill.get('price', 0.0)):,.2f}"), color=p["text"]),
+            actions=[
+                ft.TextButton(content=ft.Text(t("mc_btn_cancel")), on_click=lambda e: page.pop_dialog()),
+                ft.FilledButton(content=ft.Text("✕"), bgcolor=p["danger"], color="#FFFFFF", on_click=on_confirm_template),
+            ],
+        )
+        page.show_dialog(dlg)
+
+    # --- Wishlist & Instant Resist Sheets ---
+
+    def open_wishlist_sheet(prefill: Optional[Dict[str, Any]] = None):
+        if data_mgr.view_mode:
+            return
+        p = pal()
+        lang = data_mgr.language
+        cur = data_mgr.currency
+        initial = prefill or {}
+
+        init_p = float(initial.get("price", 0.0)) if "price" in initial else 0.0
+        price_in = ft.TextField(
+            label=t("ph_price", cur=cur),
+            value=f"{init_p:.2f}" if init_p > 0 else "",
+            keyboard_type=ft.KeyboardType.NUMBER,
+            text_style=ft.TextStyle(size=20, weight=ft.FontWeight.BOLD),
+            autofocus=True,
+        )
+        desc_in = ft.TextField(label=t("csv_desc"), hint_text=t("ph_wish_desc"), value=initial.get("description", ""))
+        cat_dd = ft.Dropdown(
+            label=t("csv_cat"),
+            value=initial.get("category", "Gaming") if initial.get("category") in CATEGORIES else "Gaming",
+            options=[ft.DropdownOption(key=c, text=tr_category(lang, c)) for c in CATEGORIES],
+        )
+        cool_dd = ft.Dropdown(
+            label=t("lbl_cooldown"),
+            value="48",
+            options=[ft.DropdownOption(key=str(h), text=tr_cooldown(lang, h)) for h in COOLDOWN_HOURS_ORDER],
+        )
+
+        def save(e):
+            desc = (desc_in.value or "").strip()
+            if not desc:
+                desc_in.error = t("dlg_wish_missing_desc")
+                page.update()
+                return
+            try:
+                price = float((price_in.value or "").replace(",", "."))
+                if price <= 0:
+                    raise ValueError
+            except (ValueError, TypeError):
+                price_in.error = t("dlg_wish_invalid_price")
+                page.update()
+                return
+            hours = int(cool_dd.value or "48")
+            data_mgr.add_wishlist_item({"description": desc, "price": price, "category": cat_dd.value or "Gaming", "cooldown_hours": hours})
+            page.pop_dialog()
+            show_toast(t("toast_wish_hours", desc=desc, hours=hours), kind="info")
+            refresh_all()
+
+        open_sheet(
+            ft.Column(
+                [
+                    ft.Text(t("wish_add_header"), size=18, weight=ft.FontWeight.BOLD, color=p["text"]),
+                    price_in,
+                    desc_in,
+                    cat_dd,
+                    cool_dd,
+                    ft.FilledButton(
+                        content=ft.Text(t("btn_put_wishlist"), size=14, weight=ft.FontWeight.W_600),
+                        bgcolor=p["primary"],
+                        color=contrast_text_for_bg(p["primary"]),
+                        height=48,
+                        on_click=save,
+                    ),
+                ],
+                scroll=ft.ScrollMode.ADAPTIVE,
+                spacing=10,
+                tight=True,
+                horizontal_alignment=ft.CrossAxisAlignment.STRETCH,
+            )
+        )
+
+    def open_instant_resist_sheet():
+        if data_mgr.view_mode:
+            return
+        p = pal()
+        lang = data_mgr.language
+        cur = data_mgr.currency
+
+        price_in = ft.TextField(label=t("ph_price", cur=cur), keyboard_type=ft.KeyboardType.NUMBER, text_style=ft.TextStyle(size=20, weight=ft.FontWeight.BOLD), autofocus=True)
+        desc_in = ft.TextField(label=t("csv_desc"), hint_text=t("ph_wish_desc"))
+        cat_dd = ft.Dropdown(
+            label=t("csv_cat"),
+            value="Gaming",
+            options=[ft.DropdownOption(key=c, text=tr_category(lang, c)) for c in CATEGORIES],
+        )
+
+        def save(e):
+            desc = (desc_in.value or "").strip()
+            if not desc:
+                desc_in.error = t("dlg_resist_missing_desc")
+                page.update()
+                return
+            try:
+                price = float((price_in.value or "").replace(",", "."))
+                if price <= 0:
+                    raise ValueError
+            except (ValueError, TypeError):
+                price_in.error = t("dlg_resist_invalid_price")
+                page.update()
+                return
+            data_mgr.log_resisted_impulse(desc, price, cat_dd.value or "Gaming")
+            page.pop_dialog()
+            show_toast(t("toast_resisted_instant", cur=cur, price=f"{price:,.2f}", desc=desc), kind="ok")
+            refresh_all()
+
+        open_sheet(
+            ft.Column(
+                [
+                    ft.Text(t("btn_resist_now"), size=18, weight=ft.FontWeight.BOLD, color=p["success"]),
+                    price_in,
+                    desc_in,
+                    cat_dd,
+                    ft.FilledButton(
+                        content=ft.Text(t("btn_wish_resist"), size=14, weight=ft.FontWeight.W_600),
+                        bgcolor=p["success"],
+                        color="#FFFFFF",
+                        height=48,
+                        on_click=save,
+                    ),
+                ],
+                spacing=10,
+                tight=True,
+                horizontal_alignment=ft.CrossAxisAlignment.STRETCH,
+            )
+        )
+
+    def on_resist_wishlist(w_item: Dict[str, Any]):
+        cur = data_mgr.currency
+        desc = w_item.get("description", "")
+        price = float(w_item.get("price", 0.0))
+        data_mgr.log_resisted_impulse(desc, price, w_item.get("category", "Shopping"), wishlist_id=w_item["id"])
+        show_toast(t("toast_resisted", desc=desc, cur=cur, price=f"{price:,.2f}"), kind="ok")
+        refresh_all()
+
+    def on_buy_wishlist(w_item: Dict[str, Any]):
+        p = pal()
+        lang = data_mgr.language
+        cur = data_mgr.currency
+        desc = w_item.get("description", "")
+        price = float(w_item.get("price", 0.0))
+        rem_sec, status_str = format_cooldown_remaining(w_item.get("created_at", ""), int(w_item.get("cooldown_hours", 48)), lang=lang)
+
+        def proceed_daily():
+            def commit_buy():
+                data_mgr.delete_wishlist_item(w_item["id"])
+                data_mgr.add_entry({
+                    "date": date.today().isoformat(),
+                    "description": desc,
+                    "price": price,
+                    "category": w_item.get("category", "Shopping"),
+                    "type": "Everyday Expense",
+                    "necessity": "Unnecessary",
+                    "comment": "",
+                })
+                show_toast(t("toast_entry_added", desc=desc, cur=cur, price=f"{price:,.2f}"), kind="ok")
+                refresh_all()
+
+            run_daily_budget_check(desc, price, commit_buy)
+
+        if rem_sec > 0:
+            dlg = ft.AlertDialog(
+                title=ft.Text(t("dlg_cooldown_not_done_title"), color=p["warning"], weight=ft.FontWeight.BOLD),
+                bgcolor=p["surface"],
+                content=ft.Text(t("dlg_cooldown_not_done_msg", desc=desc, status=status_str, cur=cur, price=f"{price:,.2f}"), color=p["text"]),
+                actions=[
+                    ft.TextButton(content=ft.Text(t("mc_btn_cancel")), on_click=lambda e: page.pop_dialog()),
+                    ft.FilledButton(content=ft.Text(t("btn_wish_buy")), bgcolor=p["warning_btn"], color="#FFFFFF", on_click=lambda e: (page.pop_dialog(), proceed_daily())),
+                ],
+            )
+            page.show_dialog(dlg)
+        else:
+            proceed_daily()
+
+    def on_remove_wishlist(wish_id: int):
+        data_mgr.delete_wishlist_item(wish_id)
+        refresh_all()
+
+    def on_remove_resisted(res_id: int):
+        data_mgr.delete_resisted_item(res_id)
+        refresh_all()
+
+    # --- Preset Manager Bottom Sheet ---
+
+    def open_preset_manager_sheet(editing_preset: Optional[Dict[str, Any]] = None):
+        if data_mgr.view_mode:
+            return
+        p = pal()
+        lang = data_mgr.language
+        cur = data_mgr.currency
+        is_edit = editing_preset is not None
+        init = editing_preset or {}
+
+        label_in = ft.TextField(label=t("pm_ph_label"), value=init.get("label", ""), dense=True)
+        desc_in = ft.TextField(label=t("pm_ph_desc"), value=init.get("description", ""), dense=True)
+        init_p = float(init.get("price", 0.0)) if "price" in init else 0.0
+        price_in = ft.TextField(label=t("pm_ph_price", cur=cur), value=f"{init_p:.2f}" if init_p > 0 else "", keyboard_type=ft.KeyboardType.NUMBER, dense=True)
+        cat_dd = ft.Dropdown(label=t("csv_cat"), value=init.get("category", "Gaming") if init.get("category") in CATEGORIES else "Gaming", options=[ft.DropdownOption(key=c, text=tr_category(lang, c)) for c in CATEGORIES], dense=True)
+        type_dd = ft.Dropdown(label=t("csv_type"), value=init.get("type", "Everyday Expense"), options=[ft.DropdownOption(key=et, text=tr_type(lang, et)) for et in EXPENSE_TYPES], dense=True)
+        nec_dd = ft.Dropdown(label=t("lbl_necessity"), value=init.get("necessity", "Unnecessary"), options=[ft.DropdownOption(key=n, text=tr_necessity(lang, n)) for n in NECESSITY_LEVELS], dense=True)
+
+        def save_preset(e):
+            lbl = (label_in.value or "").strip()
+            dsc = (desc_in.value or "").strip()
+            if not lbl and not dsc:
+                label_in.error = t("dlg_missing_preset_info")
+                page.update()
+                return
+            raw_p = (price_in.value or "").strip().replace(",", ".")
+            try:
+                price = 0.0 if not raw_p else float(raw_p)
+                if price < 0:
+                    raise ValueError
+            except ValueError:
+                price_in.error = t("dlg_invalid_preset_price")
+                page.update()
+                return
+            payload = {
+                "label": lbl or dsc,
+                "description": dsc or lbl,
+                "price": price,
+                "category": cat_dd.value or "Other",
+                "type": type_dd.value or "Everyday Expense",
+                "necessity": nec_dd.value or "Unnecessary",
+            }
+            if is_edit and editing_preset is not None:
+                data_mgr.update_preset(editing_preset["id"], payload)
+            else:
+                data_mgr.add_preset(payload)
+            page.pop_dialog()
+            refresh_all()
+            open_preset_manager_sheet()
+
+        def do_delete(pid: int):
+            data_mgr.delete_preset(pid)
+            page.pop_dialog()
+            refresh_all()
+            open_preset_manager_sheet()
+
+        def do_restore(e):
+            page.pop_dialog()
+            dlg_r = ft.AlertDialog(
+                title=ft.Text(t("pm_restore_title"), color=p["text"]),
+                bgcolor=p["surface"],
+                content=ft.Text(t("pm_restore_msg"), color=p["text"]),
+                actions=[
+                    ft.TextButton(content=ft.Text(t("mc_btn_cancel")), on_click=lambda e2: (page.pop_dialog(), open_preset_manager_sheet())),
+                    ft.FilledButton(content=ft.Text(t("pm_btn_restore")), bgcolor=p["warning_btn"], color="#FFFFFF", on_click=lambda e2: (data_mgr.restore_default_presets(), page.pop_dialog(), refresh_all(), open_preset_manager_sheet())),
+                ],
+            )
+            page.show_dialog(dlg_r)
+
+        rows: List[ft.Control] = []
+        for pr in data_mgr.presets:
+            pv = float(pr.get("price", 0.0))
+            ps = fmt_money(pv) if pv > 0 else t("pm_var_price")
+            rows.append(
+                make_card(
+                    padding=ft.Padding(10, 8, 10, 8),
+                    radius=12,
+                    bgcolor=p["surface_alt"],
+                    content=ft.Row(
+                        [
+                            ft.Column(
+                                [
+                                    ft.Text(pr.get("label", ""), size=13, weight=ft.FontWeight.W_600, color=p["text"]),
+                                    ft.Text(f"{tr_category(lang, pr.get('category', 'Other'))} • {ps}", size=11, color=p["muted"]),
+                                ],
+                                expand=True,
+                                spacing=1,
+                            ),
+                            ft.IconButton(icon=ft.Icons.EDIT_OUTLINED, icon_size=18, icon_color=p["muted"], on_click=lambda e, item=pr: (page.pop_dialog(), open_preset_manager_sheet(editing_preset=item))),
+                            ft.IconButton(icon=ft.Icons.DELETE_OUTLINE, icon_size=18, icon_color=p["danger"], on_click=lambda e, pid=pr["id"]: do_delete(pid)),
+                        ],
+                        spacing=4,
+                    ),
+                )
+            )
+
+        open_sheet(
+            ft.Column(
+                [
+                    ft.Text(t("pm_title"), size=18, weight=ft.FontWeight.BOLD, color=p["text"]),
+                    ft.Text(t("pm_edit_hdr", label=init.get("label", "")) if is_edit else t("pm_add_hdr"), size=12, weight=ft.FontWeight.W_600, color=p["primary"]),
+                    label_in,
+                    desc_in,
+                    price_in,
+                    ft.Row([ft.Container(content=cat_dd, expand=True), ft.Container(content=nec_dd, expand=True)], spacing=8),
+                    type_dd,
+                    ft.FilledButton(content=ft.Text(t("pm_btn_save") if is_edit else t("pm_btn_add"), size=13), bgcolor=p["primary"], color=contrast_text_for_bg(p["primary"]), height=44, on_click=save_preset),
+                    ft.Divider(height=10, color=p["border"]),
+                    ft.Row(
+                        [
+                            ft.Text(t("pm_list_hdr"), size=13, weight=ft.FontWeight.BOLD, color=p["text"]),
+                            ft.TextButton(content=ft.Text(t("pm_btn_restore"), size=12, color=p["warning"]), on_click=do_restore),
+                        ],
+                        alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
+                    ),
+                    *(rows if rows else [ft.Text(t("pm_empty"), size=12, color=p["muted"])]),
+                ],
+                scroll=ft.ScrollMode.ADAPTIVE,
+                spacing=8,
+                tight=True,
+                horizontal_alignment=ft.CrossAxisAlignment.STRETCH,
+            )
+        )
+
+    # --- Settings Bottom Sheet (Responsive, Zero Cramped Fixed Box) ---
+
+    def open_settings_sheet():
+        sheet_ref: List[Any] = [None, None]
+
+        def refresh_settings_in_place():
+            cancel_search_debounce()
+            tab_cache.clear()
+            apply_page_theme()
+            update_chrome()
+            render_active_tab(force=True)
+            p_new = pal()
+            sh, cont = sheet_ref[0], sheet_ref[1]
+            if sh is not None and cont is not None:
+                sh.bgcolor = p_new["surface"]
+                cont.bgcolor = p_new["surface"]
+                cont.content = scale_control_tree(build_settings_body())
+            page.update()
+
+        def apply_ui_scale(new_val: float, toast: bool = False):
+            target = normalize_ui_scale(new_val)
+            if abs(target - data_mgr.ui_scale) < 1e-3:
+                return
+            data_mgr.set_ui_scale(target)
+            refresh_settings_in_place()
+            if toast:
+                show_toast(t("toast_scale_changed", pct=int(round(target * 100))), kind="info")
+
+        def build_settings_body() -> ft.Control:
+            p = pal()
+            lang = data_mgr.language
+            active_pill_fg = contrast_text_for_bg(p["primary"])
+
+            def on_curr(e):
+                val = e.control.value
+                if val and val != data_mgr.currency:
+                    data_mgr.set_currency(val)
+                    refresh_settings_in_place()
+                    show_toast(t("toast_currency_set", cur=val), kind="info")
+
+            def on_lang(e):
+                val = e.control.value
+                if val and val != data_mgr.language:
+                    data_mgr.set_language(val)
+                    refresh_settings_in_place()
+                    show_toast(t("toast_lang_changed", lang=LANGUAGE_LABELS.get(val, val)), kind="info")
+
+            def on_theme(tk: str, mode: Optional[str] = None):
+                eff_mode = mode if mode in ("Light", "Dark") else ("Dark" if is_effective_dark() else "Light")
+                data_mgr.set_color_theme(tk, appearance_mode=eff_mode)
+                refresh_settings_in_place()
+                mode_disp = tr_theme(data_mgr.language, eff_mode)
+                show_toast(
+                    t("toast_theme_changed", theme=f"{t(COLOR_THEMES[tk]['label_key'])} ({mode_disp})"),
+                    kind="info",
+                )
+
+            scale_pct_txt = ft.Text(
+                f"{int(round(data_mgr.ui_scale * 100))}%",
+                size=13,
+                weight=ft.FontWeight.BOLD,
+                color=p["primary"],
+            )
+
+            scale_card = make_card(
+                padding=12,
+                radius=14,
+                bgcolor=p["surface_alt"],
+                content=ft.Column(
+                    [
+                        ft.Row(
+                            [
+                                ft.Text(t("settings_lbl_ui_scale"), size=13, weight=ft.FontWeight.W_600, color=p["text"], expand=True),
+                                scale_pct_txt,
+                            ],
+                            alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
+                            vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                        ),
+                        ft.Row(
+                            [
+                                ft.Container(
+                                    expand=True,
+                                    alignment=ft.Alignment.CENTER,
+                                    content=ft.Text("A−", size=13, weight=ft.FontWeight.BOLD, color=p["secondary_text"]),
+                                    bgcolor=p["secondary"],
+                                    border_radius=8,
+                                    padding=ft.Padding(10, 8, 10, 8),
+                                    ink=True,
+                                    on_click=lambda e: apply_ui_scale(data_mgr.ui_scale - UI_SCALE_STEP, toast=False),
+                                ),
+                                ft.Container(
+                                    expand=True,
+                                    alignment=ft.Alignment.CENTER,
+                                    content=ft.Text("A+", size=13, weight=ft.FontWeight.BOLD, color=p["secondary_text"]),
+                                    bgcolor=p["secondary"],
+                                    border_radius=8,
+                                    padding=ft.Padding(10, 8, 10, 8),
+                                    ink=True,
+                                    on_click=lambda e: apply_ui_scale(data_mgr.ui_scale + UI_SCALE_STEP, toast=False),
+                                ),
+                                ft.Container(
+                                    expand=True,
+                                    alignment=ft.Alignment.CENTER,
+                                    content=ft.Text(t("settings_btn_reset_scale"), size=12, weight=ft.FontWeight.W_600, color=p["secondary_text"]),
+                                    bgcolor=p["secondary"],
+                                    border_radius=8,
+                                    padding=ft.Padding(10, 8, 10, 8),
+                                    ink=True,
+                                    on_click=lambda e: apply_ui_scale(UI_SCALE_DEFAULT, toast=True),
+                                ),
+                            ],
+                            spacing=8,
+                            vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                        ),
+                    ],
+                    spacing=8,
+                ),
+            )
+
+            cur_mode = "Dark" if is_effective_dark() else "Light"
+            light_txt = f"☀ {tr_theme(lang, 'Light')}"
+            dark_txt = f"🌙 {tr_theme(lang, 'Dark')}"
+            swatch_tiles: List[ft.Control] = []
+            for tk in COLOR_THEME_ORDER:
+                meta = COLOR_THEMES[tk]
+                tpal = meta["palette"]
+                is_sel = tk == data_mgr.color_theme
+                s_light = tpal["bg"][0]
+                s_pri = tpal["primary"][0]
+                s_dark = tpal["bg"][1]
+
+                def _mode_pill(m_key: str, m_label: str, active: bool) -> ft.Control:
+                    return ft.Container(
+                        expand=True,
+                        bgcolor=p["primary"] if active else p["secondary"],
+                        border_radius=8,
+                        padding=ft.Padding.symmetric(horizontal=6, vertical=6),
+                        alignment=ft.Alignment(0, 0),
+                        on_click=lambda e, k=tk, m=m_key: on_theme(k, m),
+                        content=ft.Text(
+                            m_label,
+                            size=11,
+                            weight=ft.FontWeight.BOLD if active else ft.FontWeight.W_500,
+                            color=active_pill_fg if active else p["secondary_text"],
+                        ),
+                    )
+
+                swatch_tiles.append(
+                    ft.Container(
+                        col={"xs": 6, "sm": 6},
+                        bgcolor=p["surface_alt"],
+                        border=ft.Border.all(2 if is_sel else 1, p["primary"] if is_sel else p["border"]),
+                        border_radius=12,
+                        padding=10,
+                        content=ft.Column(
+                            [
+                                ft.Container(
+                                    on_click=lambda e, k=tk: on_theme(k, None),
+                                    content=ft.Column(
+                                        [
+                                            ft.Row(
+                                                [
+                                                    ft.Container(width=14, height=14, bgcolor=s_light, border_radius=7, border=ft.Border.all(1, p["border_strong"])),
+                                                    ft.Container(width=14, height=14, bgcolor=s_pri, border_radius=7),
+                                                    ft.Container(width=14, height=14, bgcolor=s_dark, border_radius=7, border=ft.Border.all(1, p["border_strong"])),
+                                                ],
+                                                spacing=5,
+                                            ),
+                                            ft.Text(
+                                                t(meta["label_key"]),
+                                                size=12,
+                                                weight=ft.FontWeight.BOLD if is_sel else ft.FontWeight.W_500,
+                                                color=p["primary"] if is_sel else p["text"],
+                                            ),
+                                        ],
+                                        spacing=4,
+                                    ),
+                                ),
+                                ft.Row(
+                                    [
+                                        _mode_pill("Light", light_txt, is_sel and cur_mode == "Light"),
+                                        _mode_pill("Dark", dark_txt, is_sel and cur_mode == "Dark"),
+                                    ],
+                                    spacing=6,
+                                ),
+                            ],
+                            spacing=8,
+                        ),
+                    )
+                )
+
+            return ft.Column(
+                [
+                    ft.Text(t("settings_title"), size=19, weight=ft.FontWeight.BOLD, color=p["text"]),
+                    make_card(
+                        padding=14,
+                        radius=14,
+                        bgcolor=p["surface_alt"],
+                        on_click=None if data_mgr.view_mode else (lambda e: (page.pop_dialog(), open_income_sheet())),
+                        content=ft.Row(
+                            [
+                                ft.Column(
+                                    [
+                                        ft.Text(t("settings_sec_income"), size=14, weight=ft.FontWeight.BOLD, color=p["text"]),
+                                        ft.Text(
+                                            f"{fmt_money(data_mgr.salary, 0)} • {format_hours(data_mgr.work_hours_per_month)}h/mo ({t('wh_mode_auto') if data_mgr.work_hours_mode == 'auto' else t('wh_mode_manual')})"
+                                            + (f" • {t('kpi_want_title')}: {fmt_money(data_mgr.want_limit, 0)}" if data_mgr.want_limit > 0 else ""),
+                                            size=12,
+                                            color=p["muted"],
+                                        ),
+                                    ],
+                                    expand=True,
+                                    spacing=2,
+                                ),
+                                ft.Icon(ft.Icons.CHEVRON_RIGHT_ROUNDED, color=p["muted"]),
+                            ],
+                            alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
+                        ),
+                    ),
+                    make_card(
+                        padding=14,
+                        radius=14,
+                        bgcolor=p["surface_alt"],
+                        on_click=None if data_mgr.view_mode else (lambda e: (page.pop_dialog(), open_period_sheet())),
+                        content=ft.Row(
+                            [
+                                ft.Column(
+                                    [
+                                        ft.Text(t("period_sec_title"), size=14, weight=ft.FontWeight.BOLD, color=p["text"]),
+                                        ft.Text(
+                                            f"{t('period_summary_tag', day=data_mgr.salary_day)} • {data_mgr.format_period(compact=True)}",
+                                            size=12,
+                                            color=p["muted"],
+                                        ),
+                                    ],
+                                    expand=True,
+                                    spacing=2,
+                                ),
+                                ft.Icon(ft.Icons.CHEVRON_RIGHT_ROUNDED, color=p["muted"]),
+                            ],
+                            alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
+                        ),
+                    ),
+                    ft.Text(t("settings_sec_prefs"), size=13, weight=ft.FontWeight.BOLD, color=p["primary"]),
+                    ft.Dropdown(label=t("settings_lbl_currency"), value=data_mgr.currency, options=[ft.DropdownOption(key=c, text=c) for c in CURRENCIES], on_select=on_curr),
+                    ft.Dropdown(label=t("settings_lbl_lang"), value=data_mgr.language, options=[ft.DropdownOption(key=code, text=label) for code, label in LANGUAGE_LABELS.items()], on_select=on_lang),
+                    scale_card,
+                    ft.Divider(height=10, color=p["border"]),
+                    ft.Text(t("settings_sec_theme"), size=13, weight=ft.FontWeight.BOLD, color=p["primary"]),
+                    ft.ResponsiveRow(swatch_tiles, spacing=8, run_spacing=8),
+                ],
+                scroll=ft.ScrollMode.ADAPTIVE,
+                spacing=10,
+                tight=True,
+                horizontal_alignment=ft.CrossAxisAlignment.STRETCH,
+            )
+
+        sh, cont = open_sheet(build_settings_body())
+        sheet_ref[0], sheet_ref[1] = sh, cont
+
+    # --- Month Archive Bottom Sheet ---
+
+    def open_month_picker_sheet():
+        p = pal()
+        available = data_mgr.list_available_months()
+
+        def select_month(m_key: str):
+            data_mgr.load_month(m_key)
+            if not data_mgr.view_mode:
+                data_mgr.sync_recurring_bills_for_current_month()
+            page.pop_dialog()
+            refresh_all()
+
+        header_row = ft.Row(
+            [
+                ft.Text(mt("select_month"), size=18, weight=ft.FontWeight.BOLD, color=p["text"], expand=True),
+                *(
+                    [
+                        ft.FilledTonalButton(
+                            content=ft.Text(t("period_summary_tag", day=data_mgr.salary_day), size=12),
+                            icon=ft.Icons.EVENT_REPEAT_ROUNDED,
+                            on_click=lambda e: (page.pop_dialog(), open_period_sheet()),
+                        )
+                    ]
+                    if not data_mgr.view_mode
+                    else []
+                ),
+            ],
+            alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
+            vertical_alignment=ft.CrossAxisAlignment.CENTER,
+        )
+        tiles: List[ft.Control] = [header_row]
+        for m in reversed(available):
+            is_cur = m == data_mgr.current_month
+            is_active = m == data_mgr.active_display_month
+            base_lbl = data_mgr.format_period(m, compact=True)
+            label = f"{base_lbl} {t('month_current_suffix')}" if is_cur else f"{base_lbl}{t('mode_archive')}"
+            tiles.append(
+                ft.ListTile(
+                    leading=ft.Icon(ft.Icons.CALENDAR_MONTH_ROUNDED, color=p["primary"] if is_cur else p["muted"]),
+                    title=ft.Text(label, weight=ft.FontWeight.BOLD if is_active else ft.FontWeight.NORMAL, color=p["text"]),
+                    trailing=ft.Icon(ft.Icons.CHECK_ROUNDED, color=p["primary"]) if is_active else None,
+                    on_click=lambda e, k=m: select_month(k),
+                )
+            )
+        open_sheet(ft.Column(tiles, scroll=ft.ScrollMode.ADAPTIVE, spacing=4, tight=True))
+
+    # --- First-Start Onboarding Screen (full-screen mobile-first, centered card on desktop) ---
+
+    onboarding_active: List[bool] = [False]
+    rebuild_onboarding_ref: List[Optional[Callable[[], None]]] = [None]
+    main_shell = ft.Column([view_banner_slot, content_area], expand=True, spacing=0)
+
+    def mount_main_shell():
+        onboarding_active[0] = False
+        rebuild_onboarding_ref[0] = None
+        page.controls.clear()
+        page.controls.append(main_shell)
+        refresh_all()
+
+    def open_onboarding_screen():
+        onboarding_active[0] = True
+        state: Dict[str, Any] = {
+            "lang": data_mgr.language,
+            "cur": data_mgr.currency,
+            "salary_day": data_mgr.salary_day,
+            "rem": "",
+            "sav": "",
+            "sal": "",
+            "err": False,
+        }
+
+        def lt(key: str, **kwargs) -> str:
+            return tr(state["lang"], key, **kwargs)
+
+        def parse_amt(raw: str) -> float:
+            cleaned = str(raw or "").strip().replace(" ", "").replace("\u00a0", "").replace(",", ".")
+            if not cleaned:
+                return 0.0
+            val = float(cleaned)
+            if val < 0:
+                raise ValueError
+            return round(val, 2)
+
+        def compute_preview_texts() -> Tuple[str, str]:
+            today = date.today()
+            next_pd = next_payday_after(today, state["salary_day"])
+            first_end = next_pd - timedelta(days=1)
+            days = max(1, (first_end - today).days + 1)
+            period_str = format_period_label(today, first_end, lang=state["lang"], compact=True)
+            next_str = format_loc_short_date(state["lang"], next_pd, include_year=True)
+            try:
+                rem_v = parse_amt(state["rem"])
+            except ValueError:
+                rem_v = 0.0
+            try:
+                sal_v = parse_amt(state["sal"])
+            except ValueError:
+                sal_v = 0.0
+
+            if rem_v > 0:
+                first_txt = lt(
+                    "onboard_preview_first",
+                    period=period_str,
+                    days=days,
+                    cur=state["cur"],
+                    rem=f"{rem_v:,.2f}",
+                    daily=f"{(rem_v / days):,.2f}",
+                )
+            else:
+                first_txt = lt("onboard_preview_first_zero", period=period_str, days=days)
+
+            if sal_v > 0:
+                next_txt = lt(
+                    "onboard_preview_next_sal",
+                    next_date=next_str,
+                    cur=state["cur"],
+                    sal=f"{sal_v:,.2f}",
+                )
+            else:
+                next_txt = lt("onboard_preview_next_unset", next_date=next_str)
+            return first_txt, next_txt
+
+        def render():
+            p = pal()
+            cur = state["cur"]
+            apply_page_theme()
+            page.appbar = None
+            page.navigation_bar = None
+            page.floating_action_button = None
+            page.bgcolor = p["bg"]
+
+            first_txt, next_txt = compute_preview_texts()
+            preview_first = ft.Text(first_txt, size=13, weight=ft.FontWeight.BOLD, color=p["text"])
+            preview_next = ft.Text(next_txt, size=12, color=p["muted"])
+            err_txt = ft.Text(
+                lt("onboard_err_invalid") if state["err"] else "",
+                size=12,
+                weight=ft.FontWeight.W_600,
+                color=p["danger"],
+                visible=bool(state["err"]),
+            )
+
+            def update_preview_live():
+                ft1, ft2 = compute_preview_texts()
+                preview_first.value = ft1
+                preview_next.value = ft2
+                try:
+                    preview_first.update()
+                    preview_next.update()
+                except Exception:
+                    page.update()
+                if state["err"]:
+                    state["err"] = False
+                    err_txt.visible = False
+                    try:
+                        err_txt.update()
+                    except Exception:
+                        page.update()
+
+            def on_lang_tap(code: str):
+                if state["lang"] != code:
+                    state["lang"] = code
+                    render()
+
+            def on_cur_tap(c: str):
+                if c in CURRENCIES and state["cur"] != c:
+                    state["cur"] = c
+                    render()
+
+            def on_payday_sel(e):
+                try:
+                    state["salary_day"] = int(e.control.value)
+                except (TypeError, ValueError):
+                    pass
+                update_preview_live()
+
+            def on_rem_chg(e):
+                state["rem"] = e.control.value or ""
+                update_preview_live()
+
+            def on_sav_chg(e):
+                state["sav"] = e.control.value or ""
+                if state["err"]:
+                    state["err"] = False
+                    err_txt.visible = False
+                    page.update()
+
+            def on_sal_chg(e):
+                state["sal"] = e.control.value or ""
+                update_preview_live()
+
+            def on_submit(e):
+                try:
+                    rem_v = parse_amt(state["rem"])
+                    sav_v = parse_amt(state["sav"])
+                    sal_v = parse_amt(state["sal"])
+                except ValueError:
+                    state["err"] = True
+                    err_txt.value = lt("onboard_err_invalid")
+                    err_txt.visible = True
+                    page.update()
+                    return
+                _, _, next_pd = data_mgr.complete_onboarding(
+                    remaining_money=rem_v,
+                    initial_savings=sav_v,
+                    monthly_salary=sal_v,
+                    salary_day=state["salary_day"],
+                    currency=state["cur"],
+                    language=state["lang"],
+                )
+                mount_main_shell()
+                next_str = format_loc_short_date(data_mgr.language, next_pd, include_year=True)
+                show_toast(t("toast_onboard_done", next_date=next_str), kind="ok")
+
+            def on_skip(e):
+                data_mgr.currency = state["cur"]
+                data_mgr.language = state["lang"]
+                data_mgr.skip_onboarding()
+                mount_main_shell()
+
+            def make_chip(label: str, selected: bool, on_tap) -> ft.Container:
+                bg = p["primary"] if selected else p["surface"]
+                fg = contrast_text_for_bg(p["primary"]) if selected else p["text"]
+                bdr = p["primary"] if selected else p["border"]
+                return ft.Container(
+                    content=ft.Text(
+                        label,
+                        size=12,
+                        weight=ft.FontWeight.W_600 if selected else ft.FontWeight.NORMAL,
+                        color=fg,
+                    ),
+                    bgcolor=bg,
+                    border=ft.Border.all(1, bdr),
+                    border_radius=18,
+                    padding=ft.Padding(12, 6, 12, 6),
+                    on_click=on_tap,
+                )
+
+            def make_num_field(
+                title: str,
+                hint: str,
+                val: str,
+                on_chg,
+                bold_val: bool = False,
+            ) -> ft.Column:
+                tf = ft.TextField(
+                    value=val,
+                    hint_text="0.00",
+                    prefix=ft.Text(f"{cur} ", size=14, weight=ft.FontWeight.W_600, color=p["muted"]),
+                    keyboard_type=ft.KeyboardType.NUMBER,
+                    text_size=15 if bold_val else 14,
+                    filled=True,
+                    fill_color=p["entry_bg"],
+                    border_color=p["entry_border"],
+                    focused_border_color=p["primary"],
+                    border_radius=12,
+                    dense=True,
+                    content_padding=ft.Padding(14, 12, 14, 12),
+                    on_change=on_chg,
+                    autofocus=False,
+                )
+                return ft.Column(
+                    [
+                        ft.Text(title, size=13, weight=ft.FontWeight.W_600, color=p["text"]),
+                        tf,
+                        ft.Text(hint, size=11, color=p["muted"]),
+                    ],
+                    spacing=5,
+                    tight=True,
+                    horizontal_alignment=ft.CrossAxisAlignment.STRETCH,
+                )
+
+            lang_chips = [
+                make_chip(label, state["lang"] == code, lambda e, c=code: on_lang_tap(c))
+                for code, label in LANGUAGE_LABELS.items()
+            ]
+            cur_chips = [
+                make_chip(c, state["cur"] == c, lambda e, cc=c: on_cur_tap(cc))
+                for c in CURRENCIES
+            ]
+
+            payday_dd = ft.Dropdown(
+                value=str(state["salary_day"]),
+                expand=True,
+                filled=True,
+                fill_color=p["entry_bg"],
+                border_color=p["entry_border"],
+                focused_border_color=p["primary"],
+                border_radius=12,
+                dense=True,
+                menu_height=280,
+                options=[
+                    ft.DropdownOption(
+                        key=str(d),
+                        text=lt("period_day_1_option") if d == 1 else lt("period_day_option", day=d),
+                    )
+                    for d in range(1, 32)
+                ],
+                on_select=on_payday_sel,
+            )
+
+            top_bar = ft.Row(
+                [
+                    make_pill(lt("onboard_badge").strip(), p["toast_info_bg"], p["toast_info_fg"]),
+                    ft.TextButton(
+                        content=ft.Text(lt("onboard_btn_skip"), size=13, color=p["muted"]),
+                        on_click=on_skip,
+                    ),
+                ],
+                alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
+                vertical_alignment=ft.CrossAxisAlignment.CENTER,
+            )
+
+            form_card = make_card(
+                padding=16,
+                radius=16,
+                content=ft.Column(
+                    [
+                        make_num_field(
+                            lt("onboard_lbl_remaining", cur=cur),
+                            lt("onboard_hint_remaining"),
+                            state["rem"],
+                            on_rem_chg,
+                            bold_val=True,
+                        ),
+                        ft.Divider(height=1, color=p["border"]),
+                        make_num_field(
+                            lt("onboard_lbl_savings", cur=cur),
+                            lt("onboard_hint_savings"),
+                            state["sav"],
+                            on_sav_chg,
+                        ),
+                        ft.Divider(height=1, color=p["border"]),
+                        make_num_field(
+                            lt("onboard_lbl_salary", cur=cur),
+                            lt("onboard_hint_salary"),
+                            state["sal"],
+                            on_sal_chg,
+                        ),
+                        ft.Divider(height=1, color=p["border"]),
+                        ft.Column(
+                            [
+                                ft.Text(
+                                    lt("onboard_lbl_payday"),
+                                    size=13,
+                                    weight=ft.FontWeight.W_600,
+                                    color=p["text"],
+                                ),
+                                ft.Row([payday_dd]),
+                            ],
+                            spacing=6,
+                            tight=True,
+                            horizontal_alignment=ft.CrossAxisAlignment.STRETCH,
+                        ),
+                    ],
+                    spacing=12,
+                    tight=True,
+                    horizontal_alignment=ft.CrossAxisAlignment.STRETCH,
+                ),
+            )
+
+            preview_box = make_card(
+                padding=14,
+                radius=14,
+                bgcolor=p["surface_alt"],
+                border_color=p["primary"],
+                content=ft.Column(
+                    [
+                        ft.Text(
+                            lt("onboard_preview_hdr"),
+                            size=12,
+                            weight=ft.FontWeight.BOLD,
+                            color=p["primary"],
+                        ),
+                        preview_first,
+                        preview_next,
+                    ],
+                    spacing=4,
+                    tight=True,
+                ),
+            )
+
+            scroll_items: List[ft.Control] = [
+                top_bar,
+                ft.Column(
+                    [
+                        ft.Text(lt("onboard_heading"), size=22, weight=ft.FontWeight.BOLD, color=p["text"]),
+                        ft.Text(lt("onboard_subtitle"), size=13, color=p["muted"]),
+                    ],
+                    spacing=4,
+                    tight=True,
+                ),
+                ft.Column(
+                    [
+                        ft.Row(lang_chips, wrap=True, spacing=6, run_spacing=6),
+                        ft.Row(cur_chips, wrap=True, spacing=6, run_spacing=6),
+                    ],
+                    spacing=6,
+                    tight=True,
+                ),
+                form_card,
+                preview_box,
+                err_txt,
+                ft.Container(height=12),
+            ]
+
+            scroll_body = ft.ListView(
+                controls=scroll_items,
+                expand=True,
+                spacing=12,
+                padding=ft.Padding(16, 10, 16, 16),
+            )
+
+            save_btn = ft.FilledButton(
+                content=ft.Text(
+                    lt("onboard_btn_start"),
+                    size=15,
+                    weight=ft.FontWeight.BOLD,
+                    color=contrast_text_for_bg(p["primary"]),
+                ),
+                height=48,
+                expand=True,
+                on_click=on_submit,
+                style=ft.ButtonStyle(
+                    bgcolor=p["primary"],
+                    color=contrast_text_for_bg(p["primary"]),
+                    shape=ft.RoundedRectangleBorder(radius=12),
+                ),
+            )
+
+            pinned_footer = ft.Container(
+                bgcolor=p["surface"],
+                border=ft.Border.only(top=ft.BorderSide(1, p["border"])),
+                padding=ft.Padding(16, 10, 16, 12),
+                content=ft.Row([save_btn], expand=True),
+            )
+
+            screen_col = ft.Column(
+                [scroll_body, pinned_footer],
+                expand=True,
+                spacing=0,
+            )
+
+            if is_mobile:
+                root_ctrl: ft.Control = ft.SafeArea(
+                    content=scale_control_tree(screen_col),
+                    expand=True,
+                )
+            else:
+                card_shell = ft.Container(
+                    width=540,
+                    bgcolor=p["bg"],
+                    border=ft.Border.all(1, p["border"]),
+                    border_radius=18,
+                    clip_behavior=ft.ClipBehavior.ANTI_ALIAS,
+                    content=scale_control_tree(screen_col),
+                )
+                root_ctrl = ft.Container(
+                    expand=True,
+                    alignment=ft.Alignment.CENTER,
+                    padding=ft.Padding(20, 20, 20, 20),
+                    content=card_shell,
+                )
+
+            page.controls.clear()
+            page.controls.append(root_ctrl)
+            page.update()
+
+        rebuild_onboarding_ref[0] = render
+        render()
+
+    def on_brightness_change(e):
+        if data_mgr.theme_mode == "System":
+            if onboarding_active[0] and rebuild_onboarding_ref[0] is not None:
+                rebuild_onboarding_ref[0]()
+            else:
+                refresh_all()
+
+    page.on_platform_brightness_change = on_brightness_change
+
+    # Mount & render
+    if not data_mgr.onboarding_completed:
+        open_onboarding_screen()
+    else:
+        mount_main_shell()
+        if data_mgr.rollover_notice:
+            old_m, new_m = data_mgr.rollover_notice
+            data_mgr.rollover_notice = None
+            show_toast(t("dlg_new_month_msg", old=old_m, new=new_m), kind="info")
+
+
+if __name__ == "__main__":
+    ft.run(main, assets_dir=os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets"))
