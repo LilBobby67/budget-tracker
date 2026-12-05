@@ -21,3 +21,7 @@ __pycache__/
 *.spec
 .idea/
 .pytest_cache/
+
+API.env
+*.env
+fx_rates.json

@@ -13,6 +13,8 @@ from datetime import date, datetime, timedelta
 import os
 import sys
 import threading
+
+import fx
 import time
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
@@ -221,6 +223,7 @@ def main(page: ft.Page):
         # Transaction inline form state
         "tx_desc": "",
         "tx_price": "",
+        "tx_cur": "",
         "tx_date": date.today().isoformat(),
         "tx_cat": CATEGORIES[0],
         "tx_type": EXPENSE_TYPES[0],
@@ -1773,13 +1776,26 @@ def main(page: ft.Page):
                     on_click=lambda _e, i=idx: switch_tab(i),
                 )
             )
+        tab_row = ft.Row(btns, spacing=4, scroll=ft.ScrollMode.AUTO)
+
+        async def _tab_wheel(e):
+            # Mouse wheel scrolls the tab strip sideways when the window is narrow.
+            try:
+                dy = e.scroll_delta.y or e.scroll_delta.x
+                await tab_row.scroll_to(delta=dy, duration=60)
+            except Exception:
+                pass
+
         tab_bar_slot.content = ft.Container(
             bgcolor=p["seg_bg"],
             border=ft.Border.all(1, p["border"]),
             border_radius=12,
             margin=ft.Margin(6, 8, 12, 2),
             padding=4,
-            content=ft.Row(btns, spacing=4, scroll=ft.ScrollMode.AUTO),
+            content=ft.GestureDetector(
+                content=tab_row,
+                on_scroll=_tab_wheel,
+            ),
         )
 
     # =========================================================================
@@ -1795,6 +1811,7 @@ def main(page: ft.Page):
         state["tx_type"] = EXPENSE_TYPES[0]
         state["tx_nec"] = "Essential"
         state["tx_comment"] = ""
+        state["tx_cur"] = ""
 
     def load_entry_for_edit(item: Dict[str, Any]):
         if data_mgr.view_mode:
@@ -2021,6 +2038,15 @@ def main(page: ft.Page):
             expand=True,
             on_change_cb=lambda v: state.__setitem__("tx_date", v or date.today().isoformat()),
         )
+        if not is_edit:
+            threading.Thread(target=lambda: data_mgr.prefetch_rates(), daemon=True).start()
+        cur_dd = make_dropdown(
+            options=[ft.DropdownOption(key=c, text=c) for c in CURRENCIES],
+            value=state["tx_cur"] if state["tx_cur"] in CURRENCIES else cur,
+            disabled=vm,
+            width=sc(84),
+            on_select=lambda e: state.__setitem__("tx_cur", e.control.value or cur),
+        )
         cat_dd = make_dropdown(
             options=[ft.DropdownOption(key=c, text=tr_category(lang, c)) for c in CATEGORIES],
             value=state["tx_cat"] if state["tx_cat"] in CATEGORIES else CATEGORIES[0],
@@ -2113,6 +2139,14 @@ def main(page: ft.Page):
             if not validate_iso_date(d_str):
                 show_alert(t("dlg_invalid_date_title"), t("dlg_invalid_date_msg"))
                 return
+            foreign = state["tx_cur"] if state["editing_entry_id"] is None and state["tx_cur"] in CURRENCIES and state["tx_cur"] != data_mgr.currency else ""
+            orig_amount = price
+            if foreign:
+                converted = data_mgr.convert_to_main(price, foreign)
+                if converted is None:
+                    show_alert(t("dlg_invalid_price_title"), t("fx_unavailable"))
+                    return
+                price = converted
             entry_data = {
                 "description": desc,
                 "price": price,
@@ -2122,6 +2156,9 @@ def main(page: ft.Page):
                 "necessity": state["tx_nec"],
                 "comment": (state["tx_comment"] or "").strip(),
             }
+            if foreign:
+                entry_data["orig_currency"] = foreign
+                entry_data["orig_amount"] = orig_amount
             edit_id = state["editing_entry_id"]
             if edit_id is None and entry_data["necessity"] == "Unnecessary" and data_mgr.mindful_check and price > 0:
                 open_mindful_pause_dialog(entry_data)
@@ -2187,7 +2224,7 @@ def main(page: ft.Page):
         form_controls: List[ft.Control] = [
             ft.Text(form_hdr_text, size=fsc(13.5), weight=ft.FontWeight.BOLD, color=p["primary"] if is_edit else p["text"]),
             desc_tf,
-            ft.Row([price_tf, date_h.control], spacing=8),
+            ft.Row([price_tf, date_h.control] if is_edit else [price_tf, cur_dd, date_h.control], spacing=8),
             ft.Row([cat_dd, type_dd], spacing=8),
             nec_row,
             comment_tf,
@@ -2387,6 +2424,9 @@ def main(page: ft.Page):
 
                 right_actions.append(make_paid_toggle_btn(is_paid, on_click=_toggle_p, disabled=vm))
 
+            fx_txt = fx.foreign_note(item)
+            if fx_txt:
+                right_actions.append(ft.Text(fx_txt, size=fsc(10.5), color=p["muted"], italic=True))
             right_actions.extend([
                 ft.Text(
                     fmt_money(float(item.get("price", 0.0))),

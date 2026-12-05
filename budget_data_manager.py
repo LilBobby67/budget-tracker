@@ -3041,6 +3041,22 @@ class BudgetDataManager:
         self.save_current_month()
         self.save_config()
 
+    def convert_to_main(self, amount: float, symbol: str) -> Optional[float]:
+        """Convert ``amount`` in currency ``symbol`` into the main currency (None if no rate)."""
+        import fx
+
+        if symbol == self.currency:
+            return round(float(amount), 2)
+        main_iso, from_iso = fx.iso_code(self.currency), fx.iso_code(symbol)
+        rates = fx.get_rates(main_iso, self.base_dir)
+        return fx.to_main(float(amount), from_iso, main_iso, rates)
+
+    def prefetch_rates(self) -> None:
+        """Warm the rate cache (call from a background thread)."""
+        import fx
+
+        fx.get_rates(fx.iso_code(self.currency), self.base_dir)
+
     def set_currency(self, currency: str):
         if currency in CURRENCIES:
             self.currency = currency
@@ -3104,6 +3120,10 @@ class BudgetDataManager:
             "price": round(float(entry_data.get("price", 0.0)), 2),
             "comment": entry_data.get("comment", "").strip(),
         }
+        if entry_data.get("orig_currency") and float(entry_data.get("orig_amount", 0) or 0) > 0:
+            # Foreign-currency purchase: "price" is already converted to the main currency.
+            new_entry["orig_currency"] = str(entry_data["orig_currency"])
+            new_entry["orig_amount"] = round(float(entry_data["orig_amount"]), 2)
         if entry_data.get("recurring_id") is not None:
             new_entry["recurring_id"] = entry_data["recurring_id"]
             new_entry["paid"] = bool(entry_data.get("paid", False))
@@ -3121,7 +3141,11 @@ class BudgetDataManager:
                 item["category"] = entry_data.get("category", item["category"])
                 item["type"] = entry_data.get("type", item["type"])
                 item["necessity"] = entry_data.get("necessity", item["necessity"])
-                item["price"] = round(float(entry_data.get("price", item["price"])), 2)
+                new_price = round(float(entry_data.get("price", item["price"])), 2)
+                if new_price != item.get("price"):
+                    item.pop("orig_currency", None)  # price edited in main currency: foreign note is stale
+                    item.pop("orig_amount", None)
+                item["price"] = new_price
                 item["comment"] = entry_data.get("comment", item.get("comment", "")).strip()
                 self.save_current_month()
                 return True

@@ -52,6 +52,33 @@ def build_update_section(
         except Exception:
             pass
 
+    async def _confirm_install(_e=None):
+        if mobile:
+            await _download_and_install()
+            return
+
+        async def _go(_ev):
+            page.pop_dialog()
+            await _download_and_install()
+
+        page.show_dialog(
+            ft.AlertDialog(
+                modal=True,
+                bgcolor=p.get("surface"),
+                title=ft.Text(t("upd_confirm_title"), size=fs(15), weight=ft.FontWeight.BOLD, color=p["text"]),
+                content=ft.Text(t("upd_confirm_body"), size=fs(13), color=p["text"]),
+                actions=[
+                    ft.TextButton(content=ft.Text(t("cal_cancel"), size=fs(12)), on_click=lambda _ev: page.pop_dialog()),
+                    ft.FilledButton(
+                        content=ft.Text(t("upd_btn_install"), size=fs(12), weight=ft.FontWeight.BOLD),
+                        bgcolor=p["primary"],
+                        color="#FFFFFF",
+                        on_click=_go,
+                    ),
+                ],
+            )
+        )
+
     async def _download_and_install(_e=None):
         if busy["v"]:
             return
@@ -110,7 +137,7 @@ def build_update_section(
                     content=ft.Text(t("upd_btn_install"), size=fs(11.5), weight=ft.FontWeight.BOLD),
                     bgcolor=p["primary"],
                     color="#FFFFFF",
-                    on_click=_download_and_install,
+                    on_click=_confirm_install,
                 )
             )
         else:

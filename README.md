@@ -56,3 +56,10 @@ Apps update themselves from *Settings -> Check for updates*. Android signing use
 ## Where your data lives
 PC exe: next to the exe (or `~/BudgetTrackerData` if that folder is read-only). Android: the app's private storage.
 Updating replaces only the program, never the data.
+
+## Foreign-currency entries
+The add-entry form has a currency dropdown (default = main currency, set in Settings). Pick another currency,
+type the amount in it, and the entry is stored converted to the main currency (original amount shown beside it).
+Rates come from exchangerate-api.com: put your key in `API.env` as `EXCHANGE_API_KEY=...` next to the program
+(or set that environment variable). `API.env` is git-ignored — never commit it. Without a key the free
+keyless endpoint is used; rates are cached in `fx_rates.json` for offline use.

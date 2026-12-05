@@ -9,6 +9,8 @@ from datetime import date, datetime, timedelta
 import os
 import sys
 import threading
+
+import fx
 import time
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
@@ -1996,13 +1998,8 @@ def main(page: ft.Page):
             )
 
         items: List[ft.Control] = [
-            ft.Row(
-                [
-                    ft.Text(t("sidebar_overview", month=data_mgr.format_period(compact=True)), size=17, weight=ft.FontWeight.BOLD, color=p["text"], expand=True),
-                    ft.Row(kpi_hdr_actions, spacing=6, tight=True),
-                ],
-                alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
-            ),
+            ft.Text(t("sidebar_overview", month=data_mgr.format_period(compact=True)), size=17, weight=ft.FontWeight.BOLD, color=p["text"]),
+            ft.Row(kpi_hdr_actions, spacing=6, wrap=True, run_spacing=6),
             row_item(t("kpi_daily_title"), daily_val, daily_sub, "#0EA5E9", daily_col),
             row_item(
                 t("kpi_salary_title_initial") if s.get("is_initial_period") else t("kpi_salary_title"),
@@ -2959,6 +2956,9 @@ def main(page: ft.Page):
                     color=price_col,
                 ),
             ]
+            fx_txt = fx.foreign_note(item)
+            if fx_txt:
+                right_items.append(ft.Text(fx_txt, size=11, italic=True, color=sub_col))
             if is_rec:
                 right_items.append(
                     make_paid_toggle_btn(
@@ -5982,7 +5982,17 @@ def main(page: ft.Page):
             keyboard_type=ft.KeyboardType.NUMBER,
             text_style=ft.TextStyle(size=22, weight=ft.FontWeight.BOLD),
             autofocus=not is_edit,
+            expand=True,
         )
+        cur_dd = ft.Dropdown(
+            label=t("fx_lbl"),
+            value=cur,
+            width=104,
+            options=[ft.DropdownOption(key=c, text=c) for c in CURRENCIES],
+            visible=not is_edit,
+        )
+        if not is_edit:
+            threading.Thread(target=lambda: data_mgr.prefetch_rates(), daemon=True).start()
         desc_in = ft.TextField(
             label=t("csv_desc"),
             hint_text=t("ph_desc"),
@@ -6041,6 +6051,15 @@ def main(page: ft.Page):
 
             sel_type = list(type_seg.selected)[0] if type_seg.selected else "Everyday Expense"
             sel_nec = list(nec_seg.selected)[0] if nec_seg.selected else "Essential"
+            foreign = "" if is_edit or (cur_dd.value or cur) == cur else (cur_dd.value or "")
+            orig_amount = price
+            if foreign:
+                converted = data_mgr.convert_to_main(price, foreign)
+                if converted is None:
+                    price_in.error = t("fx_unavailable")
+                    page.update()
+                    return
+                price = converted
             entry_data = {
                 "date": d_val,
                 "description": desc,
@@ -6050,6 +6069,9 @@ def main(page: ft.Page):
                 "necessity": sel_nec,
                 "comment": (comment_in.value or "").strip(),
             }
+            if foreign:
+                entry_data["orig_currency"] = foreign
+                entry_data["orig_amount"] = orig_amount
             page.pop_dialog()
 
             if is_edit and edit_item is not None:
@@ -6127,7 +6149,7 @@ def main(page: ft.Page):
                 weight=ft.FontWeight.BOLD,
                 color=p["text"],
             ),
-            price_in,
+            ft.Row([price_in, cur_dd], spacing=8),
             desc_in,
             cat_dd,
             nec_seg,

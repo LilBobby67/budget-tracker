@@ -65,7 +65,7 @@ jobs:
             --android-signing-key-password "${{ secrets.ANDROID_KEY_PASSWORD }}" \
             --android-signing-key-alias "${{ secrets.ANDROID_KEY_ALIAS }}" \
             --exclude archive_tkinter --exclude tools --exclude .github --exclude exe_build \
-            --exclude "test_*.py" --exclude MOBILE_ANDROID_GUIDE.md --exclude budget_desktop_ui.py --exclude win32_titlebar.py
+            --exclude "test_*.py" --exclude budget_desktop_ui.py --exclude win32_titlebar.py
           ls -la build/apk
           cp build/apk/*.apk BudgetTracker.apk
       - uses: actions/upload-artifact@v4
