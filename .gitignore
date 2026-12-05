@@ -25,3 +25,4 @@ __pycache__/
 API.env
 *.env
 fx_rates.json
+fx_key.py

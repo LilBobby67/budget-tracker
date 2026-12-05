@@ -13,6 +13,7 @@ New-Item -ItemType Directory -Force $staging | Out-Null
 foreach ($f in "budget_data_manager.py","translations.py","app_version.py","updater.py","update_ui.py","charts.py","win32_titlebar.py","fx.py","budget_desktop_ui.py") {
     Copy-Item (Join-Path $src $f) $staging
 }
+if (Test-Path (Join-Path $src "fx_key.py")) { Copy-Item (Join-Path $src "fx_key.py") $staging }
 Copy-Item (Join-Path $src "assets") (Join-Path $staging "assets") -Recurse
 
 @'
@@ -43,6 +44,7 @@ $packArgs = @(
     "--hidden-import", "charts",
     "--hidden-import", "win32_titlebar",
     "--hidden-import", "fx",
+    "--hidden-import", "fx_key",
     "--product-name", "Budget Tracker",
     "--file-description", "Budget Tracker",
     "--product-version", $ver,

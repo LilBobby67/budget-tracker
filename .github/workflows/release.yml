@@ -22,6 +22,11 @@ jobs:
           VER="${GITHUB_REF_NAME#v}"
           sed -i "s/^APP_VERSION = .*/APP_VERSION = \"$VER\"/" app_version.py
           cat app_version.py
+      - name: Embed exchange-rate key (from secret, not in repo)
+        shell: bash
+        run: |
+          [ -n "${{ secrets.EXCHANGE_API_KEY }}" ] && printf 'KEY = "%s"
+' "${{ secrets.EXCHANGE_API_KEY }}" > fx_key.py || true
       - name: Install
         run: pip install flet==1.1.4 flet-cli==1.1.4 flet-desktop==1.1.4 pyinstaller==6.22.3 pillow pytest
       - name: Tests
@@ -50,6 +55,11 @@ jobs:
           VER="${GITHUB_REF_NAME#v}"
           sed -i "s/^APP_VERSION = .*/APP_VERSION = \"$VER\"/" app_version.py
           echo "VER=$VER" >> "$GITHUB_ENV"
+      - name: Embed exchange-rate key (from secret, not in repo)
+        shell: bash
+        run: |
+          [ -n "${{ secrets.EXCHANGE_API_KEY }}" ] && printf 'KEY = "%s"
+' "${{ secrets.EXCHANGE_API_KEY }}" > fx_key.py || true
       - run: pip install flet==1.1.4 flet-cli==1.1.4
       - name: Decode signing key
         run: echo "${{ secrets.ANDROID_KEYSTORE_BASE64 }}" | base64 -d > "$RUNNER_TEMP/release.jks"
