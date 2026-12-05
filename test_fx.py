@@ -11,6 +11,7 @@ def test_to_main():
 
 def test_api_key_from_file(tmp_path, monkeypatch):
     monkeypatch.delenv("EXCHANGE_API_KEY", raising=False)
+    monkeypatch.setitem(__import__("sys").modules, "fx_key", None)  # ignore any build-embedded key
     (tmp_path / "API.env").write_text("EXCHANGE_API_KEY=abc123secret\n")
     assert fx.load_api_key([str(tmp_path)]) == "abc123secret"
     (tmp_path / "API.env").write_text("abcdef1234567890\n")
