@@ -813,6 +813,18 @@ def calc_auto_work_hours(month_key: Optional[str] = None) -> float:
     return float(count_month_workdays(month_key) * WORK_HOURS_PER_DAY)
 
 
+def clean_todo_due(raw: Any, required: bool = False) -> str:
+    """Validate a task due date (ISO 'YYYY-MM-DD'); '' is allowed unless `required`."""
+    due = str(raw or "").strip()
+    if not due:
+        if required:
+            raise ValueError("A scheduled payment needs a valid due date (YYYY-MM-DD).")
+        return ""
+    if parse_iso_date(due) is None:
+        raise ValueError("Invalid due date (expected YYYY-MM-DD).")
+    return due
+
+
 def parse_iso_date(date_str: str) -> Optional[date]:
     """Parse YYYY-MM-DD into a date object, or return None."""
     if not isinstance(date_str, str) or len(date_str) != 10 or date_str[4] != "-" or date_str[7] != "-":
@@ -3127,6 +3139,7 @@ class BudgetDataManager:
                 }
                 if bill.get("todo_id") is not None:
                     updates["paid"] = bool(bill.get("paid", False))
+                    updates["todo_id"] = bill["todo_id"]
                 for k, v in updates.items():
                     if entry.get(k) != v:
                         entry[k] = v
@@ -3148,6 +3161,8 @@ class BudgetDataManager:
                     "recurring_group": b_group,
                     "paid": bool(bill.get("paid", False)) if bill.get("todo_id") is not None else False,
                 }
+                if bill.get("todo_id") is not None:
+                    new_entry["todo_id"] = bill["todo_id"]
                 self.entries.insert(0, new_entry)
                 existing_by_rec[bid] = new_entry
                 added += 1
@@ -3265,20 +3280,15 @@ class BudgetDataManager:
 
     @staticmethod
     def _clean_todo_money(data: Dict[str, Any]) -> Tuple[float, str, str]:
-        """Return (amount, pay_mode, due_date) with consistent values."""
+        """Return (amount, pay_mode, due_date). The due date is optional except for scheduled payments."""
         try:
             amount = round(max(0.0, float(data.get("amount", 0.0) or 0.0)), 2)
         except (TypeError, ValueError):
             amount = 0.0
         mode = str(data.get("pay_mode", TODO_PAY_NONE) or TODO_PAY_NONE)
         if amount <= 0 or mode not in (TODO_PAY_ON_COMPLETE, TODO_PAY_SCHEDULED):
-            return 0.0, TODO_PAY_NONE, ""
-        due = str(data.get("due_date", "") or "").strip()
-        if mode == TODO_PAY_SCHEDULED:
-            if parse_iso_date(due) is None:
-                raise ValueError("A scheduled payment needs a valid due date (YYYY-MM-DD).")
-            return amount, mode, due
-        return amount, mode, ""
+            return 0.0, TODO_PAY_NONE, clean_todo_due(data.get("due_date"))
+        return amount, mode, clean_todo_due(data.get("due_date"), required=(mode == TODO_PAY_SCHEDULED))
 
     def _sync_todo_bill(self, task: Dict[str, Any]) -> None:
         """Create/update/remove the one-time bill that backs a scheduled task."""
@@ -3344,6 +3354,8 @@ class BudgetDataManager:
         if not task.get("done"):
             amount, mode, due = self._clean_todo_money(data)
             task["amount"], task["pay_mode"], task["due_date"] = amount, mode, due
+        elif task.get("pay_mode") != TODO_PAY_SCHEDULED:
+            task["due_date"] = clean_todo_due(data.get("due_date", task.get("due_date", "")))
         self._sync_todo_bill(task)
         self.save_config()
         return task
@@ -3417,6 +3429,23 @@ class BudgetDataManager:
         open_t.sort(key=lambda t: (0, t.get("due_date", "")) if t.get("pay_mode") == TODO_PAY_SCHEDULED else (1, ""))
         done_t.sort(key=lambda t: t.get("done_date", ""), reverse=True)
         return open_t, done_t
+
+    def todo_tasks_by_date(self) -> Dict[str, List[Dict[str, Any]]]:
+        """Tasks that have a due date, grouped by ISO date (open first, then done; alphabetical)."""
+        out: Dict[str, List[Dict[str, Any]]] = {}
+        for t in self.todo_tasks:
+            d = str(t.get("due_date") or "")
+            if parse_iso_date(d) is None:
+                continue
+            out.setdefault(d, []).append(t)
+        for lst in out.values():
+            lst.sort(key=lambda t: (bool(t.get("done")), str(t.get("title", "")).lower()))
+        return out
+
+    @staticmethod
+    def is_todo_overdue(task: Dict[str, Any], today: Optional[date] = None) -> bool:
+        due = parse_iso_date(str(task.get("due_date") or ""))
+        return bool(due and not task.get("done") and due < (today or date.today()))
 
     def todo_pending_total(self) -> float:
         """Money still to be paid by open tasks."""

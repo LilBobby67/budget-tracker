@@ -103,3 +103,35 @@ def test_persistence_and_sections(dm):
     open_t, done_t = m2.todo_sections()
     assert [t["title"] for t in open_t] == ["b"] and [t["title"] for t in done_t] == ["a"]
     assert m2.visible_recurring_bills == []
+
+
+def test_due_date_on_plain_and_spend_tasks_and_calendar_lookup(dm):
+    m, _ = dm
+    d1 = date.today().isoformat()
+    d2 = (date.today() + timedelta(days=40)).isoformat()
+    a = m.add_todo({"title": "Renew passport", "due_date": d1})
+    b = m.add_todo({"title": "Buy gift", "amount": 25, "pay_mode": TODO_PAY_ON_COMPLETE, "due_date": d2})
+    m.add_todo({"title": "no date"})
+    assert a["due_date"] == d1 and a["pay_mode"] == TODO_PAY_NONE and a["bill_id"] is None
+    assert b["due_date"] == d2 and b["bill_id"] is None and spent(m) == 0  # a deadline, not a bill
+    by = m.todo_tasks_by_date()
+    assert sorted(by) == sorted([d1, d2]) and by[d1][0]["title"] == "Renew passport"
+    with pytest.raises(ValueError):
+        m.add_todo({"title": "bad", "due_date": "31/12"})
+    # overdue + editing the date on a completed plain task
+    old = (date.today() - timedelta(days=2)).isoformat()
+    c = m.add_todo({"title": "old", "due_date": old})
+    assert m.is_todo_overdue(c)
+    m.toggle_todo(c["id"])
+    assert not m.is_todo_overdue(c)
+    m.update_todo(c["id"], {"title": "old", "due_date": d2})
+    assert m.todo_tasks_by_date()[d2][-1]["title"] == "old" or c in m.todo_tasks_by_date()[d2]
+
+
+def test_scheduled_entries_are_tagged_for_upcoming_dues(dm):
+    m, _ = dm
+    t = m.add_todo({"title": "Loan", "amount": 90, "pay_mode": TODO_PAY_SCHEDULED, "due_date": date.today().isoformat()})
+    e = [e for e in m.entries if e.get("recurring_id") == t["bill_id"]][0]
+    assert e["todo_id"] == t["id"]
+    m.toggle_todo(t["id"])
+    assert m.entries[0]["paid"] is True and m.entries[0]["todo_id"] == t["id"]

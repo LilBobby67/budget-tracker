@@ -4,6 +4,7 @@ Designed for effortless one-thumb use on Android phones while maintaining 100%
 feature, formula, theme, translation, and storage parity with budget_app.py.
 """
 
+import calendar
 from datetime import date, datetime, timedelta
 import os
 import re
@@ -54,9 +55,11 @@ from budget_data_manager import (
 )
 from translations import (
     COOLDOWN_HOURS_ORDER,
+    FULL_MONTHS,
     INCOME_TAGS,
     LANGUAGE_LABELS,
     SHORT_MONTHS,
+    SHORT_WEEKDAYS,
     canon_income_tag,
     canon_savings_source,
     format_short_date as format_loc_short_date,
@@ -449,6 +452,7 @@ def main(page: ft.Page):
     # UI State
     selected_tab_index = 0
     selected_section = "finance"  # "finance" (5 tabs) or "todo"; finance tab index is kept while in todo
+    selected_todo_tab = "list"  # "list" or "calendar" inside the To-Do section
     search_query = ""
     filter_type = "All"
     filter_necessity = "All Needs/Wants"
@@ -896,7 +900,7 @@ def main(page: ft.Page):
                 bgcolor=p["primary"],
                 foreground_color=fab_fg,
                 tooltip=t("todo_add_header"),
-                on_click=lambda e: open_todo_sheet(),
+                on_click=lambda e: open_todo_sheet(due=todo_ui["cal_selected"] if selected_todo_tab == "calendar" else ""),
             )
         elif data_mgr.view_mode or selected_tab_index == 4:
             page.floating_action_button = None
@@ -1149,7 +1153,19 @@ def main(page: ft.Page):
         )
         scale_control_tree(page.navigation_bar)
         if selected_section == "todo":
-            page.navigation_bar = None  # To-Do has no bottom tabs; Finance's tab is remembered
+            # To-Do has its own two bottom tabs; Finance's selected tab is remembered separately.
+            page.navigation_bar = ft.NavigationBar(
+                bgcolor=p["surface"],
+                indicator_color=ft.Colors.with_opacity(0.16, p["primary"]),
+                height=80 if is_mobile else None,
+                destinations=[
+                    ft.NavigationBarDestination(icon=ft.Icons.CHECKLIST_OUTLINED, selected_icon=ft.Icons.CHECKLIST, label=t("todo_list_tab")),
+                    ft.NavigationBarDestination(icon=ft.Icons.CALENDAR_MONTH_OUTLINED, selected_icon=ft.Icons.CALENDAR_MONTH, label=t("todo_cal_tab")),
+                ],
+                selected_index=1 if selected_todo_tab == "calendar" else 0,
+                on_change=on_todo_nav_change,
+            )
+            scale_control_tree(page.navigation_bar)
         build_section_switch()
         update_fab()
 
@@ -1170,7 +1186,7 @@ def main(page: ft.Page):
         search_debounce_state["gen"] = search_debounce_state.get("gen", 0) + 1
 
     def render_active_tab(force: bool = True):
-        key = 5 if selected_section == "todo" else selected_tab_index
+        key = (6 if selected_todo_tab == "calendar" else 5) if selected_section == "todo" else selected_tab_index
         if not force and key in tab_cache:
             if (
                 key != 2
@@ -1182,6 +1198,8 @@ def main(page: ft.Page):
 
         if key == 5:
             view = build_todo_view()
+        elif key == 6:
+            view = build_todo_calendar_view()
         elif key == 0:
             view = build_home_view()
         elif key == 1:
@@ -1225,8 +1243,17 @@ def main(page: ft.Page):
         switch_to_tab(e.control.selected_index)
 
     # -----------------------------------------------------------------------
-    # To-Do section (top-level sibling of the Finance tabs)
+    # To-Do section (top-level sibling of the Finance tabs): List + Calendar
     # -----------------------------------------------------------------------
+
+    todo_ui: Dict[str, Any] = {
+        "open_collapsed": False,
+        "done_collapsed": False,
+        "due_collapsed": False,
+        "cal_year": date.today().year,
+        "cal_month": date.today().month,
+        "cal_selected": date.today().isoformat(),
+    }
 
     def switch_section(key: str):
         nonlocal selected_section
@@ -1235,6 +1262,16 @@ def main(page: ft.Page):
         cancel_search_debounce()
         selected_section = key  # Finance keeps its own selected_tab_index, so it is restored on return
         update_chrome()
+        render_active_tab(force=False)
+        page.update()
+
+    def on_todo_nav_change(e):
+        nonlocal selected_todo_tab
+        new_tab = "calendar" if e.control.selected_index == 1 else "list"
+        if new_tab == selected_todo_tab:
+            return
+        selected_todo_tab = new_tab
+        update_fab()
         render_active_tab(force=False)
         page.update()
 
@@ -1317,13 +1354,14 @@ def main(page: ft.Page):
             )
         )
 
-    def open_todo_sheet(task: Optional[Dict[str, Any]] = None):
+    def open_todo_sheet(task: Optional[Dict[str, Any]] = None, due: str = ""):
         if data_mgr.view_mode:
             return
         p = pal()
         cur = data_mgr.currency
         is_edit = task is not None
         locked = bool(task and task.get("done"))  # money settings are fixed once completed
+        due_locked = bool(locked and task and task.get("pay_mode") == TODO_PAY_SCHEDULED)
         init_amt = float(task.get("amount", 0.0) or 0.0) if task else 0.0
         init_mode = task.get("pay_mode") if task and task.get("pay_mode") in (TODO_PAY_ON_COMPLETE, TODO_PAY_SCHEDULED) else TODO_PAY_ON_COMPLETE
 
@@ -1342,36 +1380,35 @@ def main(page: ft.Page):
             selected=[init_mode],
             disabled=locked,
         )
-        due_in = make_date_field(label=t("todo_lbl_due"), value=(task.get("due_date") if task and task.get("due_date") else date.today().isoformat()))
+        due_in = make_date_field(
+            label=t("todo_lbl_due_opt"),
+            value=(task.get("due_date") if task and task.get("due_date") else due),
+            placeholder=t("todo_lbl_due_opt"),
+            allow_clear=not due_locked,
+        )
         hint = ft.Text("", size=12, color=p["muted"])
-        money_box = ft.Column([ft.Text(t("todo_lbl_mode"), size=12, color=p["muted"]), mode_seg, due_in.control, hint], spacing=8, visible=False)
+        money_box = ft.Column([ft.Text(t("todo_lbl_mode"), size=12, color=p["muted"]), mode_seg, hint], spacing=8, visible=init_amt > 0)
         note_in = ft.TextField(label=t("todo_lbl_note"), value=task.get("note", "") if task else "", multiline=True, min_lines=1, max_lines=3)
 
         def amount_value() -> float:
             raw = (amount_in.value or "").replace(",", ".").strip()
             return float(raw) if raw else 0.0
 
+        def cur_mode() -> str:
+            return list(mode_seg.selected)[0] if mode_seg.selected else TODO_PAY_ON_COMPLETE
+
         def refresh_money(_e=None):
             try:
                 has = amount_value() > 0
             except ValueError:
                 has = False
-            sched = (list(mode_seg.selected)[0] if mode_seg.selected else TODO_PAY_ON_COMPLETE) == TODO_PAY_SCHEDULED
             money_box.visible = has
-            due_in.control.visible = sched
-            hint.value = t("todo_hint_scheduled") if sched else t("todo_hint_complete")
+            hint.value = t("todo_hint_scheduled") if cur_mode() == TODO_PAY_SCHEDULED else t("todo_hint_complete")
             page.update()
 
         amount_in.on_change = refresh_money
         mode_seg.on_change = refresh_money
-        try:
-            has0 = init_amt > 0
-            money_box.visible = has0
-            sched0 = init_mode == TODO_PAY_SCHEDULED
-            due_in.control.visible = sched0
-            hint.value = t("todo_hint_scheduled") if sched0 else t("todo_hint_complete")
-        except Exception:
-            pass
+        hint.value = t("todo_hint_scheduled") if init_mode == TODO_PAY_SCHEDULED else t("todo_hint_complete")
 
         def save(e):
             title = (title_in.value or "").strip()
@@ -1389,14 +1426,14 @@ def main(page: ft.Page):
                 page.update()
                 return
             amount_in.error = None
-            mode = (list(mode_seg.selected)[0] if mode_seg.selected else TODO_PAY_ON_COMPLETE) if amount > 0 else TODO_PAY_NONE
-            due = (due_in.value or "").strip()
-            if amount > 0 and mode == TODO_PAY_SCHEDULED and not validate_iso_date(due):
+            mode = cur_mode() if amount > 0 else TODO_PAY_NONE
+            due_v = (due_in.value or "").strip()
+            if (due_v and not validate_iso_date(due_v)) or (amount > 0 and mode == TODO_PAY_SCHEDULED and not due_v):
                 due_in.error = t("todo_err_due")
                 page.update()
                 return
             due_in.error = None
-            payload = {"title": title, "note": note_in.value or "", "amount": amount, "pay_mode": mode, "due_date": due}
+            payload = {"title": title, "note": note_in.value or "", "amount": amount, "pay_mode": mode, "due_date": due_v}
             try:
                 if is_edit and task is not None:
                     data_mgr.update_todo(task["id"], payload)
@@ -1417,6 +1454,7 @@ def main(page: ft.Page):
                     title_in,
                     amount_in,
                     money_box,
+                    due_in.control,
                     note_in,
                     ft.FilledButton(
                         content=ft.Text(t("todo_btn_save") if is_edit else t("todo_btn_add"), size=14, weight=ft.FontWeight.W_600),
@@ -1433,87 +1471,110 @@ def main(page: ft.Page):
             )
         )
 
-    def build_todo_view() -> ft.Control:
+    def build_task_card(task: Dict[str, Any]) -> ft.Control:
         p = pal()
         lang = data_mgr.language
         vm = data_mgr.view_mode
-        open_tasks, done_tasks = data_mgr.todo_sections()
-        pending = data_mgr.todo_pending_total()
         today = date.today()
-
-        def build_task_card(task: Dict[str, Any]) -> ft.Control:
-            done = bool(task.get("done"))
-            amount = float(task.get("amount", 0.0) or 0.0)
-            mode = task.get("pay_mode", TODO_PAY_NONE)
-            badges: List[ft.Control] = []
-            accent = None
-            if amount > 0:
-                if mode == TODO_PAY_SCHEDULED:
-                    due_dt = parse_iso_date(task.get("due_date", ""))
-                    due_txt = format_loc_short_date(lang, due_dt, include_year=True) if due_dt else task.get("due_date", "")
-                    if done:
-                        badges.append(make_pill(t("todo_badge_paid"), ft.Colors.with_opacity(0.15, p["success"]), p["success"]))
-                    elif due_dt and due_dt < today:
-                        badges.append(make_pill(t("todo_badge_overdue", date=due_txt), ft.Colors.with_opacity(0.15, p["danger"]), p["danger"]))
-                        accent = p["danger"]
-                    else:
-                        badges.append(make_pill(t("todo_badge_due", date=due_txt), ft.Colors.with_opacity(0.15, p["primary"]), p["primary"]))
-                elif done:
+        done = bool(task.get("done"))
+        amount = float(task.get("amount", 0.0) or 0.0)
+        mode = task.get("pay_mode", TODO_PAY_NONE)
+        due_dt = parse_iso_date(task.get("due_date", ""))
+        due_txt = format_loc_short_date(lang, due_dt, include_year=True) if due_dt else ""
+        overdue = bool(due_dt and not done and due_dt < today)
+        badges: List[ft.Control] = []
+        if amount > 0:
+            if mode == TODO_PAY_SCHEDULED and done:
+                badges.append(make_pill(t("todo_badge_paid"), ft.Colors.with_opacity(0.15, p["success"]), p["success"]))
+            elif mode == TODO_PAY_ON_COMPLETE:
+                if done:
                     badges.append(make_pill(t("todo_badge_spent"), ft.Colors.with_opacity(0.15, p["success"]), p["success"]))
                 else:
                     badges.append(make_pill(t("todo_badge_complete"), ft.Colors.with_opacity(0.15, p["warning"]), p["warning"]))
-            note = str(task.get("note", "") or "").strip()
-            text_col: List[ft.Control] = [
-                ft.Text(
-                    str(task.get("title", "")),
-                    size=15,
-                    weight=ft.FontWeight.W_600,
-                    color=p["muted"] if done else p["text"],
-                    style=ft.TextStyle(decoration=ft.TextDecoration.LINE_THROUGH) if done else None,
-                )
-            ]
-            if badges:
-                text_col.append(ft.Row(badges, spacing=6, wrap=True))
-            if note:
-                text_col.append(ft.Text(note, size=12, italic=True, color=p["muted"], max_lines=2, overflow=ft.TextOverflow.ELLIPSIS))
-            right: List[ft.Control] = []
-            if amount > 0:
-                right.append(ft.Text(fmt_money(amount), size=15, weight=ft.FontWeight.BOLD, color=p["muted"] if done else p["text"]))
-            return make_card(
-                padding=ft.Padding(6, 8, 6, 8),
-                radius=14,
-                accent_left=accent,
-                on_click=None if vm else (lambda e, tk=task: open_todo_sheet(tk)),
-                content=ft.Row(
-                    [
-                        ft.IconButton(
-                            icon=ft.Icons.CHECK_CIRCLE if done else ft.Icons.RADIO_BUTTON_UNCHECKED,
-                            icon_size=28,
-                            icon_color=p["success"] if done else p["muted"],
-                            disabled=vm,
-                            on_click=lambda e, tid=task["id"]: on_toggle_todo(tid),
-                        ),
-                        ft.Column(text_col, spacing=4, expand=True),
-                        ft.Column(
-                            [
-                                *right,
-                                ft.IconButton(
-                                    icon=ft.Icons.DELETE_OUTLINE_ROUNDED,
-                                    icon_size=18,
-                                    icon_color=p["muted"],
-                                    disabled=vm,
-                                    on_click=lambda e, tk=task: confirm_delete_todo(tk),
-                                ),
-                            ],
-                            spacing=0,
-                            horizontal_alignment=ft.CrossAxisAlignment.END,
-                        ),
-                    ],
-                    vertical_alignment=ft.CrossAxisAlignment.CENTER,
-                    spacing=2,
-                ),
+        if due_dt and not (done and mode == TODO_PAY_NONE):
+            if overdue:
+                badges.append(make_pill(t("todo_badge_overdue", date=due_txt), ft.Colors.with_opacity(0.15, p["danger"]), p["danger"]))
+            else:
+                badges.append(make_pill(t("todo_badge_due", date=due_txt), ft.Colors.with_opacity(0.15, p["primary"]), p["primary"]))
+        note = str(task.get("note", "") or "").strip()
+        text_col: List[ft.Control] = [
+            ft.Text(
+                str(task.get("title", "")),
+                size=15,
+                weight=ft.FontWeight.W_600,
+                color=p["muted"] if done else p["text"],
+                style=ft.TextStyle(decoration=ft.TextDecoration.LINE_THROUGH) if done else None,
             )
+        ]
+        if badges:
+            text_col.append(ft.Row(badges, spacing=6, wrap=True))
+        if note:
+            text_col.append(ft.Text(note, size=12, italic=True, color=p["muted"], max_lines=2, overflow=ft.TextOverflow.ELLIPSIS))
+        right: List[ft.Control] = []
+        if amount > 0:
+            right.append(ft.Text(fmt_money(amount), size=15, weight=ft.FontWeight.BOLD, color=p["muted"] if done else p["text"]))
+        return make_card(
+            padding=ft.Padding(6, 8, 6, 8),
+            radius=14,
+            accent_left=p["danger"] if overdue else None,
+            on_click=None if vm else (lambda e, tk=task: open_todo_sheet(tk)),
+            content=ft.Row(
+                [
+                    ft.IconButton(
+                        icon=ft.Icons.CHECK_CIRCLE if done else ft.Icons.RADIO_BUTTON_UNCHECKED,
+                        icon_size=28,
+                        icon_color=p["success"] if done else p["muted"],
+                        disabled=vm,
+                        on_click=lambda e, tid=task["id"]: on_toggle_todo(tid),
+                    ),
+                    ft.Column(text_col, spacing=4, expand=True),
+                    ft.Column(
+                        [
+                            *right,
+                            ft.IconButton(
+                                icon=ft.Icons.DELETE_OUTLINE_ROUNDED,
+                                icon_size=18,
+                                icon_color=p["muted"],
+                                disabled=vm,
+                                on_click=lambda e, tk=task: confirm_delete_todo(tk),
+                            ),
+                        ],
+                        spacing=0,
+                        horizontal_alignment=ft.CrossAxisAlignment.END,
+                    ),
+                ],
+                vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                spacing=2,
+            ),
+        )
 
+    def todo_section_header(label: str, key: str) -> ft.Control:
+        p = pal()
+        collapsed = bool(todo_ui.get(key))
+
+        def toggle(e):
+            todo_ui[key] = not bool(todo_ui.get(key))
+            render_active_tab(force=True)
+            page.update()
+
+        return ft.Container(
+            ink=True,
+            on_click=toggle,
+            border_radius=10,
+            padding=ft.Padding(4, 6, 4, 6),
+            content=ft.Row(
+                [
+                    ft.Icon(ft.Icons.CHEVRON_RIGHT_ROUNDED if collapsed else ft.Icons.KEYBOARD_ARROW_DOWN_ROUNDED, size=20, color=p["muted"]),
+                    ft.Text(label, size=12, weight=ft.FontWeight.BOLD, color=p["muted"]),
+                ],
+                spacing=4,
+            ),
+        )
+
+    def build_todo_view() -> ft.Control:
+        p = pal()
+        open_tasks, done_tasks = data_mgr.todo_sections()
+        pending = data_mgr.todo_pending_total()
         head_items: List[ft.Control] = [
             ft.Text(t("todo_tab"), size=15, weight=ft.FontWeight.BOLD, color=p["text"], expand=True),
         ]
@@ -1523,14 +1584,116 @@ def main(page: ft.Page):
         if not data_mgr.todo_tasks:
             controls.append(make_card(padding=22, radius=14, content=ft.Text(t("todo_empty"), color=p["muted"], size=13, text_align=ft.TextAlign.CENTER)))
         else:
-            controls.append(ft.Text(t("todo_open_hdr", count=len(open_tasks)), size=12, weight=ft.FontWeight.BOLD, color=p["muted"]))
-            controls.extend(build_task_card(tk) for tk in open_tasks)
+            controls.append(todo_section_header(t("todo_open_hdr", count=len(open_tasks)), "open_collapsed"))
+            if not todo_ui["open_collapsed"]:
+                controls.extend(build_task_card(tk) for tk in open_tasks)
             if done_tasks:
-                controls.append(ft.Text(t("todo_done_hdr", count=len(done_tasks)), size=12, weight=ft.FontWeight.BOLD, color=p["muted"]))
-                controls.extend(build_task_card(tk) for tk in done_tasks)
+                controls.append(todo_section_header(t("todo_done_hdr", count=len(done_tasks)), "done_collapsed"))
+                if not todo_ui["done_collapsed"]:
+                    controls.extend(build_task_card(tk) for tk in done_tasks)
         controls.append(ft.Container(height=80))
         return ft.Column(controls, scroll=ft.ScrollMode.ADAPTIVE, expand=True, spacing=10)
 
+    def build_todo_calendar_view() -> ft.Control:
+        p = pal()
+        lang = data_mgr.language
+        today = date.today()
+        year, month = int(todo_ui["cal_year"]), int(todo_ui["cal_month"])
+        sel_iso = todo_ui["cal_selected"] or today.isoformat()
+        by_date = data_mgr.todo_tasks_by_date()
+
+        def go(delta: int):
+            m0 = year * 12 + (month - 1) + delta
+            todo_ui["cal_year"], mm = divmod(m0, 12)
+            todo_ui["cal_month"] = mm + 1
+            render_active_tab(force=True)
+            page.update()
+
+        def go_today():
+            todo_ui["cal_year"], todo_ui["cal_month"] = today.year, today.month
+            todo_ui["cal_selected"] = today.isoformat()
+            render_active_tab(force=True)
+            page.update()
+
+        def select(iso: str):
+            todo_ui["cal_selected"] = iso
+            render_active_tab(force=True)
+            page.update()
+
+        def dot(task: Dict[str, Any]) -> ft.Control:
+            done = bool(task.get("done"))
+            overdue = data_mgr.is_todo_overdue(task, today)
+            col = p["success"] if done else (p["danger"] if overdue else (p["warning"] if float(task.get("amount", 0) or 0) > 0 else p["primary"]))
+            return ft.Container(width=6, height=6, border_radius=3, bgcolor=col)
+
+        def cell(d: Optional[date]) -> ft.Control:
+            if d is None:
+                return ft.Container(expand=True, height=52)
+            iso = d.isoformat()
+            tasks = by_date.get(iso, [])
+            is_today, is_sel = d == today, iso == sel_iso
+            return ft.Container(
+                expand=True,
+                height=52,
+                border_radius=10,
+                bgcolor=ft.Colors.with_opacity(0.14, p["primary"]) if is_sel else (p["surface_alt"] if tasks else None),
+                border=ft.Border.all(2 if is_sel else 1, p["primary"] if is_sel else (p["border"] if tasks else "transparent")),
+                ink=True,
+                on_click=lambda e, i=iso: select(i),
+                content=ft.Column(
+                    [
+                        ft.Container(
+                            content=ft.Text(
+                                str(d.day),
+                                size=13,
+                                weight=ft.FontWeight.BOLD if is_today else ft.FontWeight.W_500,
+                                color=contrast_text_for_bg(p["primary"]) if is_today else p["text"],
+                            ),
+                            bgcolor=p["primary"] if is_today else None,
+                            border_radius=10,
+                            padding=ft.Padding(7, 1, 7, 1),
+                        ),
+                        ft.Row([dot(tk) for tk in tasks[:3]] + ([ft.Text("+", size=9, color=p["muted"])] if len(tasks) > 3 else []), spacing=2, alignment=ft.MainAxisAlignment.CENTER, height=8),
+                    ],
+                    spacing=2,
+                    horizontal_alignment=ft.CrossAxisAlignment.CENTER,
+                    alignment=ft.MainAxisAlignment.CENTER,
+                ),
+            )
+
+        wd = SHORT_WEEKDAYS.get(lang, SHORT_WEEKDAYS["en"])
+        grid: List[ft.Control] = [
+            ft.Row([ft.Container(expand=True, alignment=ft.Alignment.CENTER, content=ft.Text(w, size=11, weight=ft.FontWeight.BOLD, color=p["muted"])) for w in wd], spacing=2)
+        ]
+        for week in calendar.Calendar(firstweekday=0).monthdatescalendar(year, month):
+            grid.append(ft.Row([cell(d if d.month == month else None) for d in week], spacing=2))
+
+        header = ft.Row(
+            [
+                ft.IconButton(icon=ft.Icons.CHEVRON_LEFT_ROUNDED, icon_color=p["text"], on_click=lambda e: go(-1)),
+                ft.Text(f"{FULL_MONTHS.get(lang, FULL_MONTHS['en'])[month - 1]} {year}", size=16, weight=ft.FontWeight.BOLD, color=p["text"], expand=True, text_align=ft.TextAlign.CENTER),
+                ft.TextButton(content=ft.Text(t("todo_cal_today"), size=12), on_click=lambda e: go_today()),
+                ft.IconButton(icon=ft.Icons.CHEVRON_RIGHT_ROUNDED, icon_color=p["text"], on_click=lambda e: go(1)),
+            ],
+            vertical_alignment=ft.CrossAxisAlignment.CENTER,
+            spacing=0,
+        )
+        sel_dt = parse_iso_date(sel_iso) or today
+        day_tasks = by_date.get(sel_dt.isoformat(), [])
+        day_cards: List[ft.Control] = [build_task_card(tk) for tk in day_tasks] or [
+            make_card(padding=18, radius=14, content=ft.Text(t("todo_cal_empty_day"), color=p["muted"], size=12, text_align=ft.TextAlign.CENTER))
+        ]
+        return ft.Column(
+            [
+                make_card(padding=ft.Padding(8, 6, 8, 10), radius=16, content=ft.Column([header, *grid], spacing=4)),
+                ft.Text(format_loc_short_date(lang, sel_dt, include_year=True), size=14, weight=ft.FontWeight.BOLD, color=p["text"]),
+                *day_cards,
+                ft.Container(height=80),
+            ],
+            scroll=ft.ScrollMode.ADAPTIVE,
+            expand=True,
+            spacing=10,
+        )
 
     def return_to_current_month():
         data_mgr.load_month(data_mgr.current_month)
@@ -2911,7 +3074,8 @@ def main(page: ft.Page):
             filtered_extra: Optional[List[Dict[str, Any]]] = None,
         ) -> List[ft.Control]:
             extra_list = filtered_extra if filtered_extra is not None else compute_filtered_extra_incomes()
-            recurring_items = [x for x in filtered_list if x.get("recurring_id") is not None]
+            due_items = sorted((x for x in filtered_list if x.get("todo_id") is not None), key=lambda x: str(x.get("date", "")))
+            recurring_items = [x for x in filtered_list if x.get("recurring_id") is not None and x.get("todo_id") is None]
             other_items = [x for x in filtered_list if x.get("recurring_id") is None]
             cards: List[ft.Control] = []
             if not filtered_list and not extra_list:
@@ -3220,7 +3384,48 @@ def main(page: ft.Page):
                             for it in recurring_items:
                                 cards.append(build_clean_entry_row(it))
 
-                if recurring_items and other_items:
+                if due_items:
+                    if recurring_items:
+                        cards.append(ft.Container(height=4))
+                    due_collapsed = bool(todo_ui.get("due_collapsed"))
+                    due_paid = sum(1 for x in due_items if x.get("paid"))
+                    due_sum = sum(float(x.get("price", 0.0)) for x in due_items)
+
+                    def toggle_due_section(e):
+                        todo_ui["due_collapsed"] = not bool(todo_ui.get("due_collapsed"))
+                        if refresh_tx_hook:
+                            refresh_tx_hook[0]()
+                        else:
+                            render_active_tab()
+                            page.update()
+
+                    cards.append(
+                        ft.Container(
+                            content=ft.Row(
+                                [
+                                    ft.Text(t("trans_sec_due", count=len(due_items)), size=12, weight=ft.FontWeight.BOLD, color=p["primary"], expand=True),
+                                    ft.Text(
+                                        t("trans_sec_due_meta", paid=due_paid, total=len(due_items), cur=cur, amount=f"{due_sum:,.2f}"),
+                                        size=11,
+                                        weight=ft.FontWeight.W_600,
+                                        color=p["muted"],
+                                    ),
+                                    ft.Icon(ft.Icons.CHEVRON_RIGHT_ROUNDED if due_collapsed else ft.Icons.KEYBOARD_ARROW_DOWN_ROUNDED, size=16, color=p["muted"]),
+                                ],
+                                spacing=6,
+                                vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                            ),
+                            padding=ft.Padding(4, 6, 4, 6),
+                            ink=True,
+                            border_radius=10,
+                            on_click=toggle_due_section,
+                        )
+                    )
+                    if not due_collapsed:
+                        for it in due_items:
+                            cards.append(build_clean_entry_row(it))
+
+                if (recurring_items or due_items) and other_items:
                     cards.append(ft.Container(height=4))
 
                 if other_items:
