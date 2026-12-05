@@ -24,6 +24,14 @@ ENV_NAME = "EXCHANGE_API_KEY"
 ISO = {"€": "EUR", "$": "USD", "£": "GBP", "¥": "JPY", "zł": "PLN", "CHF": "CHF", "C$": "CAD", "A$": "AUD"}
 
 
+# ISO codes offered in the add-entry currency dropdown (main-currency symbols map via ISO above)
+ENTRY_CURRENCIES = [
+    "EUR", "USD", "GBP", "JPY", "PLN", "CHF", "CAD", "AUD", "SEK", "NOK", "DKK", "CZK", "HUF",
+    "RON", "BGN", "ISK", "TRY", "UAH", "RUB", "CNY", "HKD", "SGD", "KRW", "INR", "AED", "ILS",
+    "BRL", "MXN", "ZAR", "NZD", "THB",
+]
+
+
 def iso_code(symbol: str) -> str:
     return ISO.get(symbol, symbol)
 

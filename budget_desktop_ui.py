@@ -2027,7 +2027,7 @@ def main(page: ft.Page):
         )
         price_tf = make_textfield(
             value=state["tx_price"],
-            hint_text=t("ph_price", cur=cur),
+            hint_text=t("ph_price_plain"),
             disabled=vm,
             expand=True,
             on_change=lambda e: state.__setitem__("tx_price", e.control.value or ""),
@@ -2041,11 +2041,11 @@ def main(page: ft.Page):
         if not is_edit:
             threading.Thread(target=lambda: data_mgr.prefetch_rates(), daemon=True).start()
         cur_dd = make_dropdown(
-            options=[ft.DropdownOption(key=c, text=c) for c in CURRENCIES],
-            value=state["tx_cur"] if state["tx_cur"] in CURRENCIES else cur,
+            options=[ft.DropdownOption(key=c, text=c) for c in fx.ENTRY_CURRENCIES],
+            value=state["tx_cur"] if state["tx_cur"] in fx.ENTRY_CURRENCIES else fx.iso_code(cur),
             disabled=vm,
-            width=sc(84),
-            on_select=lambda e: state.__setitem__("tx_cur", e.control.value or cur),
+            width=sc(92),
+            on_select=lambda e: state.__setitem__("tx_cur", e.control.value or fx.iso_code(cur)),
         )
         cat_dd = make_dropdown(
             options=[ft.DropdownOption(key=c, text=tr_category(lang, c)) for c in CATEGORIES],
@@ -2139,7 +2139,7 @@ def main(page: ft.Page):
             if not validate_iso_date(d_str):
                 show_alert(t("dlg_invalid_date_title"), t("dlg_invalid_date_msg"))
                 return
-            foreign = state["tx_cur"] if state["editing_entry_id"] is None and state["tx_cur"] in CURRENCIES and state["tx_cur"] != data_mgr.currency else ""
+            foreign = state["tx_cur"] if state["editing_entry_id"] is None and state["tx_cur"] in fx.ENTRY_CURRENCIES and state["tx_cur"] != fx.iso_code(data_mgr.currency) else ""
             orig_amount = price
             if foreign:
                 converted = data_mgr.convert_to_main(price, foreign)
@@ -4077,9 +4077,7 @@ def main(page: ft.Page):
         sav_amt_tf = make_textfield(
             value=state["sav_amount"],
             hint_text=t("sav_ph_amount"),
-            label=t("sav_lbl_amount", cur=cur),
             disabled=vm,
-            expand=True,
             on_change=lambda e: state.__setitem__("sav_amount", e.control.value or ""),
         )
         sav_bucket_dd = make_dropdown(
@@ -4216,7 +4214,19 @@ def main(page: ft.Page):
             content=ft.Column(
                 [
                     ft.Row([dep_tab, wd_tab], spacing=6),
-                    ft.Row([sav_amt_tf, sav_date_h.control], spacing=8),
+                    ft.Row(
+                        [
+                            ft.Column(
+                                [ft.Text(t("sav_lbl_amount", cur=cur), size=fsc(11), weight=ft.FontWeight.W_600, color=p["muted"]), sav_amt_tf],
+                                spacing=3,
+                                tight=True,
+                                expand=True,
+                            ),
+                            sav_date_h.control,
+                        ],
+                        spacing=8,
+                        vertical_alignment=ft.CrossAxisAlignment.START,
+                    ),
                     ft.Row([ft.Text(t("sav_quick_lbl"), size=fsc(10.5), color=p["muted"]), *quick_chips], spacing=5, wrap=True, vertical_alignment=ft.CrossAxisAlignment.CENTER),
                     sav_bucket_dd,
                     sav_note_tf,

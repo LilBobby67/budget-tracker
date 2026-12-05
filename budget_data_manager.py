@@ -3045,9 +3045,9 @@ class BudgetDataManager:
         """Convert ``amount`` in currency ``symbol`` into the main currency (None if no rate)."""
         import fx
 
-        if symbol == self.currency:
-            return round(float(amount), 2)
         main_iso, from_iso = fx.iso_code(self.currency), fx.iso_code(symbol)
+        if from_iso == main_iso:
+            return round(float(amount), 2)
         rates = fx.get_rates(main_iso, self.base_dir)
         return fx.to_main(float(amount), from_iso, main_iso, rates)
 

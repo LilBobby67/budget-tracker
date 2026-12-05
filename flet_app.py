@@ -5977,7 +5977,7 @@ def main(page: ft.Page):
 
         init_price = float(initial.get("price", 0.0)) if "price" in initial else 0.0
         price_in = ft.TextField(
-            label=t("ph_price", cur=cur),
+            label=t("ph_price_plain"),
             value=f"{init_price:.2f}" if init_price > 0 else "",
             keyboard_type=ft.KeyboardType.NUMBER,
             text_style=ft.TextStyle(size=22, weight=ft.FontWeight.BOLD),
@@ -5986,9 +5986,9 @@ def main(page: ft.Page):
         )
         cur_dd = ft.Dropdown(
             label=t("fx_lbl"),
-            value=cur,
-            width=104,
-            options=[ft.DropdownOption(key=c, text=c) for c in CURRENCIES],
+            value=fx.iso_code(cur),
+            width=110,
+            options=[ft.DropdownOption(key=c, text=c) for c in fx.ENTRY_CURRENCIES],
             visible=not is_edit,
         )
         if not is_edit:
@@ -6051,7 +6051,7 @@ def main(page: ft.Page):
 
             sel_type = list(type_seg.selected)[0] if type_seg.selected else "Everyday Expense"
             sel_nec = list(nec_seg.selected)[0] if nec_seg.selected else "Essential"
-            foreign = "" if is_edit or (cur_dd.value or cur) == cur else (cur_dd.value or "")
+            foreign = "" if is_edit or (cur_dd.value or fx.iso_code(cur)) == fx.iso_code(cur) else (cur_dd.value or "")
             orig_amount = price
             if foreign:
                 converted = data_mgr.convert_to_main(price, foreign)
