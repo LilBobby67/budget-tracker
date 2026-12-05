@@ -18,7 +18,6 @@ import sys
 from typing import Any, Dict, List, Optional, Tuple, Union
 
 from translations import (
-    COOLDOWN_HOURS_ORDER,
     INCOME_TAGS,
     canon_income_tag,
     format_short_date,
@@ -634,7 +633,7 @@ def resolve_storage_dir(is_mobile: bool = False) -> str:
       stores data right next to `sys.executable` if writable, otherwise falls back
       to `FLET_APP_STORAGE_DATA` (never inside a temporary extraction directory).
     - When running from Python source on PC: uses the project directory so
-      `flet_desktop.py`, `flet_app.py`, and `budget_app.py` share data seamlessly.
+      `budget_desktop_ui.py` and `flet_app.py` share data seamlessly.
     """
     app_storage = os.environ.get("FLET_APP_STORAGE_DATA", "").strip()
     if is_mobile and app_storage:
@@ -1231,6 +1230,73 @@ def sum_extra_incomes(items: Optional[List[Dict[str, Any]]]) -> float:
     return round(total, 2)
 
 
+
+def compute_balance_curve(
+    period_start: date,
+    period_end: date,
+    opening: float,
+    entries: List[Dict[str, Any]],
+    extra_incomes: Optional[List[Dict[str, Any]]] = None,
+    today: Optional[date] = None,
+) -> Dict[str, Any]:
+    """Money left at the end of every day of a budget period.
+
+    Starts at `opening` (salary + carryover), adds extra incomes and subtracts expenses on their dates.
+    Future-dated entries (scheduled bills, upcoming dues) are included, so the line shows what is planned.
+    Dates outside the period are clamped to its first/last day, which makes the final value equal to
+    effective income minus everything spent (the same number the KPI cards show).
+    Returns balances/dates per day, `today_index` (or None), `solid_until` (segments before it are "actual"),
+    and the lowest balance with its date.
+    """
+    days = max(1, (period_end - period_start).days + 1)
+    delta = [0.0] * days
+
+    def _slot(raw: Any) -> int:
+        d = parse_iso_date(str(raw or ""))
+        if d is None:
+            return 0
+        return min(days - 1, max(0, (d - period_start).days))
+
+    for e in entries or []:
+        try:
+            delta[_slot(e.get("date"))] -= float(e.get("price", 0.0) or 0.0)
+        except (TypeError, ValueError):
+            continue
+    for inc in extra_incomes or []:
+        try:
+            amt = float(inc.get("amount", 0.0) or 0.0)
+        except (TypeError, ValueError):
+            continue
+        if amt > 0:
+            delta[_slot(inc.get("date"))] += amt
+
+    balances: List[float] = []
+    dates: List[str] = []
+    running = float(opening)
+    for i in range(days):
+        running += delta[i]
+        balances.append(round(running, 2))
+        dates.append((period_start + timedelta(days=i)).isoformat())
+
+    ref = today or date.today()
+    if period_start <= ref <= period_end:
+        today_index: Optional[int] = (ref - period_start).days
+        solid_until = today_index
+    else:
+        today_index = None
+        solid_until = days - 1 if ref > period_end else 0
+    low_i = min(range(days), key=lambda k: balances[k])
+    return {
+        "balances": balances,
+        "dates": dates,
+        "opening": round(float(opening), 2),
+        "end": balances[-1],
+        "today_index": today_index,
+        "solid_until": solid_until,
+        "low": balances[low_i],
+        "low_date": dates[low_i],
+    }
+
 def period_carryover(data: Dict[str, Any]) -> float:
     try:
         return round(max(0.0, float(data.get("carryover", 0.0) or 0.0)), 2)
@@ -1813,6 +1879,7 @@ class BudgetDataManager:
             self.last_active_month = cur_key
 
         self.load_month(self.current_month)
+        self._migrate_todo_modes()
         if self.onboarding_completed:
             self.sync_recurring_bills_for_current_month()
 
@@ -3280,15 +3347,32 @@ class BudgetDataManager:
 
     @staticmethod
     def _clean_todo_money(data: Dict[str, Any]) -> Tuple[float, str, str]:
-        """Return (amount, pay_mode, due_date). The due date is optional except for scheduled payments."""
+        """Return (amount, pay_mode, due_date). The pay mode is derived, never chosen by the user:
+
+        - no amount            -> plain task (an optional due date is just a deadline)
+        - amount, no due date  -> spent when the task is completed
+        - amount + due date    -> dated payment, handled as a one-time bill ("Upcoming Dues")
+        """
         try:
             amount = round(max(0.0, float(data.get("amount", 0.0) or 0.0)), 2)
         except (TypeError, ValueError):
             amount = 0.0
-        mode = str(data.get("pay_mode", TODO_PAY_NONE) or TODO_PAY_NONE)
-        if amount <= 0 or mode not in (TODO_PAY_ON_COMPLETE, TODO_PAY_SCHEDULED):
-            return 0.0, TODO_PAY_NONE, clean_todo_due(data.get("due_date"))
-        return amount, mode, clean_todo_due(data.get("due_date"), required=(mode == TODO_PAY_SCHEDULED))
+        due = clean_todo_due(data.get("due_date"))
+        if amount <= 0:
+            return 0.0, TODO_PAY_NONE, due
+        return amount, (TODO_PAY_SCHEDULED if due else TODO_PAY_ON_COMPLETE), due
+
+    def _migrate_todo_modes(self) -> None:
+        """Bring open tasks created before the 'derived mode' rule in line with it (idempotent)."""
+        if self.view_mode:
+            return
+        for task in self.todo_tasks:
+            if task.get("done") or float(task.get("amount", 0.0) or 0.0) <= 0:
+                continue
+            want = TODO_PAY_SCHEDULED if task.get("due_date") else TODO_PAY_ON_COMPLETE
+            if task.get("pay_mode") != want:
+                task["pay_mode"] = want
+                self._sync_todo_bill(task)
 
     def _sync_todo_bill(self, task: Dict[str, Any]) -> None:
         """Create/update/remove the one-time bill that backs a scheduled task."""
@@ -3782,6 +3866,17 @@ class BudgetDataManager:
         return None
 
     # --- Exact Formulas (synced with budget_app.py) ---
+
+    def balance_curve(self, today: Optional[date] = None) -> Dict[str, Any]:
+        """Day-by-day balance for the displayed period (see `compute_balance_curve`)."""
+        return compute_balance_curve(
+            self.period_start,
+            self.period_end,
+            float(self.salary) + float(self.carryover),
+            self.entries,
+            self.extra_incomes,
+            today,
+        )
 
     def calculate_daily_budget(self, exclude_entry_id: Optional[int] = None) -> Dict[str, Any]:
         """Exact daily budget calculation matching budget_app.py:_calculate_daily_budget."""

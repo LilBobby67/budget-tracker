@@ -66,3 +66,12 @@ def test_download_verifies_checksum(tmp_path):
         with pytest.raises(updater.UpdateError):
             updater.download_verified("http://x", bad, "0" * 64)
     assert not (tmp_path / "g.bin").exists() and not (tmp_path / "g.bin.part").exists()
+
+
+def test_cleanup_downloaded_apks(tmp_path):
+    import updater
+    (tmp_path / "BudgetTracker.apk").write_bytes(b"x")
+    (tmp_path / "BudgetTracker (1).apk").write_bytes(b"x")
+    (tmp_path / "other.apk").write_bytes(b"x")
+    assert updater.cleanup_downloaded_apks([str(tmp_path)]) == 2
+    assert [p.name for p in tmp_path.iterdir()] == ["other.apk"]

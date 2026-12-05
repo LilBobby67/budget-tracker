@@ -7,7 +7,6 @@ feature, formula, theme, translation, and storage parity with budget_app.py.
 import calendar
 from datetime import date, datetime, timedelta
 import os
-import re
 import sys
 import threading
 import time
@@ -15,10 +14,10 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 
 import flet as ft
 
+from charts import build_balance_curve_chart
 from update_ui import build_update_section
 
 from budget_data_manager import (
-    APPEARANCE_MODES,
     BudgetDataManager,
     CATEGORIES,
     COLOR_THEMES,
@@ -33,8 +32,6 @@ from budget_data_manager import (
     TODO_PAY_ON_COMPLETE,
     TODO_PAY_SCHEDULED,
     UI_SCALE_DEFAULT,
-    UI_SCALE_MAX,
-    UI_SCALE_MIN,
     UI_SCALE_STEP,
     UNGROUPED_REC_GROUP_KEY,
     WORK_HOURS_PER_MONTH,
@@ -61,7 +58,6 @@ from translations import (
     SHORT_MONTHS,
     SHORT_WEEKDAYS,
     canon_income_tag,
-    canon_savings_source,
     format_short_date as format_loc_short_date,
     tr,
     tr_category,
@@ -1363,7 +1359,6 @@ def main(page: ft.Page):
         locked = bool(task and task.get("done"))  # money settings are fixed once completed
         due_locked = bool(locked and task and task.get("pay_mode") == TODO_PAY_SCHEDULED)
         init_amt = float(task.get("amount", 0.0) or 0.0) if task else 0.0
-        init_mode = task.get("pay_mode") if task and task.get("pay_mode") in (TODO_PAY_ON_COMPLETE, TODO_PAY_SCHEDULED) else TODO_PAY_ON_COMPLETE
 
         title_in = ft.TextField(label=t("todo_lbl_title"), hint_text=t("todo_ph_title"), value=task.get("title", "") if task else "", autofocus=True, capitalization=ft.TextCapitalization.SENTENCES)
         amount_in = ft.TextField(
@@ -1372,43 +1367,28 @@ def main(page: ft.Page):
             keyboard_type=ft.KeyboardType.NUMBER,
             disabled=locked,
         )
-        mode_seg = ft.SegmentedButton(
-            segments=[
-                ft.Segment(value=TODO_PAY_ON_COMPLETE, label=ft.Text(t("todo_pay_complete"), size=12)),
-                ft.Segment(value=TODO_PAY_SCHEDULED, label=ft.Text(t("todo_pay_scheduled"), size=12)),
-            ],
-            selected=[init_mode],
-            disabled=locked,
-        )
         due_in = make_date_field(
             label=t("todo_lbl_due_opt"),
             value=(task.get("due_date") if task and task.get("due_date") else due),
             placeholder=t("todo_lbl_due_opt"),
             allow_clear=not due_locked,
         )
-        hint = ft.Text("", size=12, color=p["muted"])
-        money_box = ft.Column([ft.Text(t("todo_lbl_mode"), size=12, color=p["muted"]), mode_seg, hint], spacing=8, visible=init_amt > 0)
+        hint = ft.Text(t("todo_hint_money"), size=12, color=p["muted"], visible=init_amt > 0)
         note_in = ft.TextField(label=t("todo_lbl_note"), value=task.get("note", "") if task else "", multiline=True, min_lines=1, max_lines=3)
 
         def amount_value() -> float:
             raw = (amount_in.value or "").replace(",", ".").strip()
             return float(raw) if raw else 0.0
 
-        def cur_mode() -> str:
-            return list(mode_seg.selected)[0] if mode_seg.selected else TODO_PAY_ON_COMPLETE
-
         def refresh_money(_e=None):
             try:
                 has = amount_value() > 0
             except ValueError:
                 has = False
-            money_box.visible = has
-            hint.value = t("todo_hint_scheduled") if cur_mode() == TODO_PAY_SCHEDULED else t("todo_hint_complete")
+            hint.visible = has
             page.update()
 
         amount_in.on_change = refresh_money
-        mode_seg.on_change = refresh_money
-        hint.value = t("todo_hint_scheduled") if init_mode == TODO_PAY_SCHEDULED else t("todo_hint_complete")
 
         def save(e):
             title = (title_in.value or "").strip()
@@ -1426,14 +1406,13 @@ def main(page: ft.Page):
                 page.update()
                 return
             amount_in.error = None
-            mode = cur_mode() if amount > 0 else TODO_PAY_NONE
             due_v = (due_in.value or "").strip()
-            if (due_v and not validate_iso_date(due_v)) or (amount > 0 and mode == TODO_PAY_SCHEDULED and not due_v):
+            if due_v and not validate_iso_date(due_v):
                 due_in.error = t("todo_err_due")
                 page.update()
                 return
             due_in.error = None
-            payload = {"title": title, "note": note_in.value or "", "amount": amount, "pay_mode": mode, "due_date": due_v}
+            payload = {"title": title, "note": note_in.value or "", "amount": amount, "due_date": due_v}
             try:
                 if is_edit and task is not None:
                     data_mgr.update_todo(task["id"], payload)
@@ -1453,8 +1432,8 @@ def main(page: ft.Page):
                     ft.Text(t("todo_edit_header") if is_edit else t("todo_add_header"), size=18, weight=ft.FontWeight.BOLD, color=p["text"]),
                     title_in,
                     amount_in,
-                    money_box,
                     due_in.control,
+                    hint,
                     note_in,
                     ft.FilledButton(
                         content=ft.Text(t("todo_btn_save") if is_edit else t("todo_btn_add"), size=14, weight=ft.FontWeight.W_600),
@@ -5139,7 +5118,7 @@ def main(page: ft.Page):
         )
 
     def build_analytics_view() -> ft.Control:
-        nonlocal analytics_scope, analytics_year
+        nonlocal analytics_year
         p = pal()
         lang = data_mgr.language
         cur = data_mgr.currency
@@ -5514,38 +5493,6 @@ def main(page: ft.Page):
                 ),
             )
 
-            # Chart 3: Annual Need vs Want & Bills vs Everyday Breakdown
-            yr_nwr_max = max(
-                yr_data["total_essential"],
-                yr_data["total_wants"],
-                yr_data["total_resisted"],
-                yr_data["total_bills"],
-                yr_data["total_everyday_essential"] + yr_data["total_everyday_want"],
-                1.0,
-            )
-            yr_mix_card = make_card(
-                padding=16,
-                radius=18,
-                content=ft.Column(
-                    [
-                        ft.Text(t("ana_yr_bills_vs_day", year=yr), size=15, weight=ft.FontWeight.BOLD, color=p["text"]),
-                        build_bar_row(t("chart_lbl_essential"), yr_data["total_essential"], yr_nwr_max, "#6366F1", decimals=0),
-                        build_bar_row(t("chart_lbl_unnecessary"), yr_data["total_wants"], yr_nwr_max, "#F59E0B", decimals=0),
-                        build_bar_row(t("chart_lbl_resisted"), yr_data["total_resisted"], yr_nwr_max, "#10B981", decimals=0),
-                        ft.Divider(height=6, color=p["border"]),
-                        build_bar_row(t("chart_cf_bills"), yr_data["total_bills"], yr_nwr_max, "#0EA5E9", decimals=0),
-                        build_bar_row(
-                            f"{t('chart_cf_day_need')} + {t('chart_cf_day_want')}",
-                            yr_data["total_everyday_essential"] + yr_data["total_everyday_want"],
-                            yr_nwr_max,
-                            "#8B5CF6",
-                            decimals=0,
-                        ),
-                    ],
-                    spacing=9,
-                ),
-            )
-
             # 6 Annual Smart Insights (matching PC Desktop formulas)
             if sr_pct is not None and tot_net >= 0:
                 y_ins1 = (
@@ -5627,7 +5574,7 @@ def main(page: ft.Page):
             )
 
             return ft.Column(
-                [year_stepper_bar, yr_kpi_card, trend_card, yr_cat_card, yr_mix_card, yr_insights_block, ft.Container(height=28)],
+                [year_stepper_bar, yr_kpi_card, trend_card, yr_cat_card, yr_insights_block, ft.Container(height=28)],
                 scroll=ft.ScrollMode.ADAPTIVE,
                 expand=True,
                 spacing=12,
@@ -5737,21 +5684,39 @@ def main(page: ft.Page):
             nwr_rows.append(ft.Text(f"⚑ {t('chart_want_cap', cur=cur, cap=f'{want_limit:,.0f}')}", size=12, weight=ft.FontWeight.W_600, color="#F43F5E"))
         nwr_card = make_card(padding=16, radius=18, content=ft.Column(nwr_rows, spacing=10))
 
-        # Chart 3: Monthly Cashflow Overview
-        cf_max = max(remaining, s["bills_total"], s["everyday_essential"], s["everyday_want"], s["net_savings"], 1.0)
-        cf_card = make_card(
+        # Chart 3: balance through the period (what is left after each day, incl. planned bills & dues)
+        curve = data_mgr.balance_curve()
+        n_days = len(curve["dates"])
+
+        def short_day(iso: str) -> str:
+            d_ = parse_iso_date(iso)
+            return format_loc_short_date(lang, d_) if d_ else iso
+
+        bal_card = make_card(
             padding=16,
             radius=18,
             content=ft.Column(
                 [
-                    ft.Text(t("chart_cf_title"), size=15, weight=ft.FontWeight.BOLD, color=p["text"]),
-                    build_bar_row(t("chart_cf_remaining"), remaining, cf_max, "#10B981"),
-                    build_bar_row(t("chart_cf_bills"), s["bills_total"], cf_max, "#6366F1"),
-                    build_bar_row(t("chart_cf_day_need"), s["everyday_essential"], cf_max, "#0EA5E9"),
-                    build_bar_row(t("chart_cf_day_want"), s["everyday_want"], cf_max, "#F59E0B"),
-                    build_bar_row(t("chart_cf_savings"), s["net_savings"], cf_max, "#8B5CF6"),
+                    ft.Text(t("chart_bal_title"), size=15, weight=ft.FontWeight.BOLD, color=p["text"]),
+                    build_balance_curve_chart(
+                        curve["balances"],
+                        curve["solid_until"],
+                        curve["today_index"],
+                        [(0, short_day(curve["dates"][0])), (n_days // 2, short_day(curve["dates"][n_days // 2])), (n_days - 1, short_day(curve["dates"][-1]))],
+                        t("todo_cal_today"),
+                        p,
+                        scale=1.0,
+                        cur=cur,
+                        height=190,
+                    ),
+                    ft.Text(
+                        t("chart_bal_caption", start=fmt_money(curve["opening"], 0), low=fmt_money(curve["low"], 0), low_date=short_day(curve["low_date"]), end=fmt_money(curve["end"], 0)),
+                        size=12,
+                        color=p["muted"],
+                    ),
+                    ft.Text(t("chart_bal_hint"), size=11, color=p["muted"]),
                 ],
-                spacing=10,
+                spacing=8,
             ),
         )
 
@@ -5810,7 +5775,7 @@ def main(page: ft.Page):
         )
 
         return ft.Column(
-            [month_toggle_card, cat_card, nwr_card, cf_card, insights_block, ft.Container(height=28)],
+            [month_toggle_card, cat_card, bal_card, nwr_card, insights_block, ft.Container(height=28)],
             scroll=ft.ScrollMode.ADAPTIVE,
             expand=True,
             spacing=12,

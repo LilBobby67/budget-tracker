@@ -10,12 +10,10 @@ $dist    = Join-Path $work "dist"
 if (Test-Path $staging) { Remove-Item $staging -Recurse -Force }
 New-Item -ItemType Directory -Force $staging | Out-Null
 
-foreach ($f in "budget_data_manager.py","translations.py","app_version.py","updater.py","update_ui.py") {
+foreach ($f in "budget_data_manager.py","translations.py","app_version.py","updater.py","update_ui.py","charts.py","win32_titlebar.py","budget_desktop_ui.py") {
     Copy-Item (Join-Path $src $f) $staging
 }
 Copy-Item (Join-Path $src "assets") (Join-Path $staging "assets") -Recurse
-# Renamed so it can never shadow the real `flet_desktop` runtime package inside the bundle.
-Copy-Item (Join-Path $src "flet_desktop.py") (Join-Path $staging "budget_desktop_ui.py")
 
 @'
 """Frozen entry point for the Budget Tracker desktop exe (built with `flet pack`)."""
@@ -42,6 +40,8 @@ $packArgs = @(
     "--hidden-import", "app_version",
     "--hidden-import", "updater",
     "--hidden-import", "update_ui",
+    "--hidden-import", "charts",
+    "--hidden-import", "win32_titlebar",
     "--product-name", "Budget Tracker",
     "--file-description", "Budget Tracker",
     "--product-version", $ver,

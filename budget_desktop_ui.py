@@ -1,62 +1,42 @@
-"""GPU-accelerated PC Desktop Budget Tracker built with Flet 1.x.
+"""PC desktop UI for Budget Tracker (Flet 1.x): widescreen layout with a KPI sidebar and 7 workspaces.
 
-Preserves the exact 16:9 widescreen desktop layout, all 5 workspaces, 8 reorderable/resizable
-KPI sidebar cards, dialogs, keyboard shortcuts, and 100% data/translation compatibility with
-`budget_data_manager.py`, `translations.py`, `budget_app.py`, and `flet_app.py`.
+Tabs: Transactions, Recurring, Impulse, Savings, Analytics, To-Do, Calendar.
+Data/rules live in `budget_data_manager.py`; chart drawing in `charts.py`; strings in `translations.py`.
+Launched through `main.py` (never import this file under the name `flet_desktop`, which is Flet's own package).
 """
 
 from __future__ import annotations
 
 import asyncio
+import calendar
 from datetime import date, datetime, timedelta
-import math
 import os
 import sys
 import threading
 import time
-import calendar
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
-
-def _ensure_real_flet_desktop_loaded() -> None:
-    """Prevent this script (named `flet_desktop.py`) from shadowing the `flet_desktop` runtime package."""
-    this_dir = os.path.normcase(os.path.dirname(os.path.abspath(__file__)))
-    existing = sys.modules.get("flet_desktop")
-    if existing is not None and hasattr(existing, "open_flet_view_async"):
-        return
-    saved_path = list(sys.path)
-    try:
-        sys.path = [
-            p for p in sys.path
-            if os.path.normcase(os.path.abspath(p or ".")) != this_dir
-        ]
-        if existing is not None and not hasattr(existing, "open_flet_view_async"):
-            sys.modules.pop("flet_desktop", None)
-        import flet_desktop as _real_fd  # noqa: F401
-        import flet_desktop.version as _real_fd_ver  # noqa: F401
-    except Exception:
-        pass
-    finally:
-        sys.path = saved_path
-
-
-if __name__ == "__main__":
-    _ensure_real_flet_desktop_loaded()
-
 import flet as ft
-import flet.canvas as cv
 
+from charts import (
+    blend_hex_colors,
+    build_balance_curve_chart,
+    build_donut_chart,
+    build_savings_growth_chart,
+    build_savings_monthly_chart,
+    build_vertical_bar_chart,
+    build_year_trend_chart,
+    with_alpha,
+)
 from update_ui import build_update_section
+from win32_titlebar import apply_win32_dwm_titlebar, find_flet_windows_hwnd
 
 from budget_data_manager import (
-    APPEARANCE_MODES,
     BudgetDataManager,
     CATEGORIES,
     COLOR_THEMES,
     COLOR_THEME_ORDER,
-    COOLDOWN_OPTIONS,
     CURRENCIES,
-    DEFAULT_SIDEBAR_CARD_ORDER,
     EXPENSE_TYPES,
     NECESSITY_LEVELS,
     SAVINGS_HORIZONS,
@@ -66,11 +46,8 @@ from budget_data_manager import (
     TODO_PAY_ON_COMPLETE,
     TODO_PAY_SCHEDULED,
     UI_SCALE_DEFAULT,
-    UI_SCALE_MAX,
-    UI_SCALE_MIN,
     UI_SCALE_STEP,
     UNGROUPED_REC_GROUP_KEY,
-    WORK_HOURS_PER_MONTH,
     calc_auto_work_hours,
     contrast_text_for_bg,
     count_month_workdays,
@@ -93,8 +70,6 @@ from translations import (
     LANGUAGE_LABELS,
     SHORT_MONTHS,
     SHORT_WEEKDAYS,
-    canon_income_tag,
-    canon_savings_source,
     format_short_date as format_loc_short_date,
     tr,
     tr_category,
@@ -163,920 +138,34 @@ CANVAS_RESIZE_INTERVAL_MS = 200
 CANVAS_RESIZE_SETTLE_SEC = 0.25
 
 
-def _hex_to_win32_colorref(hex_color: str) -> Optional[int]:
-    """Convert '#RRGGBB' hex color string to Win32 COLORREF (0x00BBGGRR)."""
-    s = (hex_color or "").strip().lstrip("#")
-    if len(s) != 6:
-        return None
-    try:
-        r = int(s[0:2], 16)
-        g = int(s[2:4], 16)
-        b = int(s[4:6], 16)
-        return (b << 16) | (g << 8) | r
-    except ValueError:
-        return None
 
 
-def _blend_hex_colors(hex_a: str, hex_b: str, ratio_b: float) -> str:
-    """Blend two '#RRGGBB' hex colors linearly; ratio_b=0 returns hex_a, 1 returns hex_b."""
-    sa = (hex_a or "").strip().lstrip("#")
-    sb = (hex_b or "").strip().lstrip("#")
-    if len(sa) != 6 or len(sb) != 6:
-        return hex_a
-    try:
-        ra, ga, ba = int(sa[0:2], 16), int(sa[2:4], 16), int(sa[4:6], 16)
-        rb, gb, bb = int(sb[0:2], 16), int(sb[2:4], 16), int(sb[4:6], 16)
-    except ValueError:
-        return hex_a
-    t = max(0.0, min(1.0, float(ratio_b)))
-    r = round(ra * (1.0 - t) + rb * t)
-    g = round(ga * (1.0 - t) + gb * t)
-    b = round(ba * (1.0 - t) + bb * t)
-    return f"#{r:02X}{g:02X}{b:02X}"
 
 
-def _with_alpha(hex_color: str, alpha: float) -> str:
-    """Return #AARRGGBB color string for Flet Paint/Container transparency."""
-    s = (hex_color or "#6366F1").strip().lstrip("#")
-    if len(s) == 8:
-        s = s[2:]
-    if len(s) != 6:
-        s = "6366F1"
-    a = max(0, min(255, int(round(alpha * 255))))
-    return f"#{a:02X}{s}"
 
 
-def _compact_num(val: float, cur: str = "") -> str:
-    """Format compact currency labels for chart axes (e.g. €1.2k, €450)."""
-    av = abs(val)
-    sign = "-" if val < 0 else ""
-    if av >= 1_000_000:
-        return f"{sign}{cur}{av / 1_000_000:.1f}M"
-    if av >= 10_000:
-        return f"{sign}{cur}{av / 1_000:.0f}k"
-    if av >= 1_000:
-        return f"{sign}{cur}{av / 1_000:.1f}k"
-    return f"{sign}{cur}{av:.0f}"
 
 
-def _find_flet_windows_hwnd(title_hint: str = "") -> Optional[int]:
-    """Locate the top-level Win32 HWND for this Flet desktop client window."""
-    if sys.platform != "win32":
-        return None
-    try:
-        import ctypes
-        from ctypes import wintypes
-
-        kernel32 = ctypes.windll.kernel32
-        user32 = ctypes.windll.user32
-
-        class PROCESSENTRY32W(ctypes.Structure):
-            _fields_ = [
-                ("dwSize", wintypes.DWORD),
-                ("cntUsage", wintypes.DWORD),
-                ("th32ProcessID", wintypes.DWORD),
-                ("th32DefaultHeapID", ctypes.c_size_t),
-                ("th32ModuleID", wintypes.DWORD),
-                ("cntThreads", wintypes.DWORD),
-                ("th32ParentProcessID", wintypes.DWORD),
-                ("pcPriClassBase", wintypes.LONG),
-                ("dwFlags", wintypes.DWORD),
-                ("szExeFile", wintypes.WCHAR * 260),
-            ]
-
-        kernel32.CreateToolhelp32Snapshot.argtypes = [wintypes.DWORD, wintypes.DWORD]
-        kernel32.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
-        kernel32.Process32FirstW.argtypes = [wintypes.HANDLE, ctypes.c_void_p]
-        kernel32.Process32FirstW.restype = wintypes.BOOL
-        kernel32.Process32NextW.argtypes = [wintypes.HANDLE, ctypes.c_void_p]
-        kernel32.Process32NextW.restype = wintypes.BOOL
-        kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
-        kernel32.CloseHandle.restype = wintypes.BOOL
-
-        my_pid = os.getpid()
-        parent_to_children: Dict[int, List[int]] = {}
-        snap = kernel32.CreateToolhelp32Snapshot(0x2, 0)
-        if snap and snap != wintypes.HANDLE(-1).value:
-            try:
-                pe = PROCESSENTRY32W()
-                pe.dwSize = ctypes.sizeof(PROCESSENTRY32W)
-                ok = kernel32.Process32FirstW(snap, ctypes.byref(pe))
-                while ok:
-                    parent_to_children.setdefault(int(pe.th32ParentProcessID), []).append(int(pe.th32ProcessID))
-                    ok = kernel32.Process32NextW(snap, ctypes.byref(pe))
-            finally:
-                kernel32.CloseHandle(snap)
-
-        descendant_pids = {my_pid}
-        queue = [my_pid]
-        while queue:
-            cur = queue.pop()
-            for child_pid in parent_to_children.get(cur, ()):
-                if child_pid not in descendant_pids:
-                    descendant_pids.add(child_pid)
-                    queue.append(child_pid)
-
-        EnumWindowsProc = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
-        pid_matches: List[int] = []
-        title_matches: List[int] = []
-        title_target = (title_hint or "").strip()
-
-        def _enum_cb(hwnd, _lparam):
-            if user32.GetWindow(hwnd, 4):
-                return True
-            cls_buf = ctypes.create_unicode_buffer(64)
-            user32.GetClassNameW(hwnd, cls_buf, 64)
-            if cls_buf.value != "FLUTTER_RUNNER_WIN32_WINDOW":
-                return True
-            wpid = wintypes.DWORD()
-            user32.GetWindowThreadProcessId(hwnd, ctypes.byref(wpid))
-            if int(wpid.value) in descendant_pids:
-                pid_matches.append(int(hwnd))
-            elif title_target:
-                t_len = user32.GetWindowTextLengthW(hwnd)
-                if t_len > 0:
-                    t_buf = ctypes.create_unicode_buffer(t_len + 1)
-                    user32.GetWindowTextW(hwnd, t_buf, t_len + 1)
-                    if t_buf.value.strip() == title_target:
-                        title_matches.append(int(hwnd))
-            return True
-
-        user32.EnumWindows(EnumWindowsProc(_enum_cb), 0)
-        if pid_matches:
-            return pid_matches[0]
-        if title_matches:
-            return title_matches[0]
-    except Exception:
-        pass
-    return None
 
 
-def _apply_win32_dwm_titlebar(hwnd: int, is_dark: bool, caption_hex: str, text_hex: str, border_hex: str) -> bool:
-    """Apply seamless Windows 11/10 DWM caption, text, border, rounded corners, and dark/light glyph mode."""
-    if sys.platform != "win32" or not hwnd:
-        return False
-    try:
-        import ctypes
-
-        dwmapi = ctypes.windll.dwmapi
-        user32 = ctypes.windll.user32
-        if not user32.IsWindow(hwnd):
-            return False
-
-        dark_val = ctypes.c_int(1 if is_dark else 0)
-        if dwmapi.DwmSetWindowAttribute(hwnd, 20, ctypes.byref(dark_val), ctypes.sizeof(dark_val)) != 0:
-            dwmapi.DwmSetWindowAttribute(hwnd, 19, ctypes.byref(dark_val), ctypes.sizeof(dark_val))
-
-        corner_pref = ctypes.c_int(2)
-        dwmapi.DwmSetWindowAttribute(hwnd, 33, ctypes.byref(corner_pref), ctypes.sizeof(corner_pref))
-
-        cap_ref = _hex_to_win32_colorref(caption_hex)
-        if cap_ref is not None:
-            c_cap = ctypes.c_uint32(cap_ref)
-            dwmapi.DwmSetWindowAttribute(hwnd, 35, ctypes.byref(c_cap), ctypes.sizeof(c_cap))
-
-        txt_ref = _hex_to_win32_colorref(text_hex)
-        if txt_ref is not None:
-            c_txt = ctypes.c_uint32(txt_ref)
-            dwmapi.DwmSetWindowAttribute(hwnd, 36, ctypes.byref(c_txt), ctypes.sizeof(c_txt))
-
-        brd_ref = _hex_to_win32_colorref(border_hex)
-        if brd_ref is not None:
-            c_brd = ctypes.c_uint32(brd_ref)
-            dwmapi.DwmSetWindowAttribute(hwnd, 34, ctypes.byref(c_brd), ctypes.sizeof(c_brd))
-
-        user32.SetWindowPos(hwnd, 0, 0, 0, 0, 0, 0x0037)
-        return True
-    except Exception:
-        return False
 
 
 # ---------------------------------------------------------------------------
 # GPU-Accelerated Native Flet Canvas Charts (60fps, Zero Matplotlib)
 # ---------------------------------------------------------------------------
 
-def _make_responsive_canvas(
-    draw_fn: Callable[[float, float], List[cv.Shape]],
-    default_w: float = 520.0,
-    height: float = 210.0,
-) -> ft.Container:
-    """Create a full-width Flet Canvas that redraws after resizing settles."""
-    state = {"w": float(default_w), "h": float(height), "resize_generation": 0}
-    canvas = cv.Canvas(
-        shapes=draw_fn(state["w"], state["h"]),
-        width=float("inf"),
-        height=height,
-        resize_interval=CANVAS_RESIZE_INTERVAL_MS,
-    )
-
-    async def _on_resize(e: cv.CanvasResizeEvent):
-        nw = float(e.width or 0)
-        nh = float(e.height or height)
-        state["resize_generation"] += 1
-        generation = state["resize_generation"]
-        if nw < 120:
-            return
-
-        await asyncio.sleep(CANVAS_RESIZE_SETTLE_SEC)
-        if generation == state["resize_generation"] and (
-            abs(nw - state["w"]) >= 10 or abs(nh - state["h"]) >= 8
-        ):
-            state["w"] = nw
-            state["h"] = nh
-            canvas.shapes = draw_fn(nw, nh)
-            try:
-                canvas.update()
-            except Exception:
-                pass
-
-    canvas.on_resize = _on_resize
-    return ft.Container(content=canvas, height=height, expand=False)
 
 
-def build_donut_chart(
-    items: List[Tuple[str, float, str]],
-    total_text: str,
-    total_label: str,
-    p: Dict[str, str],
-    scale: float = 1.0,
-    size: float = 166.0,
-) -> ft.Container:
-    """Build a GPU-rendered anti-aliased donut chart with centered total."""
-    s = max(130.0, round(size * (0.85 + 0.15 * scale)))
-    stroke = max(16.0, round(s * 0.16))
-    pad = stroke / 2.0 + 4.0
-    diam = s - pad * 2.0
-    total = sum(max(0.0, v) for _, v, _ in items)
-    shapes: List[cv.Shape] = []
-
-    if total <= 0:
-        shapes.append(
-            cv.Arc(
-                x=pad,
-                y=pad,
-                width=diam,
-                height=diam,
-                start_angle=0.0,
-                sweep_angle=math.tau,
-                use_center=False,
-                paint=ft.Paint(
-                    color=p["progress_track"],
-                    stroke_width=stroke,
-                    style=ft.PaintingStyle.STROKE,
-                ),
-            )
-        )
-    else:
-        angle = -math.pi / 2.0
-        gap = 0.03 if len(items) > 1 else 0.0
-        for _, val, color in items:
-            if val <= 0:
-                continue
-            sweep = max(0.04, (val / total) * math.tau - gap)
-            shapes.append(
-                cv.Arc(
-                    x=pad,
-                    y=pad,
-                    width=diam,
-                    height=diam,
-                    start_angle=angle,
-                    sweep_angle=sweep,
-                    use_center=False,
-                    paint=ft.Paint(
-                        color=color,
-                        stroke_width=stroke,
-                        style=ft.PaintingStyle.STROKE,
-                        stroke_cap=ft.StrokeCap.BUTT,
-                    ),
-                )
-            )
-            angle += (val / total) * math.tau
-
-    shapes.append(
-        cv.Text(
-            x=s / 2.0,
-            y=s / 2.0 - 9.0,
-            value=total_label,
-            alignment=ft.Alignment.CENTER,
-            style=ft.TextStyle(size=round(10 * scale, 1), color=p["muted"], weight=ft.FontWeight.W_500),
-        )
-    )
-    shapes.append(
-        cv.Text(
-            x=s / 2.0,
-            y=s / 2.0 + 9.0,
-            value=total_text,
-            alignment=ft.Alignment.CENTER,
-            style=ft.TextStyle(size=round(15 * scale, 1), color=p["text"], weight=ft.FontWeight.BOLD),
-        )
-    )
-    return ft.Container(
-        content=cv.Canvas(shapes=shapes, width=s, height=s),
-        width=s,
-        height=s,
-        alignment=ft.Alignment.CENTER,
-    )
 
 
-def build_vertical_bar_chart(
-    bars: List[Tuple[str, float, str]],
-    p: Dict[str, str],
-    scale: float = 1.0,
-    cur: str = "",
-    ref_line: Optional[Tuple[float, str, str]] = None,
-    height: float = 200.0,
-) -> ft.Container:
-    """Responsive vertical bar chart with gridlines, value labels, and optional dashed reference line."""
-
-    def _draw(w: float, h: float) -> List[cv.Shape]:
-        shapes: List[cv.Shape] = []
-        pad_l = 48.0
-        pad_r = 16.0
-        pad_t = 22.0
-        pad_b = 36.0
-        cw = max(80.0, w - pad_l - pad_r)
-        ch = max(60.0, h - pad_t - pad_b)
-
-        max_v = max([v for _, v, _ in bars] + ([ref_line[0]] if ref_line else []) + [1.0]) * 1.16
-
-        # Horizontal gridlines & Y ticks
-        grid_paint = ft.Paint(color=_with_alpha(p["border_strong"], 0.45), stroke_width=1.0, style=ft.PaintingStyle.STROKE)
-        for i in range(5):
-            frac = i / 4.0
-            y = pad_t + ch * (1.0 - frac)
-            shapes.append(cv.Line(pad_l, y, pad_l + cw, y, paint=grid_paint))
-            shapes.append(
-                cv.Text(
-                    x=pad_l - 6.0,
-                    y=y,
-                    value=_compact_num(max_v * frac, cur),
-                    alignment=ft.Alignment.CENTER_RIGHT,
-                    style=ft.TextStyle(size=round(9.5 * scale, 1), color=p["muted"]),
-                )
-            )
-
-        n = max(1, len(bars))
-        slot_w = cw / n
-        bar_w = min(64.0, max(16.0, slot_w * 0.52))
-        for idx, (label, val, color) in enumerate(bars):
-            cx = pad_l + slot_w * (idx + 0.5)
-            bh = max(2.0 if val > 0 else 0.0, (max(0.0, val) / max_v) * ch)
-            by = pad_t + ch - bh
-            if bh > 0:
-                shapes.append(
-                    cv.Rect(
-                        x=cx - bar_w / 2.0,
-                        y=by,
-                        width=bar_w,
-                        height=bh,
-                        border_radius=ft.BorderRadius.only(top_left=6, top_right=6),
-                        paint=ft.Paint(color=color, style=ft.PaintingStyle.FILL),
-                    )
-                )
-            shapes.append(
-                cv.Text(
-                    x=cx,
-                    y=max(8.0, by - 10.0),
-                    value=_compact_num(val, cur),
-                    alignment=ft.Alignment.CENTER,
-                    style=ft.TextStyle(size=round(10.0 * scale, 1), color=p["text"], weight=ft.FontWeight.W_600),
-                )
-            )
-            short_lbl = label.replace("\n", " ")
-            if len(short_lbl) > 16:
-                short_lbl = short_lbl[:15] + "…"
-            shapes.append(
-                cv.Text(
-                    x=cx,
-                    y=pad_t + ch + 14.0,
-                    value=short_lbl,
-                    alignment=ft.Alignment.CENTER,
-                    max_width=max(40.0, slot_w - 4.0),
-                    style=ft.TextStyle(size=round(10.0 * scale, 1), color=p["muted"], weight=ft.FontWeight.W_500),
-                )
-            )
-
-        if ref_line and ref_line[0] > 0:
-            rv, rlabel, rcolor = ref_line
-            ry = pad_t + ch * (1.0 - min(1.0, rv / max_v))
-            shapes.append(
-                cv.Line(
-                    pad_l,
-                    ry,
-                    pad_l + cw,
-                    ry,
-                    paint=ft.Paint(
-                        color=rcolor,
-                        stroke_width=1.6,
-                        stroke_dash_pattern=[6, 4],
-                        style=ft.PaintingStyle.STROKE,
-                    ),
-                )
-            )
-            shapes.append(
-                cv.Text(
-                    x=pad_l + cw - 4.0,
-                    y=max(10.0, ry - 9.0),
-                    value=rlabel,
-                    alignment=ft.Alignment.CENTER_RIGHT,
-                    style=ft.TextStyle(size=round(9.5 * scale, 1), color=rcolor, weight=ft.FontWeight.BOLD),
-                )
-            )
-        return shapes
-
-    return _make_responsive_canvas(_draw, default_w=460.0, height=height)
 
 
-def build_savings_monthly_chart(
-    monthly_series: List[Tuple[str, float, float, float]],
-    avg_monthly: float,
-    avg_label: str,
-    month_names: List[str],
-    p: Dict[str, str],
-    scale: float = 1.0,
-    cur: str = "",
-    height: float = 195.0,
-) -> ft.Container:
-    """Responsive bar chart for Monthly Net Contributions (positive emerald / negative rose + avg line)."""
-
-    def _draw(w: float, h: float) -> List[cv.Shape]:
-        shapes: List[cv.Shape] = []
-        pad_l = 48.0
-        pad_r = 14.0
-        pad_t = 22.0
-        pad_b = 30.0
-        cw = max(80.0, w - pad_l - pad_r)
-        ch = max(60.0, h - pad_t - pad_b)
-
-        vals = [net for _, net, _, _ in monthly_series]
-        max_pos = max([v for v in vals if v > 0] + [avg_monthly, 10.0]) * 1.18
-        min_neg = min([v for v in vals if v < 0] + [0.0]) * 1.18
-        span = max(1.0, max_pos - min_neg)
-        zero_y = pad_t + (max_pos / span) * ch
-
-        # Gridlines
-        grid_paint = ft.Paint(color=_with_alpha(p["border_strong"], 0.45), stroke_width=1.0, style=ft.PaintingStyle.STROKE)
-        for frac in (0.0, 0.5, 1.0):
-            v = min_neg + span * frac
-            y = pad_t + ch - frac * ch
-            shapes.append(cv.Line(pad_l, y, pad_l + cw, y, paint=grid_paint))
-            shapes.append(
-                cv.Text(
-                    x=pad_l - 6.0,
-                    y=y,
-                    value=_compact_num(v, cur),
-                    alignment=ft.Alignment.CENTER_RIGHT,
-                    style=ft.TextStyle(size=round(9.5 * scale, 1), color=p["muted"]),
-                )
-            )
-
-        # Zero axis line
-        shapes.append(
-            cv.Line(
-                pad_l,
-                zero_y,
-                pad_l + cw,
-                zero_y,
-                paint=ft.Paint(color=p["border_strong"], stroke_width=1.3, style=ft.PaintingStyle.STROKE),
-            )
-        )
-
-        n = max(1, len(monthly_series))
-        slot_w = cw / n
-        bar_w = min(40.0, max(10.0, slot_w * 0.56))
-        for idx, (ym, net, _, _) in enumerate(monthly_series):
-            cx = pad_l + slot_w * (idx + 0.5)
-            bar_h = (abs(net) / span) * ch
-            if net >= 0:
-                by = zero_y - bar_h
-                if bar_h > 0.5:
-                    shapes.append(
-                        cv.Rect(
-                            x=cx - bar_w / 2.0,
-                            y=by,
-                            width=bar_w,
-                            height=max(2.0, bar_h),
-                            border_radius=ft.BorderRadius.only(top_left=5, top_right=5),
-                            paint=ft.Paint(color="#10B981", style=ft.PaintingStyle.FILL),
-                        )
-                    )
-                if net > 0:
-                    shapes.append(
-                        cv.Text(
-                            x=cx,
-                            y=max(8.0, by - 9.0),
-                            value=_compact_num(net, cur),
-                            alignment=ft.Alignment.CENTER,
-                            style=ft.TextStyle(size=round(9.0 * scale, 1), color=p["text"], weight=ft.FontWeight.W_600),
-                        )
-                    )
-            else:
-                shapes.append(
-                    cv.Rect(
-                        x=cx - bar_w / 2.0,
-                        y=zero_y,
-                        width=bar_w,
-                        height=max(2.0, bar_h),
-                        border_radius=ft.BorderRadius.only(bottom_left=5, bottom_right=5),
-                        paint=ft.Paint(color="#F43F5E", style=ft.PaintingStyle.FILL),
-                    )
-                )
-                shapes.append(
-                    cv.Text(
-                        x=cx,
-                        y=min(pad_t + ch - 4.0, zero_y + bar_h + 9.0),
-                        value=_compact_num(net, cur),
-                        alignment=ft.Alignment.CENTER,
-                        style=ft.TextStyle(size=round(9.0 * scale, 1), color="#F43F5E", weight=ft.FontWeight.W_600),
-                    )
-                )
-
-            try:
-                mm = int(ym[5:7])
-                mlbl = month_names[mm - 1]
-            except Exception:
-                mlbl = ym[-2:]
-            shapes.append(
-                cv.Text(
-                    x=cx,
-                    y=pad_t + ch + 13.0,
-                    value=mlbl,
-                    alignment=ft.Alignment.CENTER,
-                    style=ft.TextStyle(size=round(9.5 * scale, 1), color=p["muted"]),
-                )
-            )
-
-        if avg_monthly > 0:
-            ay = zero_y - (avg_monthly / span) * ch
-            shapes.append(
-                cv.Line(
-                    pad_l,
-                    ay,
-                    pad_l + cw,
-                    ay,
-                    paint=ft.Paint(
-                        color=p["primary"],
-                        stroke_width=1.6,
-                        stroke_dash_pattern=[6, 4],
-                        style=ft.PaintingStyle.STROKE,
-                    ),
-                )
-            )
-            shapes.append(
-                cv.Text(
-                    x=pad_l + cw - 4.0,
-                    y=max(10.0, ay - 9.0),
-                    value=avg_label,
-                    alignment=ft.Alignment.CENTER_RIGHT,
-                    style=ft.TextStyle(size=round(9.5 * scale, 1), color=p["primary"], weight=ft.FontWeight.BOLD),
-                )
-            )
-        return shapes
-
-    return _make_responsive_canvas(_draw, default_w=500.0, height=height)
 
 
-def build_savings_growth_chart(
-    proj: Dict[str, Any],
-    goal: float,
-    goal_label: str,
-    p: Dict[str, str],
-    scale: float = 1.0,
-    cur: str = "",
-    height: float = 220.0,
-) -> ft.Container:
-    """Responsive multi-series area/line chart comparing Boosted, Same Pace, and Current-Only growth."""
-
-    def _draw(w: float, h: float) -> List[cv.Shape]:
-        shapes: List[cv.Shape] = []
-        pad_l = 54.0
-        pad_r = 22.0
-        pad_t = 18.0
-        pad_b = 28.0
-        cw = max(80.0, w - pad_l - pad_r)
-        ch = max(60.0, h - pad_t - pad_b)
-
-        months = proj["months"]
-        s_no = proj["no_contrib"]
-        s_same = proj["same_pace"]
-        s_boost = proj["boosted_pace"]
-        years = int(proj["years"])
-        total_m = max(1, len(months) - 1)
-        max_v = max(s_boost[-1], s_same[-1], s_no[-1], goal if goal > 0 else 0.0, 10.0) * 1.12
-
-        def _xy(m_idx: int, val: float) -> Tuple[float, float]:
-            x = pad_l + (m_idx / total_m) * cw
-            y = pad_t + ch * (1.0 - max(0.0, val) / max_v)
-            return x, y
-
-        # Horizontal gridlines & Y ticks
-        grid_paint = ft.Paint(color=_with_alpha(p["border_strong"], 0.45), stroke_width=1.0, style=ft.PaintingStyle.STROKE)
-        for i in range(5):
-            frac = i / 4.0
-            y = pad_t + ch * (1.0 - frac)
-            shapes.append(cv.Line(pad_l, y, pad_l + cw, y, paint=grid_paint))
-            shapes.append(
-                cv.Text(
-                    x=pad_l - 6.0,
-                    y=y,
-                    value=_compact_num(max_v * frac, cur),
-                    alignment=ft.Alignment.CENTER_RIGHT,
-                    style=ft.TextStyle(size=round(9.5 * scale, 1), color=p["muted"]),
-                )
-            )
-
-        # Sample points for silky rendering even at 10Y (120 months)
-        step = max(1, total_m // 40)
-        sample_idx = list(range(0, total_m + 1, step))
-        if sample_idx[-1] != total_m:
-            sample_idx.append(total_m)
-
-        # Translucent area under Boosted curve
-        boost_area_elems: List[Any] = []
-        x0, y0 = _xy(0, s_boost[0])
-        boost_area_elems.append(cv.Path.MoveTo(x0, pad_t + ch))
-        boost_area_elems.append(cv.Path.LineTo(x0, y0))
-        for mi in sample_idx[1:]:
-            px, py = _xy(mi, s_boost[mi])
-            boost_area_elems.append(cv.Path.LineTo(px, py))
-        boost_area_elems.append(cv.Path.LineTo(pad_l + cw, pad_t + ch))
-        boost_area_elems.append(cv.Path.Close())
-        shapes.append(cv.Path(elements=boost_area_elems, paint=ft.Paint(color=_with_alpha("#10B981", 0.14), style=ft.PaintingStyle.FILL)))
-
-        # Translucent area under Same Pace curve
-        same_area_elems: List[Any] = []
-        sx0, sy0 = _xy(0, s_same[0])
-        same_area_elems.append(cv.Path.MoveTo(sx0, pad_t + ch))
-        same_area_elems.append(cv.Path.LineTo(sx0, sy0))
-        for mi in sample_idx[1:]:
-            px, py = _xy(mi, s_same[mi])
-            same_area_elems.append(cv.Path.LineTo(px, py))
-        same_area_elems.append(cv.Path.LineTo(pad_l + cw, pad_t + ch))
-        same_area_elems.append(cv.Path.Close())
-        shapes.append(cv.Path(elements=same_area_elems, paint=ft.Paint(color=_with_alpha(p["primary"], 0.13), style=ft.PaintingStyle.FILL)))
-
-        def _stroke_series(vals: List[float], color: str, stroke_w: float, dashed: bool = False):
-            elems: List[Any] = []
-            for j, mi in enumerate(sample_idx):
-                px, py = _xy(mi, vals[mi])
-                elems.append(cv.Path.MoveTo(px, py) if j == 0 else cv.Path.LineTo(px, py))
-            paint_kw: Dict[str, Any] = {
-                "color": color,
-                "stroke_width": stroke_w,
-                "style": ft.PaintingStyle.STROKE,
-                "stroke_cap": ft.StrokeCap.ROUND,
-                "stroke_join": ft.StrokeJoin.ROUND,
-            }
-            if dashed:
-                paint_kw["stroke_dash_pattern"] = [5, 4]
-            shapes.append(cv.Path(elements=elems, paint=ft.Paint(**paint_kw)))
-
-        _stroke_series(s_no, p["muted"], 1.5, dashed=True)
-        _stroke_series(s_same, p["primary"], 2.4, dashed=False)
-        if proj["extra_monthly"] > 0:
-            _stroke_series(s_boost, "#10B981", 2.8, dashed=False)
-
-        # Optional Goal dashed horizontal line
-        if goal > 0:
-            gy = pad_t + ch * (1.0 - min(1.0, goal / max_v))
-            shapes.append(
-                cv.Line(
-                    pad_l,
-                    gy,
-                    pad_l + cw,
-                    gy,
-                    paint=ft.Paint(
-                        color="#F59E0B",
-                        stroke_width=1.6,
-                        stroke_dash_pattern=[6, 4],
-                        style=ft.PaintingStyle.STROKE,
-                    ),
-                )
-            )
-            shapes.append(
-                cv.Text(
-                    x=pad_l + 6.0,
-                    y=max(10.0, gy - 9.0),
-                    value=goal_label,
-                    alignment=ft.Alignment.CENTER_LEFT,
-                    style=ft.TextStyle(size=round(9.5 * scale, 1), color="#F59E0B", weight=ft.FontWeight.BOLD),
-                )
-            )
-
-        # Endpoint dots
-        ex, ey_same = _xy(total_m, s_same[-1])
-        shapes.append(cv.Circle(ex, ey_same, 4.0, paint=ft.Paint(color=p["primary"], style=ft.PaintingStyle.FILL)))
-        if proj["extra_monthly"] > 0:
-            exb, ey_boost = _xy(total_m, s_boost[-1])
-            shapes.append(cv.Circle(exb, ey_boost, 4.5, paint=ft.Paint(color="#10B981", style=ft.PaintingStyle.FILL)))
-
-        # X-axis year ticks
-        tick_step = 1 if years <= 5 else 2
-        for yr_i in range(0, years + 1, tick_step):
-            tx = pad_l + (yr_i / max(1, years)) * cw
-            lbl = "0" if yr_i == 0 else f"{yr_i}Y"
-            shapes.append(
-                cv.Text(
-                    x=tx,
-                    y=pad_t + ch + 13.0,
-                    value=lbl,
-                    alignment=ft.Alignment.CENTER,
-                    style=ft.TextStyle(size=round(9.5 * scale, 1), color=p["muted"]),
-                )
-            )
-        return shapes
-
-    return _make_responsive_canvas(_draw, default_w=500.0, height=height)
 
 
-def build_year_trend_chart(
-    monthly: List[Dict[str, Any]],
-    avg_spent: float,
-    avg_label: str,
-    month_names: List[str],
-    p: Dict[str, str],
-    scale: float = 1.0,
-    cur: str = "",
-    height: float = 215.0,
-) -> ft.Container:
-    """Responsive 12-month paired bar chart (Income vs. Spent) with dashed average spending line."""
-
-    def _draw(w: float, h: float) -> List[cv.Shape]:
-        shapes: List[cv.Shape] = []
-        pad_l = 52.0
-        pad_r = 14.0
-        pad_t = 22.0
-        pad_b = 30.0
-        cw = max(120.0, w - pad_l - pad_r)
-        ch = max(60.0, h - pad_t - pad_b)
-
-        max_v = max(
-            [max(float(b["income"]), float(b["spent"])) for b in monthly] + [avg_spent, 10.0]
-        ) * 1.15
-
-        grid_paint = ft.Paint(color=_with_alpha(p["border_strong"], 0.45), stroke_width=1.0, style=ft.PaintingStyle.STROKE)
-        for i in range(5):
-            frac = i / 4.0
-            y = pad_t + ch * (1.0 - frac)
-            shapes.append(cv.Line(pad_l, y, pad_l + cw, y, paint=grid_paint))
-            shapes.append(
-                cv.Text(
-                    x=pad_l - 6.0,
-                    y=y,
-                    value=_compact_num(max_v * frac, cur),
-                    alignment=ft.Alignment.CENTER_RIGHT,
-                    style=ft.TextStyle(size=round(9.5 * scale, 1), color=p["muted"]),
-                )
-            )
-
-        slot_w = cw / 12.0
-        bar_w = max(5.0, min(18.0, slot_w * 0.34))
-        gap = max(2.0, bar_w * 0.16)
-        for idx, b in enumerate(monthly):
-            cx = pad_l + slot_w * (idx + 0.5)
-            inc = max(0.0, float(b["income"]))
-            sp = max(0.0, float(b["spent"]))
-            ih = (inc / max_v) * ch
-            sh = (sp / max_v) * ch
-            if ih > 0.5:
-                shapes.append(
-                    cv.Rect(
-                        x=cx - bar_w - gap / 2.0,
-                        y=pad_t + ch - ih,
-                        width=bar_w,
-                        height=max(2.0, ih),
-                        border_radius=ft.BorderRadius.only(top_left=4, top_right=4),
-                        paint=ft.Paint(color="#10B981", style=ft.PaintingStyle.FILL),
-                    )
-                )
-            if sh > 0.5:
-                shapes.append(
-                    cv.Rect(
-                        x=cx + gap / 2.0,
-                        y=pad_t + ch - sh,
-                        width=bar_w,
-                        height=max(2.0, sh),
-                        border_radius=ft.BorderRadius.only(top_left=4, top_right=4),
-                        paint=ft.Paint(color="#F43F5E", style=ft.PaintingStyle.FILL),
-                    )
-                )
-            shapes.append(
-                cv.Text(
-                    x=cx,
-                    y=pad_t + ch + 13.0,
-                    value=month_names[idx] if idx < len(month_names) else str(idx + 1),
-                    alignment=ft.Alignment.CENTER,
-                    style=ft.TextStyle(size=round(9.5 * scale, 1), color=p["muted"]),
-                )
-            )
-
-        if avg_spent > 0:
-            ay = pad_t + ch * (1.0 - min(1.0, avg_spent / max_v))
-            shapes.append(
-                cv.Line(
-                    pad_l,
-                    ay,
-                    pad_l + cw,
-                    ay,
-                    paint=ft.Paint(
-                        color="#F59E0B",
-                        stroke_width=1.6,
-                        stroke_dash_pattern=[6, 4],
-                        style=ft.PaintingStyle.STROKE,
-                    ),
-                )
-            )
-            shapes.append(
-                cv.Text(
-                    x=pad_l + cw - 4.0,
-                    y=max(10.0, ay - 9.0),
-                    value=avg_label,
-                    alignment=ft.Alignment.CENTER_RIGHT,
-                    style=ft.TextStyle(size=round(9.5 * scale, 1), color="#F59E0B", weight=ft.FontWeight.BOLD),
-                )
-            )
-        return shapes
-
-    return _make_responsive_canvas(_draw, default_w=540.0, height=height)
 
 
-def build_year_nw_stacked_chart(
-    monthly: List[Dict[str, Any]],
-    month_names: List[str],
-    p: Dict[str, str],
-    scale: float = 1.0,
-    cur: str = "",
-    height: float = 195.0,
-) -> ft.Container:
-    """Responsive 12-month stacked bar chart for Essential (Need) vs. Unnecessary (Want)."""
-
-    def _draw(w: float, h: float) -> List[cv.Shape]:
-        shapes: List[cv.Shape] = []
-        pad_l = 52.0
-        pad_r = 14.0
-        pad_t = 18.0
-        pad_b = 30.0
-        cw = max(120.0, w - pad_l - pad_r)
-        ch = max(60.0, h - pad_t - pad_b)
-
-        max_v = max([float(b["essential"]) + float(b["wants"]) for b in monthly] + [10.0]) * 1.15
-        grid_paint = ft.Paint(color=_with_alpha(p["border_strong"], 0.45), stroke_width=1.0, style=ft.PaintingStyle.STROKE)
-        for i in range(5):
-            frac = i / 4.0
-            y = pad_t + ch * (1.0 - frac)
-            shapes.append(cv.Line(pad_l, y, pad_l + cw, y, paint=grid_paint))
-            shapes.append(
-                cv.Text(
-                    x=pad_l - 6.0,
-                    y=y,
-                    value=_compact_num(max_v * frac, cur),
-                    alignment=ft.Alignment.CENTER_RIGHT,
-                    style=ft.TextStyle(size=round(9.5 * scale, 1), color=p["muted"]),
-                )
-            )
-
-        slot_w = cw / 12.0
-        bar_w = max(8.0, min(28.0, slot_w * 0.56))
-        for idx, b in enumerate(monthly):
-            cx = pad_l + slot_w * (idx + 0.5)
-            ess = max(0.0, float(b["essential"]))
-            want = max(0.0, float(b["wants"]))
-            eh = (ess / max_v) * ch
-            wh = (want / max_v) * ch
-            if eh > 0.5:
-                shapes.append(
-                    cv.Rect(
-                        x=cx - bar_w / 2.0,
-                        y=pad_t + ch - eh,
-                        width=bar_w,
-                        height=eh,
-                        border_radius=ft.BorderRadius.only(top_left=4 if wh <= 0.5 else 0, top_right=4 if wh <= 0.5 else 0),
-                        paint=ft.Paint(color="#6366F1", style=ft.PaintingStyle.FILL),
-                    )
-                )
-            if wh > 0.5:
-                shapes.append(
-                    cv.Rect(
-                        x=cx - bar_w / 2.0,
-                        y=pad_t + ch - eh - wh,
-                        width=bar_w,
-                        height=wh,
-                        border_radius=ft.BorderRadius.only(top_left=4, top_right=4),
-                        paint=ft.Paint(color="#F59E0B", style=ft.PaintingStyle.FILL),
-                    )
-                )
-            shapes.append(
-                cv.Text(
-                    x=cx,
-                    y=pad_t + ch + 13.0,
-                    value=month_names[idx] if idx < len(month_names) else str(idx + 1),
-                    alignment=ft.Alignment.CENTER,
-                    style=ft.TextStyle(size=round(9.5 * scale, 1), color=p["muted"]),
-                )
-            )
-        return shapes
-
-    return _make_responsive_canvas(_draw, default_w=540.0, height=height)
 
 
 # ---------------------------------------------------------------------------
@@ -1157,7 +246,6 @@ def main(page: ft.Page):
         "todo_title": "",
         "todo_note": "",
         "todo_amount": "",
-        "todo_mode": TODO_PAY_ON_COMPLETE,
         "todo_due": "",
         "todo_open_collapsed": False,
         "todo_done_collapsed": False,
@@ -1253,14 +341,14 @@ def main(page: ft.Page):
         text_hex = p.get("text", "")
         border_base = p.get("border_strong", p.get("border", ""))
         primary_hex = p.get("primary", "")
-        border_hex = _blend_hex_colors(border_base, primary_hex, 0.42) if border_base and primary_hex else border_base
+        border_hex = blend_hex_colors(border_base, primary_hex, 0.42) if border_base and primary_hex else border_base
         win_titlebar_state["args"] = (is_dark, caption_hex, text_hex, border_hex, title_hint)
 
         hwnd = win_titlebar_state.get("hwnd")
-        if hwnd and _apply_win32_dwm_titlebar(hwnd, is_dark, caption_hex, text_hex, border_hex):
+        if hwnd and apply_win32_dwm_titlebar(hwnd, is_dark, caption_hex, text_hex, border_hex):
             return
-        hwnd = _find_flet_windows_hwnd(title_hint)
-        if hwnd and _apply_win32_dwm_titlebar(hwnd, is_dark, caption_hex, text_hex, border_hex):
+        hwnd = find_flet_windows_hwnd(title_hint)
+        if hwnd and apply_win32_dwm_titlebar(hwnd, is_dark, caption_hex, text_hex, border_hex):
             win_titlebar_state["hwnd"] = hwnd
             return
         if not win_titlebar_state["thread_active"]:
@@ -1274,8 +362,8 @@ def main(page: ft.Page):
                         if not latest:
                             return
                         ld, lc, lt, lb, ltitle = latest
-                        h = _find_flet_windows_hwnd(ltitle)
-                        if h and _apply_win32_dwm_titlebar(h, ld, lc, lt, lb):
+                        h = find_flet_windows_hwnd(ltitle)
+                        if h and apply_win32_dwm_titlebar(h, ld, lc, lt, lb):
                             win_titlebar_state["hwnd"] = h
                             return
                 finally:
@@ -1314,8 +402,8 @@ def main(page: ft.Page):
                 main_axis_margin=4.0,
                 min_thumb_length=28.0,
                 thumb_color={
-                    ft.ControlState.DEFAULT: _with_alpha(tp["border_strong"], 0.42 if is_dark_mode else 0.48),
-                    ft.ControlState.HOVERED: _with_alpha(tp["primary"], 0.68),
+                    ft.ControlState.DEFAULT: with_alpha(tp["border_strong"], 0.42 if is_dark_mode else 0.48),
+                    ft.ControlState.HOVERED: with_alpha(tp["primary"], 0.68),
                     ft.ControlState.DRAGGED: tp["primary"],
                 },
                 track_color="transparent",
@@ -1557,7 +645,7 @@ def main(page: ft.Page):
     page.overlay.append(drag_ghost)
 
     def _ghost_place(x: float, y: float, w: float, h: float, visible: bool = True):
-        drag_ghost.bgcolor = _with_alpha(pal()["primary"], 0.55)
+        drag_ghost.bgcolor = with_alpha(pal()["primary"], 0.55)
         drag_ghost.left = x
         drag_ghost.top = y
         drag_ghost.width = w
@@ -1578,7 +666,7 @@ def main(page: ft.Page):
     ) -> ft.GestureDetector:
         """horizontal=True: vertical bar dragged left/right (resizes width). False: resizes height."""
         p = pal()
-        idle_col = _with_alpha(p["border_strong"], 0.62)
+        idle_col = with_alpha(p["border_strong"], 0.62)
         attr = "width" if horizontal else "height"
         drag_st = {"last": 0.0, "x0": 0.0, "y0": 0.0, "v0": 0.0, "v": 0.0}
 
@@ -2368,7 +1456,7 @@ def main(page: ft.Page):
                 height=8,
                 alignment=ft.Alignment.CENTER,
                 tooltip=t("tip_resize_card"),
-                content=ft.Container(width=28, height=3, border_radius=2, bgcolor=_with_alpha(p["border_strong"], 0.45)),
+                content=ft.Container(width=28, height=3, border_radius=2, bgcolor=with_alpha(p["border_strong"], 0.45)),
             ),
         )
 
@@ -3261,7 +2349,7 @@ def main(page: ft.Page):
                 row_bd = p["border"]
 
             badges: List[ft.Control] = [
-                make_pill(tr_category(lang, cat), _with_alpha(cat_col, 0.14), cat_col, font_size=10),
+                make_pill(tr_category(lang, cat), with_alpha(cat_col, 0.14), cat_col, font_size=10),
                 make_pill(
                     t("badge_bill") if is_bill else t("badge_everyday"),
                     p["badge_bill_bg"] if is_bill else p["badge_day_bg"],
@@ -3333,7 +2421,7 @@ def main(page: ft.Page):
                             width=sc(32),
                             height=sc(32),
                             border_radius=9,
-                            bgcolor=_with_alpha(cat_col, 0.16),
+                            bgcolor=with_alpha(cat_col, 0.16),
                             alignment=ft.Alignment.CENTER,
                             content=ft.Icon(CATEGORY_ICONS.get(cat, ft.Icons.CATEGORY_ROUNDED), size=ic_sc(17), color=cat_col),
                         ),
@@ -3484,7 +2572,7 @@ def main(page: ft.Page):
                         list_controls.append(
                             ft.Container(
                                 bgcolor=p["surface"],
-                                border=ft.Border.all(1, _with_alpha(p["success"], 0.45)),
+                                border=ft.Border.all(1, with_alpha(p["success"], 0.45)),
                                 border_radius=10,
                                 padding=ft.Padding.symmetric(horizontal=12, vertical=7),
                                 content=ft.Row(
@@ -4283,7 +3371,7 @@ def main(page: ft.Page):
                                         width=sc(34),
                                         height=sc(34),
                                         border_radius=9,
-                                        bgcolor=_with_alpha(cat_col, 0.16),
+                                        bgcolor=with_alpha(cat_col, 0.16),
                                         alignment=ft.Alignment.CENTER,
                                         content=ft.Icon(CATEGORY_ICONS.get(cat, ft.Icons.REPEAT_ROUNDED), size=ic_sc(18), color=cat_col),
                                     ),
@@ -4293,7 +3381,7 @@ def main(page: ft.Page):
                                                 [
                                                     ft.Text(str(b.get("description", "")), size=fsc(13), weight=ft.FontWeight.BOLD, color=p["text"]),
                                                     make_pill(st_txt, st_bg, st_fg, font_size=10),
-                                                    make_pill(tr_category(lang, cat), _with_alpha(cat_col, 0.14), cat_col, font_size=10),
+                                                    make_pill(tr_category(lang, cat), with_alpha(cat_col, 0.14), cat_col, font_size=10),
                                                 ],
                                                 spacing=6,
                                                 wrap=True,
@@ -4767,7 +3855,7 @@ def main(page: ft.Page):
                 res_rows.append(
                     ft.Container(
                         bgcolor=p["surface_alt"],
-                        border=ft.Border.all(1, _with_alpha(p["success"], 0.4)),
+                        border=ft.Border.all(1, with_alpha(p["success"], 0.4)),
                         border_radius=9,
                         padding=ft.Padding(10, 6, 6, 6),
                         content=ft.Row(
@@ -5625,31 +4713,42 @@ def main(page: ft.Page):
                 ),
             )
 
-            # Chart 3: Monthly Cashflow Overview
-            cf_card = make_card(
+            # Chart 3: balance through the period (what is left after each day, incl. planned bills & dues)
+            curve = data_mgr.balance_curve()
+            n_days = len(curve["dates"])
+
+            def _short(iso: str) -> str:
+                d_ = parse_iso_date(iso)
+                return format_loc_short_date(lang, d_) if d_ else iso
+
+            bal_card = make_card(
                 padding=14,
                 content=ft.Column(
                     [
-                        ft.Text(t("chart_cf_title"), size=fsc(13.5), weight=ft.FontWeight.BOLD, color=p["text"]),
-                        build_vertical_bar_chart(
-                            [
-                                (t("chart_cf_salary"), s["effective_income"], "#10B981"),
-                                (t("chart_cf_bills"), s["bills_total"], "#0EA5E9"),
-                                (t("chart_cf_day_need"), s["everyday_essential"], "#6366F1"),
-                                (t("chart_cf_day_want"), s["everyday_want"], "#F59E0B"),
-                                (t("chart_cf_savings"), s["net_savings"], "#14B8A6"),
-                            ],
+                        ft.Text(t("chart_bal_title"), size=fsc(13.5), weight=ft.FontWeight.BOLD, color=p["text"]),
+                        build_balance_curve_chart(
+                            curve["balances"],
+                            curve["solid_until"],
+                            curve["today_index"],
+                            [(0, _short(curve["dates"][0])), (n_days // 2, _short(curve["dates"][n_days // 2])), (n_days - 1, _short(curve["dates"][-1]))],
+                            t("todo_cal_today"),
                             p,
                             scale=data_mgr.ui_scale,
                             cur=cur,
-                            height=sc(195),
+                            height=sc(200),
                         ),
+                        ft.Text(
+                            t("chart_bal_caption", start=fmt_money(curve["opening"], 0), low=fmt_money(curve["low"], 0), low_date=_short(curve["low_date"]), end=fmt_money(curve["end"], 0)),
+                            size=fsc(10.5),
+                            color=p["muted"],
+                        ),
+                        ft.Text(t("chart_bal_hint"), size=fsc(10), color=p["muted"]),
                     ],
                     spacing=6,
                 ),
             )
 
-            charts_col = ft.Column([cat_card, nwr_card, cf_card], spacing=10, scroll=ft.ScrollMode.AUTO, expand=True)
+            charts_col = ft.Column([cat_card, bal_card, nwr_card], spacing=10, scroll=ft.ScrollMode.AUTO, expand=True)
 
             # 6 Monthly Smart Insights
             daily = s["daily_stats"]
@@ -5830,26 +4929,7 @@ def main(page: ft.Page):
                 content=ft.Column([ft.Text(t("ana_yr_chart_cat_title", year=yr), size=fsc(13.5), weight=ft.FontWeight.BOLD, color=p["text"]), yr_cat_body], spacing=10),
             )
 
-            # Year Chart 3: Essential vs Wants by Month
-            yr_nw_card = make_card(
-                padding=14,
-                content=ft.Column(
-                    [
-                        ft.Row(
-                            [
-                                ft.Text(t("ana_yr_chart_nw_title", year=yr), size=fsc(13.5), weight=ft.FontWeight.BOLD, color=p["text"], expand=True),
-                                make_pill(f"■ {t('badge_need')}", p["chip_need_bg"], "#6366F1", font_size=10),
-                                make_pill(f"■ {t('badge_want')}", p["badge_want_bg"], "#F59E0B", font_size=10),
-                            ],
-                            spacing=6,
-                        ),
-                        build_year_nw_stacked_chart(yr_data["monthly"], month_names, p, scale=data_mgr.ui_scale, cur=cur, height=sc(195)),
-                    ],
-                    spacing=8,
-                ),
-            )
-
-            charts_col = ft.Column([trend_card, yr_cat_card, yr_nw_card], spacing=10, scroll=ft.ScrollMode.AUTO, expand=True)
+            charts_col = ft.Column([trend_card, yr_cat_card], spacing=10, scroll=ft.ScrollMode.AUTO, expand=True)
 
             # 6 Annual Smart Insights
             if sr_pct is not None and tot_net >= 0:
@@ -6713,7 +5793,6 @@ def main(page: ft.Page):
         state["todo_title"] = ""
         state["todo_note"] = ""
         state["todo_amount"] = ""
-        state["todo_mode"] = TODO_PAY_ON_COMPLETE
         state["todo_due"] = due
 
     def _parse_todo_amount(raw: str) -> float:
@@ -6730,7 +5809,6 @@ def main(page: ft.Page):
         state["todo_note"] = str(task.get("note", ""))
         amt = float(task.get("amount", 0.0) or 0.0)
         state["todo_amount"] = f"{amt:.2f}" if amt > 0 else ""
-        state["todo_mode"] = task.get("pay_mode") if task.get("pay_mode") in (TODO_PAY_ON_COMPLETE, TODO_PAY_SCHEDULED) else TODO_PAY_ON_COMPLETE
         state["todo_due"] = str(task.get("due_date") or "")
         # Editing always happens on the List tab (the form lives there).
         tab_slots[IDX_TODO].content = None
@@ -6802,15 +5880,15 @@ def main(page: ft.Page):
         badges: List[ft.Control] = []
         if amount > 0:
             if mode == TODO_PAY_SCHEDULED and done:
-                badges.append(make_pill(t("todo_badge_paid"), _with_alpha(p["success"], 0.16), p["success"], font_size=10))
+                badges.append(make_pill(t("todo_badge_paid"), with_alpha(p["success"], 0.16), p["success"], font_size=10))
             elif mode == TODO_PAY_ON_COMPLETE:
                 if done:
-                    badges.append(make_pill(t("todo_badge_spent"), _with_alpha(p["success"], 0.16), p["success"], font_size=10))
+                    badges.append(make_pill(t("todo_badge_spent"), with_alpha(p["success"], 0.16), p["success"], font_size=10))
                 else:
                     badges.append(make_pill(t("todo_badge_complete"), p["badge_want_bg"], p["badge_want_fg"], font_size=10))
         if due_dt and not (done and mode == TODO_PAY_NONE):
             if overdue:
-                badges.append(make_pill(t("todo_badge_overdue", date=due_txt), _with_alpha(p["danger"], 0.16), p["danger"], font_size=10))
+                badges.append(make_pill(t("todo_badge_overdue", date=due_txt), with_alpha(p["danger"], 0.16), p["danger"], font_size=10))
             else:
                 badges.append(make_pill(t("todo_badge_due", date=due_txt), p["badge_bill_bg"], p["badge_bill_fg"], font_size=10))
         note = str(task.get("note", "") or "").strip()
@@ -6879,16 +5957,6 @@ def main(page: ft.Page):
             disabled=vm,
             on_change=lambda e: state.__setitem__("todo_note", e.control.value or ""),
         )
-        mode_dd = make_dropdown(
-            options=[
-                ft.DropdownOption(key=TODO_PAY_ON_COMPLETE, text=t("todo_pay_complete")),
-                ft.DropdownOption(key=TODO_PAY_SCHEDULED, text=t("todo_pay_scheduled")),
-            ],
-            value=state["todo_mode"],
-            label=t("todo_lbl_mode"),
-            disabled=vm or money_locked,
-            on_select=lambda e: (state.__setitem__("todo_mode", e.control.value or TODO_PAY_ON_COMPLETE), _refresh_money(True)),
-        )
         due_h = make_date_field(
             label=t("todo_lbl_due_opt"),
             value=state["todo_due"],
@@ -6897,19 +5965,17 @@ def main(page: ft.Page):
             disabled=vm or due_locked,
             on_change_cb=lambda v: state.__setitem__("todo_due", v or ""),
         )
-        hint_txt = ft.Text("", size=fsc(10.5), color=p["muted"])
-        money_col = ft.Column([mode_dd, hint_txt], spacing=8)
+        hint_txt = ft.Text(t("todo_hint_money"), size=fsc(10.5), color=p["muted"])
 
         def _refresh_money(push: bool):
             try:
                 has_amt = _parse_todo_amount(state["todo_amount"]) > 0
             except ValueError:
                 has_amt = False
-            money_col.visible = has_amt
-            hint_txt.value = t("todo_hint_scheduled") if state["todo_mode"] == TODO_PAY_SCHEDULED else t("todo_hint_complete")
+            hint_txt.visible = has_amt
             if push:
                 try:
-                    money_col.update()
+                    hint_txt.update()
                 except Exception:
                     pass
 
@@ -6935,15 +6001,11 @@ def main(page: ft.Page):
             except ValueError:
                 show_alert(t("todo_add_header"), t("todo_err_amount"))
                 return
-            mode = state["todo_mode"] if amount > 0 else TODO_PAY_NONE
             due = (state["todo_due"] or "").strip()
             if due and not validate_iso_date(due):
                 show_alert(t("todo_add_header"), t("todo_err_due"))
                 return
-            if amount > 0 and mode == TODO_PAY_SCHEDULED and not due:
-                show_alert(t("todo_add_header"), t("todo_err_due"))
-                return
-            payload = {"title": title, "note": state["todo_note"], "amount": amount, "pay_mode": mode, "due_date": due}
+            payload = {"title": title, "note": state["todo_note"], "amount": amount, "due_date": due}
             try:
                 if state["editing_todo_id"] is not None:
                     data_mgr.update_todo(state["editing_todo_id"], payload)
@@ -6965,8 +6027,8 @@ def main(page: ft.Page):
             ),
             title_tf,
             amount_tf,
-            money_col,
             due_h.control,
+            hint_txt,
             note_tf,
             ft.FilledButton(
                 content=ft.Text(t("todo_btn_save") if is_edit else t("todo_btn_add"), size=fsc(12.5), weight=ft.FontWeight.BOLD),
@@ -7082,7 +6144,7 @@ def main(page: ft.Page):
             overdue = data_mgr.is_todo_overdue(task, today)
             col = p["success"] if done else (p["danger"] if overdue else (p["warning"] if float(task.get("amount", 0) or 0) > 0 else p["primary"]))
             return ft.Container(
-                bgcolor=_with_alpha(col, 0.16),
+                bgcolor=with_alpha(col, 0.16),
                 border_radius=5,
                 padding=ft.Padding.symmetric(horizontal=4, vertical=1),
                 content=ft.Text(
@@ -7122,7 +6184,7 @@ def main(page: ft.Page):
             return ft.Container(
                 expand=True,
                 height=sc(92),
-                bgcolor=_with_alpha(p["primary"], 0.10) if is_sel else p["surface_alt"],
+                bgcolor=with_alpha(p["primary"], 0.10) if is_sel else p["surface_alt"],
                 border=ft.Border.all(2 if is_sel else 1, p["primary"] if is_sel else p["border"]),
                 border_radius=8,
                 padding=4,
@@ -7265,7 +6327,7 @@ def main(page: ft.Page):
         left=0,
         top=0,
         bottom=0,
-        bgcolor=_with_alpha("#94A3B8", 0.55),
+        bgcolor=with_alpha("#94A3B8", 0.55),
         visible=False,
     )
     _split_drag = {"last_push": 0.0, "active": False}
@@ -7322,7 +6384,7 @@ def main(page: ft.Page):
         content=ft.Container(
             width=8,
             alignment=ft.Alignment.CENTER,
-            content=ft.Container(width=2, height=48, border_radius=2, bgcolor=_with_alpha("#94A3B8", 0.45)),
+            content=ft.Container(width=2, height=48, border_radius=2, bgcolor=with_alpha("#94A3B8", 0.45)),
         ),
     )
 
@@ -7409,7 +6471,6 @@ def main(page: ft.Page):
 
 
 if __name__ == "__main__":
-    _ensure_real_flet_desktop_loaded()
     ft.run(
         main,
         assets_dir=os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets"),

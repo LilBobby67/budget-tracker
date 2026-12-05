@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import os
-from typing import Any, Callable, Dict
+from typing import Callable, Dict
 
 import flet as ft
 
@@ -29,6 +29,9 @@ def build_update_section(
     mobile: bool,
     fs: Callable[[float], float] = lambda x: x,
 ) -> ft.Control:
+    if mobile:
+        # We are running, so any APK left from a previous update is no longer needed.
+        updater.cleanup_downloaded_apks()
     status = ft.Text("", size=fs(11.5), color=p["muted"])
     action_slot = ft.Row([], spacing=8)
     busy = {"v": False}

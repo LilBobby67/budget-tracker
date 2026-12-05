@@ -128,6 +128,29 @@ def _silent_remove(path: str) -> None:
         pass
 
 
+def cleanup_downloaded_apks(extra_dirs: Optional[list] = None) -> int:
+    """Delete leftover BudgetTracker*.apk files after an update. Best effort: Android
+    may refuse to delete files another app (the browser) created; failures are ignored."""
+    dirs = ["/storage/emulated/0/Download", "/sdcard/Download", tempfile.gettempdir()]
+    dirs += [os.environ.get("FLET_APP_STORAGE_TEMP", ""), os.environ.get("FLET_APP_STORAGE_DATA", "")]
+    dirs += list(extra_dirs or [])
+    removed = 0
+    for d in dirs:
+        if not d or not os.path.isdir(d):
+            continue
+        try:
+            names = os.listdir(d)
+        except OSError:
+            continue
+        for name in names:
+            low = name.lower()
+            if low.startswith("budgettracker") and low.endswith((".apk", ".apk.part")):
+                path = os.path.join(d, name)
+                _silent_remove(path)
+                removed += 0 if os.path.exists(path) else 1
+    return removed
+
+
 def can_self_update() -> bool:
     """True only for the installed Windows .exe (not when running from source)."""
     return os.name == "nt" and bool(getattr(sys, "frozen", False))

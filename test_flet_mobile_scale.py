@@ -20,7 +20,7 @@ class MobileScaleTests(unittest.TestCase):
         self.assertEqual(flet_app._empty_transactions_message_key(False), "empty_trans_none")
         for language in LANGUAGES:
             self.assertIn("empty_trans_none_mobile", TRANSLATIONS[language])
-            self.assertIn("chart_cf_remaining", TRANSLATIONS[language])
+            self.assertIn("chart_bal_title", TRANSLATIONS[language])
 
     def test_mobile_scale_resizes_layout_wraps_and_restores_originals(self):
         text = ft.Text("Translated label", size=12)
