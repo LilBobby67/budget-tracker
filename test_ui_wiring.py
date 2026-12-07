@@ -10,6 +10,7 @@ import pytest
 import budget_data_manager as bdm
 import budget_desktop_ui
 import flet_app
+import update_ui
 
 
 def walk(node, seen=None):
@@ -86,3 +87,58 @@ def test_desktop_entry_form_uses_shared_validation(storage_dir, price, saved):
                 control.on_click(None)
     entries = bdm.BudgetDataManager(base_dir=str(storage_dir)).entries
     assert len(entries) == saved
+
+
+@pytest.mark.parametrize("app, opener", [(budget_desktop_ui, "open_settings_dialog"), (flet_app, "open_settings_sheet")])
+def test_settings_screen_opens(app, opener, storage_dir):
+    page = fake_page()
+    app.main(page)
+    found = None
+    for control in walk([page.controls, page.appbar]):
+        handler = getattr(control, "on_click", None)
+        if handler is None:
+            continue
+        names = getattr(getattr(handler, "__code__", None), "co_names", ()) + getattr(
+            getattr(handler, "__code__", None), "co_freevars", ())
+        if handler.__name__ == opener or opener in names:
+            found = handler
+            break
+    assert found is not None, "settings button not found"
+    found(None) if inspect.signature(found).parameters else found()
+    shown = page.dialogs + page.overlay
+    assert any("Backup & restore" in t for d in shown for t in texts(d))
+
+
+def test_desktop_language_can_be_changed_in_settings(storage_dir):
+    page = fake_page()
+    budget_desktop_ui.main(page)
+    for control in walk(page.controls):
+        handler = getattr(control, "on_click", None)
+        code = getattr(handler, "__code__", None)
+        if code and "open_settings_dialog" in code.co_names + code.co_freevars:
+            handler(None) if inspect.signature(handler).parameters else handler()
+            break
+    for language in ("et", "ru", "en"):
+        dropdown = next(c for d in page.dialogs for c in walk(d)
+                        if isinstance(c, ft.Dropdown) and any(o.key == "et" for o in c.options))
+        dropdown.value = language
+        dropdown.on_select(MagicMock(control=dropdown))
+        assert bdm.BudgetDataManager(base_dir=str(storage_dir)).language == language
+
+
+@pytest.mark.parametrize("version, popups", [("999.0.0", 1), ("0.0.1", 0), (None, 0)])
+def test_startup_update_popup_only_for_a_newer_release(monkeypatch, version, popups):
+    def check_latest():
+        if version is None:
+            raise update_ui.updater.UpdateError("offline")
+        return {"version": version, "page": "", "exe_url": "", "apk_url": "", "sums_url": "", "sig_url": ""}
+
+    monkeypatch.setattr(update_ui.updater, "check_latest", check_latest)
+    page = fake_page()
+    palette = dict.fromkeys(("text", "muted", "primary", "success", "surface"), "#000000")
+    asyncio.run(update_ui.notify_if_update(page, palette, lambda key, **kw: key, mobile=False))
+    assert len(page.dialogs) == popups
+    if popups:
+        close = next(c for c in walk(page.dialogs[0].title) if isinstance(c, ft.IconButton))
+        close.on_click(None)
+        assert not page.dialogs

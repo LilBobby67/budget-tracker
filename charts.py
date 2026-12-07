@@ -107,7 +107,7 @@ def build_donut_chart(
 ) -> ft.Container:
     """Build a GPU-rendered anti-aliased donut chart with centered total."""
     s = max(130.0, round(size * (0.85 + 0.15 * scale)))
-    stroke = max(16.0, round(s * 0.16))
+    stroke = max(12.0, round(s * 0.11))
     pad = stroke / 2.0 + 4.0
     diam = s - pad * 2.0
     total = sum(max(0.0, v) for _, v, _ in items)
@@ -194,7 +194,7 @@ def build_vertical_bar_chart(
 
     def _draw(w: float, h: float) -> List[cv.Shape]:
         shapes: List[cv.Shape] = []
-        pad_l = 48.0
+        pad_l = 56.0
         pad_r = 16.0
         pad_t = 22.0
         pad_b = 36.0
@@ -204,7 +204,7 @@ def build_vertical_bar_chart(
         max_v = max([v for _, v, _ in bars] + ([ref_line[0]] if ref_line else []) + [1.0]) * 1.16
 
         # Horizontal gridlines & Y ticks
-        grid_paint = ft.Paint(color=with_alpha(p["border_strong"], 0.45), stroke_width=1.0, style=ft.PaintingStyle.STROKE)
+        grid_paint = ft.Paint(color=with_alpha(p["border_strong"], 0.2), stroke_width=1.0, style=ft.PaintingStyle.STROKE)
         for i in range(5):
             frac = i / 4.0
             y = pad_t + ch * (1.0 - frac)
@@ -233,7 +233,7 @@ def build_vertical_bar_chart(
                         y=by,
                         width=bar_w,
                         height=bh,
-                        border_radius=ft.BorderRadius.only(top_left=6, top_right=6),
+                        border_radius=ft.BorderRadius.only(top_left=4, top_right=4),
                         paint=ft.Paint(color=color, style=ft.PaintingStyle.FILL),
                     )
                 )
@@ -305,7 +305,7 @@ def build_savings_monthly_chart(
 
     def _draw(w: float, h: float) -> List[cv.Shape]:
         shapes: List[cv.Shape] = []
-        pad_l = 48.0
+        pad_l = 56.0
         pad_r = 14.0
         pad_t = 22.0
         pad_b = 30.0
@@ -319,7 +319,7 @@ def build_savings_monthly_chart(
         zero_y = pad_t + (max_pos / span) * ch
 
         # Gridlines
-        grid_paint = ft.Paint(color=with_alpha(p["border_strong"], 0.45), stroke_width=1.0, style=ft.PaintingStyle.STROKE)
+        grid_paint = ft.Paint(color=with_alpha(p["border_strong"], 0.2), stroke_width=1.0, style=ft.PaintingStyle.STROKE)
         for frac in (0.0, 0.5, 1.0):
             v = min_neg + span * frac
             y = pad_t + ch - frac * ch
@@ -360,7 +360,7 @@ def build_savings_monthly_chart(
                             y=by,
                             width=bar_w,
                             height=max(2.0, bar_h),
-                            border_radius=ft.BorderRadius.only(top_left=5, top_right=5),
+                            border_radius=ft.BorderRadius.only(top_left=4, top_right=4),
                             paint=ft.Paint(color="#10B981", style=ft.PaintingStyle.FILL),
                         )
                     )
@@ -381,7 +381,7 @@ def build_savings_monthly_chart(
                         y=zero_y,
                         width=bar_w,
                         height=max(2.0, bar_h),
-                        border_radius=ft.BorderRadius.only(bottom_left=5, bottom_right=5),
+                        border_radius=ft.BorderRadius.only(bottom_left=4, bottom_right=4),
                         paint=ft.Paint(color="#F43F5E", style=ft.PaintingStyle.FILL),
                     )
                 )
@@ -453,7 +453,7 @@ def build_savings_growth_chart(
 
     def _draw(w: float, h: float) -> List[cv.Shape]:
         shapes: List[cv.Shape] = []
-        pad_l = 54.0
+        pad_l = 62.0
         pad_r = 22.0
         pad_t = 18.0
         pad_b = 28.0
@@ -474,7 +474,7 @@ def build_savings_growth_chart(
             return x, y
 
         # Horizontal gridlines & Y ticks
-        grid_paint = ft.Paint(color=with_alpha(p["border_strong"], 0.45), stroke_width=1.0, style=ft.PaintingStyle.STROKE)
+        grid_paint = ft.Paint(color=with_alpha(p["border_strong"], 0.2), stroke_width=1.0, style=ft.PaintingStyle.STROKE)
         for i in range(5):
             frac = i / 4.0
             y = pad_t + ch * (1.0 - frac)
@@ -607,7 +607,7 @@ def build_year_trend_chart(
 
     def _draw(w: float, h: float) -> List[cv.Shape]:
         shapes: List[cv.Shape] = []
-        pad_l = 52.0
+        pad_l = 60.0
         pad_r = 14.0
         pad_t = 22.0
         pad_b = 30.0
@@ -618,7 +618,7 @@ def build_year_trend_chart(
             [max(float(b["income"]), float(b["spent"])) for b in monthly] + [avg_spent, 10.0]
         ) * 1.15
 
-        grid_paint = ft.Paint(color=with_alpha(p["border_strong"], 0.45), stroke_width=1.0, style=ft.PaintingStyle.STROKE)
+        grid_paint = ft.Paint(color=with_alpha(p["border_strong"], 0.2), stroke_width=1.0, style=ft.PaintingStyle.STROKE)
         for i in range(5):
             frac = i / 4.0
             y = pad_t + ch * (1.0 - frac)
@@ -743,7 +743,7 @@ def build_balance_curve_chart(
         def Y(v: float) -> float:
             return pad_t + ch * (1.0 - (v - lo) / span)
 
-        grid = ft.Paint(color=with_alpha(p["border_strong"], 0.45), stroke_width=1.0, style=ft.PaintingStyle.STROKE)
+        grid = ft.Paint(color=with_alpha(p["border_strong"], 0.2), stroke_width=1.0, style=ft.PaintingStyle.STROKE)
         for k in range(5):
             frac = k / 4.0
             y = pad_t + ch * (1.0 - frac)

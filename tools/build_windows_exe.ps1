@@ -10,7 +10,7 @@ $dist    = Join-Path $work "dist"
 if (Test-Path $staging) { Remove-Item $staging -Recurse -Force }
 New-Item -ItemType Directory -Force $staging | Out-Null
 
-foreach ($f in "budget_data_manager.py","translations.py","app_version.py","updater.py","update_ui.py","charts.py","win32_titlebar.py","fx.py","budget_desktop_ui.py","storage.py","data_ui.py","ed25519.py","selftest.py") {
+foreach ($f in "budget_data_manager.py","translations.py","app_version.py","updater.py","update_ui.py","charts.py","win32_titlebar.py","fx.py","budget_desktop_ui.py","storage.py","data_ui.py","ed25519.py","selftest.py","ui_kit.py") {
     Copy-Item (Join-Path $src $f) $staging
 }
 Copy-Item (Join-Path $src "assets") (Join-Path $staging "assets") -Recurse
@@ -52,6 +52,7 @@ $packArgs = @(
     "--hidden-import", "data_ui",
     "--hidden-import", "ed25519",
     "--hidden-import", "selftest",
+    "--hidden-import", "ui_kit",
     "--product-name", "Budget Tracker",
     "--file-description", "Budget Tracker",
     "--product-version", $ver,

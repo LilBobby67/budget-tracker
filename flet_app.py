@@ -17,7 +17,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 import flet as ft
 
 from charts import build_balance_curve_chart
-from update_ui import build_update_section
+from update_ui import build_update_section, notify_if_update
 from data_ui import attach, build_backup_section, convert_foreign
 from storage import parse_amount
 
@@ -7617,6 +7617,7 @@ def main(page: ft.Page):
         open_onboarding_screen()
     else:
         mount_main_shell()
+        page.run_task(notify_if_update, page, pal(), t, mobile=True)
         if data_mgr.rollover_notice:
             old_m, new_m = data_mgr.rollover_notice
             data_mgr.rollover_notice = None

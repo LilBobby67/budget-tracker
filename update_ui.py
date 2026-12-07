@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import os
-from typing import Callable, Dict
+from typing import Callable, Dict, Optional
 
 import flet as ft
 
@@ -28,7 +28,9 @@ def build_update_section(
     *,
     mobile: bool,
     fs: Callable[[float], float] = lambda x: x,
+    found: Optional[Dict[str, str]] = None,
 ) -> ft.Control:
+    """`found` is a newer release already looked up: show it with its install button only."""
     if mobile:
         # We are running, so any APK left from a previous update is no longer needed.
         updater.cleanup_downloaded_apks()
@@ -131,19 +133,30 @@ def build_update_section(
             return
         finally:
             busy["v"] = False
-        info_ref["info"] = info
         if updater.is_newer(info["version"]):
-            _set(t("upd_available", version=info["version"]), p["success"])
-            _set_actions(
-                ft.FilledButton(
-                    content=ft.Text(t("upd_btn_install"), size=fs(11.5), weight=ft.FontWeight.BOLD),
-                    bgcolor=p["primary"],
-                    color="#FFFFFF",
-                    on_click=_confirm_install,
-                )
-            )
+            _offer(info)
         else:
             _set(t("upd_latest"), p["muted"])
+
+    def _offer(info: Dict[str, str]):
+        info_ref["info"] = info
+        _set(t("upd_available", version=info["version"]), p["success"])
+        _set_actions(
+            ft.FilledButton(
+                content=ft.Text(t("upd_btn_install"), size=fs(11.5), weight=ft.FontWeight.BOLD),
+                bgcolor=p["primary"],
+                color="#FFFFFF",
+                on_click=_confirm_install,
+            )
+        )
+
+    if found is not None:
+        _offer(found)
+        return ft.Column(
+            [status, ft.Text(t("upd_current", version=APP_VERSION), size=fs(12), color=p["muted"]), action_slot],
+            spacing=8,
+            tight=True,
+        )
 
     return ft.Column(
         [
@@ -164,3 +177,36 @@ def build_update_section(
         ],
         spacing=6,
     )
+
+
+async def notify_if_update(
+    page: ft.Page,
+    p: Dict[str, str],
+    t: Callable[..., str],
+    *,
+    mobile: bool,
+    fs: Callable[[float], float] = lambda x: x,
+) -> None:
+    """Start-up check: pop up only when a newer release exists; stay silent when offline."""
+    try:
+        info = await asyncio.to_thread(updater.check_latest)
+    except updater.UpdateError:
+        return
+    if not updater.is_newer(info["version"]):
+        return
+    title = ft.Row(
+        [
+            ft.Text(t("upd_section"), size=fs(15), weight=ft.FontWeight.BOLD, color=p["text"], expand=True),
+            ft.IconButton(
+                icon=ft.Icons.CLOSE_ROUNDED,
+                icon_color=p["muted"],
+                tooltip=t("cal_cancel"),
+                on_click=lambda _e: page.pop_dialog(),
+            ),
+        ]
+    )
+    body = build_update_section(page, p, t, mobile=mobile, fs=fs, found=info)
+    page.show_dialog(
+        ft.AlertDialog(modal=True, bgcolor=p.get("surface"), title=title, content=ft.Container(width=340, content=body))
+    )
+    page.update()

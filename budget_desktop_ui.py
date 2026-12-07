@@ -30,7 +30,8 @@ from charts import (
     build_year_trend_chart,
     with_alpha,
 )
-from update_ui import build_update_section
+from update_ui import build_update_section, notify_if_update
+from ui_kit import nav_tab, refine_palette, strip_emoji, titled, tr_plain
 from data_ui import attach, build_backup_section, convert_foreign
 from storage import parse_amount
 from win32_titlebar import apply_win32_dwm_titlebar, find_flet_windows_hwnd
@@ -75,7 +76,6 @@ from translations import (
     SHORT_MONTHS,
     SHORT_WEEKDAYS,
     format_short_date as format_loc_short_date,
-    tr,
     tr_category,
     tr_cooldown,
     tr_income_tag,
@@ -131,9 +131,7 @@ KPI_ACCENT_COLORS: Dict[str, str] = {
     "resisted": "#8B5CF6",
 }
 
-SIDEBAR_DEFAULT_WIDTH = 286
-SIDEBAR_MIN_WIDTH = 228
-SIDEBAR_MAX_WIDTH = 440
+SIDEBAR_WIDTH = 215  # at 100% UI scale
 TX_PAGE_SIZE = 40
 IDX_TODO = 5  # To-Do list tab
 IDX_CAL = 6  # To-Do calendar tab
@@ -208,7 +206,6 @@ def main(page: ft.Page):
     # Core UI State
     state: Dict[str, Any] = {
         "active_tab": 0,  # 0=Transactions, 1=Recurring, 2=Impulse, 3=Savings, 4=Analytics
-        "sidebar_width": float(SIDEBAR_DEFAULT_WIDTH),
         "tx_left_width": 344.0,
         "tx_form_height": 370.0,
         # Transactions filters & pagination
@@ -283,7 +280,7 @@ def main(page: ft.Page):
     # --- Helpers ---
 
     def t(key: str, **kwargs) -> str:
-        return tr(data_mgr.language, key, **kwargs)
+        return tr_plain(data_mgr.language, key, **kwargs)
 
     def fmt_money(val: float, decimals: int = 2) -> str:
         if decimals == 0:
@@ -298,7 +295,7 @@ def main(page: ft.Page):
         return page.platform_brightness == ft.Brightness.DARK
 
     def pal() -> Dict[str, str]:
-        return resolve_theme_palette(data_mgr.color_theme, is_effective_dark())
+        return refine_palette(resolve_theme_palette(data_mgr.color_theme, is_effective_dark()))
 
     def sc(px: float) -> float:
         """Scale spacing/dimension smoothly with ui_scale."""
@@ -416,6 +413,16 @@ def main(page: ft.Page):
                 interactive=True,
             )
 
+        def _button_themes() -> Dict[str, Any]:
+            style = ft.ButtonStyle(shape=ft.RoundedRectangleBorder(radius=6), visual_density=ft.VisualDensity.COMFORTABLE)
+            return {
+                "filled_button_theme": ft.FilledButtonTheme(style=style),
+                "outlined_button_theme": ft.OutlinedButtonTheme(style=style),
+                "text_button_theme": ft.TextButtonTheme(style=style),
+                "visual_density": ft.VisualDensity.STANDARD,
+                "dialog_theme": ft.DialogTheme(shape=ft.RoundedRectangleBorder(radius=10)),
+            }
+
         page.theme = ft.Theme(
             color_scheme_seed=light_pal["primary"],
             scaffold_bgcolor=light_pal["bg"],
@@ -424,6 +431,7 @@ def main(page: ft.Page):
             font_family=desktop_font,
             scrollbar_theme=_build_scrollbar_theme(light_pal, False),
             use_material3=True,
+            **_button_themes(),
         )
         page.dark_theme = ft.Theme(
             color_scheme_seed=dark_pal["primary"],
@@ -433,6 +441,7 @@ def main(page: ft.Page):
             font_family=desktop_font,
             scrollbar_theme=_build_scrollbar_theme(dark_pal, True),
             use_material3=True,
+            **_button_themes(),
         )
         page.bgcolor = p["bg"]
         page.title = t("app_title")
@@ -442,7 +451,7 @@ def main(page: ft.Page):
     toast_text = ft.Text("", size=11, weight=ft.FontWeight.W_600)
     toast_pill = ft.Container(
         content=toast_text,
-        border_radius=14,
+        border_radius=10,
         padding=ft.Padding.symmetric(horizontal=11, vertical=4),
         opacity=0.0,
         visible=False,
@@ -520,7 +529,7 @@ def main(page: ft.Page):
     def make_card(
         content: ft.Control,
         padding: Any = 14,
-        radius: int = 12,
+        radius: int = 8,
         bgcolor: Optional[str] = None,
         border_color: Optional[str] = None,
         expand: Any = None,
@@ -555,8 +564,8 @@ def main(page: ft.Page):
             content=ft.Text(text, size=fsc(font_size), weight=ft.FontWeight.W_600, color=fg),
             bgcolor=bg,
             border=ft.Border.all(1, border_color) if border_color else None,
-            border_radius=12,
-            padding=ft.Padding.symmetric(horizontal=8, vertical=3),
+            border_radius=6,
+            padding=ft.Padding.symmetric(horizontal=7, vertical=2),
             ink=on_click is not None,
             on_click=on_click,
             tooltip=tooltip,
@@ -566,14 +575,22 @@ def main(page: ft.Page):
         base_col = p["border"] if disabled else p["entry_border"]
         return {
             ft.ControlState.DEFAULT: ft.OutlineInputBorder(
-                border_radius=9,
+                border_radius=6,
                 side=ft.BorderSide(1, base_col),
             ),
             ft.ControlState.FOCUSED: ft.OutlineInputBorder(
-                border_radius=9,
+                border_radius=6,
                 side=ft.BorderSide(1.5, base_col if disabled else p["primary"]),
             ),
         }
+
+    CONTROL_H = 36  # every field, dropdown, date picker and inline button
+
+    def is_narrow() -> bool:
+        """True when the one-line filter, extra income and wishlist rows no longer fit (large UI size or small window)."""
+        width = page.width if isinstance(page.width, (int, float)) and page.width > 0 else 1536
+        return width < 1450 * data_mgr.ui_scale
+
 
     def make_textfield(
         value: str = "",
@@ -609,7 +626,8 @@ def main(page: ft.Page):
             opacity=0.58 if greyed else 1.0,
             border=_input_border(p, disabled=greyed),
             dense=dense,
-            content_padding=ft.Padding.symmetric(horizontal=10, vertical=8 if dense else 10),
+            height=sc(CONTROL_H),
+            content_padding=ft.Padding.symmetric(horizontal=10, vertical=sc(10)),
             on_change=on_change,
             on_submit=on_submit,
         )
@@ -622,8 +640,10 @@ def main(page: ft.Page):
         expand: Any = None,
         disabled: bool = False,
         on_select=None,
+        tooltip: Optional[str] = None,
     ) -> ft.Dropdown:
         p = pal()
+        arrow = ft.Icon(ft.Icons.ARROW_DROP_DOWN_ROUNDED, size=ic_sc(18), color=p["muted"], offset=ft.Offset(0, -0.45))
         return ft.Dropdown(
             options=options,
             value=value,
@@ -640,8 +660,12 @@ def main(page: ft.Page):
             opacity=0.6 if disabled else 1.0,
             border=_input_border(p, disabled=disabled),
             dense=True,
-            content_padding=ft.Padding.symmetric(horizontal=10, vertical=6),
+            height=sc(CONTROL_H),
+            content_padding=ft.Padding.symmetric(horizontal=10, vertical=sc(10)),
+            trailing_icon=arrow,
+            selected_trailing_icon=arrow,
             on_select=on_select,
+            tooltip=tooltip,
         )
 
     # Splitter drags only move a thin guide line (page overlay, window coordinates). The panel size
@@ -794,8 +818,9 @@ def main(page: ft.Page):
             ),
             bgcolor=p["entry_bg"],
             border=ft.Border.all(1, p["entry_border"]),
-            border_radius=9,
-            padding=ft.Padding(9, 7, 5, 7),
+            border_radius=6,
+            height=sc(CONTROL_H),
+            padding=ft.Padding(9, 0, 5, 0),
             ink=not disabled,
             opacity=0.6 if disabled else 1.0,
             tooltip=t("cal_tip_open"),
@@ -832,7 +857,7 @@ def main(page: ft.Page):
                 dt = parse_iso_date(str(iso_val or "").strip())
                 self._value = dt.isoformat() if dt is not None else ""
                 if dt is not None:
-                    val_txt.value = format_loc_short_date(lang, dt, include_year=True)
+                    val_txt.value = format_loc_short_date(lang, dt, include_year=dt.year != date.today().year)
                     val_txt.color = p["text"]
                     clear_btn.visible = bool(allow_clear and not disabled)
                     drop_icon.visible = not clear_btn.visible
@@ -906,7 +931,8 @@ def main(page: ft.Page):
                 vertical_alignment=ft.CrossAxisAlignment.CENTER,
             ),
             bgcolor=bg,
-            border_radius=12,
+            border=ft.Border.all(1, with_alpha(p["success"] if is_paid else p["muted"], 0.4)),
+            border_radius=6,
             padding=ft.Padding.symmetric(horizontal=8, vertical=4),
             ink=not disabled,
             opacity=0.6 if disabled else 1.0,
@@ -920,7 +946,7 @@ def main(page: ft.Page):
     sidebar_content_col = ft.ListView(spacing=8, expand=True)
     sidebar_container = ft.Container(
         content=sidebar_content_col,
-        width=SIDEBAR_DEFAULT_WIDTH,
+        width=SIDEBAR_WIDTH,
         padding=ft.Padding(12, 8, 6, 12),
     )
     tab_bar_slot = ft.Container()
@@ -1156,115 +1182,52 @@ def main(page: ft.Page):
             on_select=on_period_select,
         )
 
+        def ghost(icon: str, tooltip: str, on_click, disabled: bool = False, size: float = 17) -> ft.IconButton:
+            return ft.IconButton(
+                icon=icon,
+                icon_size=ic_sc(size),
+                icon_color=p["muted"],
+                tooltip=tooltip,
+                disabled=disabled,
+                style=ft.ButtonStyle(shape=ft.RoundedRectangleBorder(radius=6), padding=6),
+                on_click=on_click,
+            )
+
         salary_today_btn = ft.FilledButton(
-            content=ft.Text(t("btn_salary_today"), size=fsc(11.5), weight=ft.FontWeight.BOLD),
-            bgcolor="#059669" if not is_effective_dark() else "#10B981",
-            color="#FFFFFF",
+            content=titled(
+                ft.Icons.PAYMENTS_OUTLINED,
+                ft.Text(t("btn_salary_today"), size=fsc(11.5), weight=ft.FontWeight.W_600, color=contrast_text_for_bg(p["primary"])),
+                ic_sc(15),
+            ),
+            bgcolor=p["primary"],
             disabled=data_mgr.view_mode,
             tooltip=t("tip_salary_today"),
-            style=ft.ButtonStyle(
-                shape=ft.RoundedRectangleBorder(radius=9),
-                padding=ft.Padding.symmetric(horizontal=11, vertical=8),
-            ),
+            height=sc(CONTROL_H),
+            style=ft.ButtonStyle(padding=ft.Padding.symmetric(horizontal=12, vertical=0)),
             on_click=lambda _e: trigger_early_payday_flow(date.today().isoformat()),
-        )
-
-        view_file_btn = ft.OutlinedButton(
-            content=ft.Text(t("btn_view_file"), size=fsc(11.5), color=p["secondary_text"]),
-            style=ft.ButtonStyle(
-                bgcolor=p["secondary"],
-                side=ft.BorderSide(1, p["border"]),
-                shape=ft.RoundedRectangleBorder(radius=9),
-                padding=ft.Padding.symmetric(horizontal=10, vertical=8),
-            ),
-            on_click=on_view_file_click,
-        )
-
-        # Compact UI scale pill (A− | 100% | A+)
-        scale_pill = ft.Container(
-            content=ft.Row(
-                [
-                    ft.Container(
-                        content=ft.Text("A−", size=fsc(11), weight=ft.FontWeight.BOLD, color=p["text"]),
-                        padding=ft.Padding.symmetric(horizontal=7, vertical=4),
-                        border_radius=6,
-                        ink=True,
-                        tooltip=t("tip_scale_down"),
-                        on_click=lambda _e: step_ui_scale(-UI_SCALE_STEP),
-                    ),
-                    ft.Container(
-                        content=ft.Text(
-                            f"{int(round(data_mgr.ui_scale * 100))}%",
-                            size=fsc(11),
-                            weight=ft.FontWeight.BOLD,
-                            color=p["muted"],
-                        ),
-                        padding=ft.Padding.symmetric(horizontal=7, vertical=4),
-                        border_radius=6,
-                        ink=True,
-                        tooltip=t("tip_scale_reset"),
-                        on_click=lambda _e: reset_ui_scale(),
-                    ),
-                    ft.Container(
-                        content=ft.Text("A+", size=fsc(11), weight=ft.FontWeight.BOLD, color=p["text"]),
-                        padding=ft.Padding.symmetric(horizontal=7, vertical=4),
-                        border_radius=6,
-                        ink=True,
-                        tooltip=t("tip_scale_up"),
-                        on_click=lambda _e: step_ui_scale(UI_SCALE_STEP),
-                    ),
-                ],
-                spacing=0,
-                tight=True,
-                vertical_alignment=ft.CrossAxisAlignment.CENTER,
-            ),
-            bgcolor=p["surface_alt"],
-            border=ft.Border.all(1, p["border"]),
-            border_radius=9,
-            padding=ft.Padding.symmetric(horizontal=2, vertical=2),
-        )
-
-        save_btn = ft.OutlinedButton(
-            content=ft.Text(t("btn_save_now"), size=fsc(11.5), weight=ft.FontWeight.W_600, color=p["secondary_text"]),
-            disabled=data_mgr.view_mode,
-            tooltip=t("tip_save_now"),
-            style=ft.ButtonStyle(
-                bgcolor=p["secondary"],
-                side=ft.BorderSide(1, p["border"]),
-                shape=ft.RoundedRectangleBorder(radius=9),
-                padding=ft.Padding.symmetric(horizontal=10, vertical=8),
-            ),
-            on_click=do_manual_save,
-        )
-
-        settings_btn = ft.IconButton(
-            icon=ft.Icons.SETTINGS_ROUNDED,
-            icon_size=ic_sc(19),
-            icon_color=p["secondary_text"],
-            bgcolor=p["secondary"],
-            tooltip=t("tip_settings"),
-            style=ft.ButtonStyle(
-                shape=ft.RoundedRectangleBorder(radius=9),
-                side=ft.BorderSide(1, p["border"]),
-            ),
-            on_click=lambda _e: open_settings_dialog(),
         )
 
         return ft.Container(
             bgcolor=p["surface"],
             border=ft.Border.only(bottom=ft.BorderSide(1, p["border"])),
-            padding=ft.Padding.symmetric(horizontal=14, vertical=8),
+            height=sc(52),
+            padding=ft.Padding.symmetric(horizontal=12),
             content=ft.Row(
                 [
                     ft.Row(
-                        [logo, period_dd, salary_today_btn, view_file_btn, toast_pill],
+                        [logo, period_dd, salary_today_btn, toast_pill],
                         spacing=8,
                         vertical_alignment=ft.CrossAxisAlignment.CENTER,
                         expand=True,
                     ),
                     ft.Row(
-                        [scale_pill, save_btn, settings_btn],
-                        spacing=6,
+                        [
+                            ghost(ft.Icons.FOLDER_OPEN_OUTLINED, t("btn_view_file"), on_view_file_click),
+                            ghost(ft.Icons.FILE_DOWNLOAD_OUTLINED, t("btn_export_csv"), on_export_csv_click),
+                            ghost(ft.Icons.SAVE_OUTLINED, t("tip_save_now"), do_manual_save, data_mgr.view_mode),
+                            ghost(ft.Icons.SETTINGS_OUTLINED, t("tip_settings"), lambda _e: open_settings_dialog()),
+                        ],
+                        spacing=2,
                         vertical_alignment=ft.CrossAxisAlignment.CENTER,
                         tight=True,
                     ),
@@ -1289,7 +1252,7 @@ def main(page: ft.Page):
         view_banner_slot.content = ft.Container(
             bgcolor=p["toast_warn_bg"],
             border=ft.Border.all(1, p["warning"]),
-            border_radius=10,
+            border_radius=8,
             margin=ft.Margin(12, 6, 12, 2),
             padding=ft.Padding.symmetric(horizontal=14, vertical=7),
             content=ft.Row(
@@ -1310,7 +1273,7 @@ def main(page: ft.Page):
                         content=ft.Text(t("btn_back_current"), size=fsc(11.5), weight=ft.FontWeight.BOLD),
                         bgcolor="#EA580C",
                         color="#FFFFFF",
-                        style=ft.ButtonStyle(shape=ft.RoundedRectangleBorder(radius=8)),
+                        style=ft.ButtonStyle(shape=ft.RoundedRectangleBorder(radius=6)),
                         on_click=return_to_current_month,
                     ),
                 ],
@@ -1319,7 +1282,7 @@ def main(page: ft.Page):
             ),
         )
 
-    # --- Left KPI Sidebar (8 Reorderable & Height-Resizable Cards) ---
+    # --- Left KPI Sidebar (8 cards, reordered with their arrows) ---
 
     def _push_sidebar():
         try:
@@ -1343,19 +1306,6 @@ def main(page: ft.Page):
         render_sidebar()
         _push_sidebar()
 
-    def reorder_kpi_card(src_key: str, dst_key: str):
-        if src_key == dst_key:
-            return
-        order = list(data_mgr.sidebar_card_order)
-        if src_key not in order or dst_key not in order:
-            return
-        order.remove(src_key)
-        dst_idx = order.index(dst_key)
-        order.insert(dst_idx, src_key)
-        data_mgr.set_sidebar_card_order(order)
-        render_sidebar()
-        _push_sidebar()
-
     def build_kpi_card_shell(
         card_key: str,
         idx: int,
@@ -1367,139 +1317,54 @@ def main(page: ft.Page):
         on_card_click=None,
     ) -> ft.Control:
         p = pal()
-        saved_h = data_mgr.sidebar_card_heights.get(card_key)
-        card_height: Optional[float] = float(sc(saved_h)) if isinstance(saved_h, (int, float)) and saved_h >= 72 else None
+        def _arrow(icon: str, tip: str, delta: int, enabled: bool) -> ft.Container:
+            return ft.Container(
+                content=ft.Icon(icon, size=ic_sc(19), color=with_alpha(p["muted"], 0.85 if enabled else 0.25)),
+                width=sc(20),
+                height=sc(22),
+                alignment=ft.Alignment.CENTER,
+                border_radius=6,
+                ink=enabled,
+                tooltip=tip,
+                on_click=(lambda _e, k=card_key: move_kpi_card(k, delta)) if enabled else None,
+            )
 
-        up_btn = ft.Container(
-            content=ft.Text("▲", size=fsc(9), weight=ft.FontWeight.BOLD, color=p["border_strong"] if idx == 0 else p["muted"]),
-            padding=ft.Padding.symmetric(horizontal=4, vertical=1),
-            border_radius=4,
-            ink=idx > 0,
-            tooltip=t("tip_move_card_up"),
-            on_click=None if idx == 0 else (lambda _e, k=card_key: move_kpi_card(k, -1)),
-        )
-        down_btn = ft.Container(
-            content=ft.Text("▼", size=fsc(9), weight=ft.FontWeight.BOLD, color=p["border_strong"] if idx == total_cards - 1 else p["muted"]),
-            padding=ft.Padding.symmetric(horizontal=4, vertical=1),
-            border_radius=4,
-            ink=idx < total_cards - 1,
-            tooltip=t("tip_move_card_down"),
-            on_click=None if idx == total_cards - 1 else (lambda _e, k=card_key: move_kpi_card(k, 1)),
-        )
+        up_btn = _arrow(ft.Icons.KEYBOARD_ARROW_UP_ROUNDED, t("tip_move_card_up"), -1, idx > 0)
+        down_btn = _arrow(ft.Icons.KEYBOARD_ARROW_DOWN_ROUNDED, t("tip_move_card_down"), 1, idx < total_cards - 1)
+        kpi_icons = {
+            "salary": ft.Icons.PAYMENTS_OUTLINED,
+            "spent": ft.Icons.RECEIPT_LONG_OUTLINED,
+            "balance": ft.Icons.ACCOUNT_BALANCE_WALLET_OUTLINED,
+            "savings": ft.Icons.SAVINGS_OUTLINED,
+            "daily": ft.Icons.TODAY_OUTLINED,
+            "burn": ft.Icons.DONUT_LARGE_OUTLINED,
+            "want": ft.Icons.SHOPPING_BAG_OUTLINED,
+            "resisted": ft.Icons.SHIELD_OUTLINED,
+        }
 
         hdr_items: List[ft.Control] = [
-            ft.Container(width=4, height=12, bgcolor=accent, border_radius=2),
-            ft.Text(
-                title,
-                size=fsc(10),
-                weight=ft.FontWeight.BOLD,
-                color=p["muted"],
-                expand=True,
-            ),
+            ft.Icon(kpi_icons.get(card_key, ft.Icons.CIRCLE_OUTLINED), size=ic_sc(15), color=p["muted"]),
+            ft.Text(title.upper(), size=fsc(10), weight=ft.FontWeight.W_600, color=p["muted"], expand=True),
         ]
         if badge_right is not None:
             hdr_items.append(badge_right)
-        hdr_items.extend([up_btn, down_btn])
+        hdr_items.append(ft.Row([up_btn, down_btn], spacing=0, tight=True))
 
-        card_box = ft.Container(
+        return ft.Container(
             bgcolor=p["surface"],
             border=ft.Border.all(1, p["border"]),
-            border_radius=12,
-            height=card_height,
-            padding=ft.Padding(12, 9, 8, 2),
+            border_radius=8,
+            padding=ft.Padding(sc(10), sc(8), sc(6), sc(10)),
             ink=on_card_click is not None,
             on_click=on_card_click,
-        )
-
-        # Bottom height-resize handle (drag vertically; double-tap to reset)
-        drag_h_state = {"h": card_height or float(sc(104)), "last_push": 0.0, "dirty": False}
-
-        def _flush_v():
-            if not drag_h_state["dirty"]:
-                return
-            drag_h_state["dirty"] = False
-            drag_h_state["last_push"] = time.monotonic()
-            card_box.height = drag_h_state["h"]
-            try:
-                card_box.update()
-            except Exception:
-                pass
-
-        def _on_v_start(_e):
-            if card_box.height is not None:
-                drag_h_state["h"] = float(card_box.height)
-
-        def _on_v_update(e: ft.DragUpdateEvent):
-            dy = float(e.primary_delta or (e.local_delta.y if e.local_delta else 0.0) or 0.0)
-            nh = max(float(sc(76)), min(float(sc(240)), drag_h_state["h"] + dy))
-            drag_h_state["h"] = nh
-            drag_h_state["dirty"] = True
-            if time.monotonic() - drag_h_state["last_push"] >= 0.028:
-                _flush_v()
-
-        def _on_v_end(_e):
-            _flush_v()
-            logical_h = int(round(drag_h_state["h"] / max(0.5, data_mgr.ui_scale)))
-            data_mgr.set_sidebar_card_height(card_key, logical_h)
-
-        def _on_v_reset(_e):
-            card_box.height = None
-            drag_h_state["dirty"] = False
-            data_mgr.set_sidebar_card_height(card_key, None)
-            try:
-                card_box.update()
-            except Exception:
-                pass
-
-        resize_grip = ft.GestureDetector(
-            mouse_cursor=ft.MouseCursor.RESIZE_ROW,
-            on_vertical_drag_start=_on_v_start,
-            on_vertical_drag_update=_on_v_update,
-            on_vertical_drag_end=_on_v_end,
-            on_double_tap=_on_v_reset,
-            content=ft.Container(
-                height=8,
-                alignment=ft.Alignment.CENTER,
-                tooltip=t("tip_resize_card"),
-                content=ft.Container(width=28, height=3, border_radius=2, bgcolor=with_alpha(p["border_strong"], 0.45)),
+            content=ft.Column(
+                [
+                    ft.Row(hdr_items, spacing=5, vertical_alignment=ft.CrossAxisAlignment.CENTER),
+                    ft.Column(body_controls, spacing=3, tight=True),
+                ],
+                spacing=4,
+                tight=True,
             ),
-        )
-
-        card_box.content = ft.Column(
-            [
-                ft.Row(hdr_items, spacing=5, vertical_alignment=ft.CrossAxisAlignment.CENTER),
-                ft.Column(body_controls, spacing=3, tight=True, expand=True),
-                resize_grip,
-            ],
-            spacing=4,
-            tight=card_height is None,
-        )
-
-        draggable = ft.Draggable(
-            group="kpi_cards",
-            data=card_key,
-            content=card_box,
-            content_feedback=ft.Container(
-                content=ft.Text(title, size=fsc(11), weight=ft.FontWeight.BOLD, color=p["text"]),
-                bgcolor=p["surface"],
-                border=ft.Border.all(2, p["primary"]),
-                border_radius=10,
-                padding=ft.Padding.symmetric(horizontal=12, vertical=8),
-                width=220,
-                opacity=0.92,
-            ),
-        )
-
-        def _on_accept(e):
-            src_ctrl = page.get_control(e.src_id)
-            src_key = getattr(src_ctrl, "data", None)
-            if src_key:
-                reorder_kpi_card(str(src_key), card_key)
-
-        return ft.DragTarget(
-            group="kpi_cards",
-            content=draggable,
-            on_accept=_on_accept,
         )
 
     def render_sidebar(summary: Optional[Dict[str, Any]] = None):
@@ -1513,12 +1378,12 @@ def main(page: ft.Page):
         controls: List[ft.Control] = [
             ft.Container(
                 padding=ft.Padding(4, 2, 4, 4),
-                content=ft.Text(
+                content=titled(ft.Icons.INSERT_CHART_OUTLINED_ROUNDED, ft.Text(
                     t("sidebar_month_hdr", month=s["period_label"], mode_tag=mode_tag),
                     size=fsc(13.5),
                     weight=ft.FontWeight.BOLD,
                     color=p["text"],
-                ),
+                ), ic_sc(15)),
             )
         ]
 
@@ -1551,9 +1416,9 @@ def main(page: ft.Page):
                         idx,
                         total_cards,
                         title,
-                        KPI_ACCENT_COLORS["salary"],
+                        p["text"],
                         [
-                            ft.Text(val_txt, size=fsc(20), weight=ft.FontWeight.BOLD, color=KPI_ACCENT_COLORS["salary"]),
+                            ft.Text(val_txt, size=fsc(21), weight=ft.FontWeight.W_600, color=p["text"]),
                             ft.Text(" • ".join(sub_parts), size=fsc(10.5), color=p["muted"]),
                         ],
                         on_card_click=lambda _e: open_settings_dialog(),
@@ -1567,16 +1432,16 @@ def main(page: ft.Page):
                         idx,
                         total_cards,
                         t("kpi_spent_title"),
-                        KPI_ACCENT_COLORS["spent"],
+                        p["text"],
                         [
-                            ft.Text(fmt_money(s["total_spent"]), size=fsc(20), weight=ft.FontWeight.BOLD, color=KPI_ACCENT_COLORS["spent"]),
+                            ft.Text(fmt_money(s["total_spent"]), size=fsc(21), weight=ft.FontWeight.W_600, color=p["text"]),
                             ft.Text(sub, size=fsc(10.5), color=p["muted"]),
                         ],
                     )
                 )
             elif k == "balance":
                 rem = s["remaining_salary"]
-                bal_col = p["danger"] if rem < 0 else KPI_ACCENT_COLORS["balance"]
+                bal_col = p["danger"] if rem < 0 else p["text"]
                 if s["effective_income"] <= 0:
                     sub = t("kpi_balance_sub_unset")
                 elif rem < 0:
@@ -1592,7 +1457,7 @@ def main(page: ft.Page):
                         t("kpi_balance_title"),
                         bal_col,
                         [
-                            ft.Text(fmt_money(rem), size=fsc(20), weight=ft.FontWeight.BOLD, color=bal_col),
+                            ft.Text(fmt_money(rem), size=fsc(21), weight=ft.FontWeight.W_600, color=bal_col),
                             ft.Text(sub, size=fsc(10.5), color=p["danger"] if rem < 0 else p["muted"]),
                         ],
                     )
@@ -1612,9 +1477,9 @@ def main(page: ft.Page):
                         idx,
                         total_cards,
                         t("kpi_savings_title"),
-                        KPI_ACCENT_COLORS["savings"],
+                        p["text"],
                         [
-                            ft.Text(fmt_money(sav["total_balance"]), size=fsc(20), weight=ft.FontWeight.BOLD, color=KPI_ACCENT_COLORS["savings"]),
+                            ft.Text(fmt_money(sav["total_balance"]), size=fsc(21), weight=ft.FontWeight.W_600, color=p["text"]),
                             ft.Text(sub, size=fsc(10.5), color=p["muted"]),
                         ],
                         on_card_click=lambda _e: switch_tab(3),
@@ -1624,13 +1489,13 @@ def main(page: ft.Page):
                 if s["effective_income"] <= 0 and not data_mgr.view_mode:
                     d_val = fmt_money(0.0)
                     d_sub = t("kpi_daily_sub_default")
-                    d_col = KPI_ACCENT_COLORS["daily"]
+                    d_col = p["text"]
                 elif data_mgr.view_mode:
                     days_total = max(1, (data_mgr.period_end - data_mgr.period_start).days + 1)
                     avg_d = s["total_spent"] / days_total
                     d_val = fmt_money(avg_d)
                     d_sub = t("kpi_daily_sub_view", days=days_total)
-                    d_col = KPI_ACCENT_COLORS["daily"]
+                    d_col = p["text"]
                 elif daily["remaining"] < 0:
                     d_val = fmt_money(0.0)
                     d_sub = t("kpi_daily_sub_over", cur=cur, over=f"{abs(daily['remaining']):,.2f}", days=daily["days_left"])
@@ -1638,7 +1503,7 @@ def main(page: ft.Page):
                 else:
                     d_val = fmt_money(daily["daily_budget"])
                     d_sub = t("kpi_daily_sub_ok", cur=cur, rem=f"{daily['remaining']:,.0f}", days=daily["days_left"])
-                    d_col = KPI_ACCENT_COLORS["daily"]
+                    d_col = p["text"]
                 controls.append(
                     build_kpi_card_shell(
                         "daily",
@@ -1647,14 +1512,14 @@ def main(page: ft.Page):
                         t("kpi_daily_title"),
                         d_col,
                         [
-                            ft.Text(d_val, size=fsc(20), weight=ft.FontWeight.BOLD, color=d_col),
+                            ft.Text(d_val, size=fsc(21), weight=ft.FontWeight.W_600, color=d_col),
                             ft.Text(d_sub, size=fsc(10.5), color=p["danger"] if d_col == p["danger"] else p["muted"]),
                         ],
                     )
                 )
             elif k == "burn":
                 pct = s["burn_raw_pct"]
-                bar_col = p["danger"] if pct > 100 else (p["warning"] if pct >= 80 else p["success"])
+                bar_col = p["danger"] if pct > 100 else (p["warning"] if pct >= 80 else p["primary"])
                 if s["effective_income"] <= 0:
                     burn_txt = t("kpi_burn_nosalary", cur=cur, spent=f"{s['total_spent']:,.2f}") if s["total_spent"] > 0 else t("kpi_burn_default")
                 elif data_mgr.view_mode:
@@ -1662,7 +1527,7 @@ def main(page: ft.Page):
                 elif s["remaining_salary"] < 0:
                     burn_txt = t("kpi_burn_over", cur=cur, over=f"{abs(s['remaining_salary']):,.2f}", spent=f"{s['total_spent']:,.0f}", salary=f"{s['effective_income']:,.0f}")
                 else:
-                    burn_txt = t("kpi_burn_ok", days=daily["days_left"], cur=cur, daily=f"{daily['daily_budget']:,.2f}")
+                    burn_txt = t("kpi_burn_ok", days=daily["days_left"], cur=cur, spent=f"{s['total_spent']:,.0f}", salary=f"{s['effective_income']:,.0f}")
                 controls.append(
                     build_kpi_card_shell(
                         "burn",
@@ -1671,7 +1536,7 @@ def main(page: ft.Page):
                         t("kpi_burn_title"),
                         bar_col,
                         [
-                            ft.ProgressBar(value=s["burn_clamped"], color=bar_col, bgcolor=p["progress_track"], height=8, border_radius=4),
+                            ft.ProgressBar(value=s["burn_clamped"], color=bar_col, bgcolor=p["progress_track"], height=6, border_radius=3),
                             ft.Text(burn_txt, size=fsc(10.5), color=p["muted"]),
                         ],
                         badge_right=ft.Text(f"{pct:.0f}%", size=fsc(11), weight=ft.FontWeight.BOLD, color=bar_col),
@@ -1687,14 +1552,14 @@ def main(page: ft.Page):
                         w_col = p["danger"]
                     else:
                         w_sub = t("kpi_want_sub_pct", pct=f"{wpct:.0f}", cur=cur, cap=f"{cap:,.0f}")
-                        w_col = KPI_ACCENT_COLORS["want"]
+                        w_col = p["text"]
                 elif s["total_spent"] > 0:
                     share = (w_spent / s["total_spent"]) * 100.0
                     w_sub = t("kpi_want_sub_share", share=f"{share:.0f}")
-                    w_col = KPI_ACCENT_COLORS["want"]
+                    w_col = p["text"]
                 else:
                     w_sub = t("kpi_want_sub_default")
-                    w_col = KPI_ACCENT_COLORS["want"]
+                    w_col = p["text"]
                 controls.append(
                     build_kpi_card_shell(
                         "want",
@@ -1703,7 +1568,7 @@ def main(page: ft.Page):
                         t("kpi_want_title"),
                         w_col,
                         [
-                            ft.Text(fmt_money(w_spent), size=fsc(20), weight=ft.FontWeight.BOLD, color=w_col),
+                            ft.Text(fmt_money(w_spent), size=fsc(21), weight=ft.FontWeight.W_600, color=w_col),
                             ft.Text(w_sub, size=fsc(10.5), color=p["danger"] if w_col == p["danger"] else p["muted"]),
                         ],
                         on_card_click=lambda _e: switch_tab(2),
@@ -1717,9 +1582,9 @@ def main(page: ft.Page):
                         idx,
                         total_cards,
                         t("kpi_resisted_title"),
-                        KPI_ACCENT_COLORS["resisted"],
+                        p["text"],
                         [
-                            ft.Text(fmt_money(s["total_resisted"]), size=fsc(20), weight=ft.FontWeight.BOLD, color=KPI_ACCENT_COLORS["resisted"]),
+                            ft.Text(fmt_money(s["total_resisted"]), size=fsc(21), weight=ft.FontWeight.W_600, color=p["text"]),
                             ft.Text(sub, size=fsc(10.5), color=p["muted"]),
                         ],
                         on_card_click=lambda _e: switch_tab(2),
@@ -1756,28 +1621,22 @@ def main(page: ft.Page):
             (2, t("tab_impulse")),
             (3, t("tab_savings")),
             (4, t("tab_analytics")),
-            (IDX_TODO, f"✅ {t('todo_tab')}"),
-            (IDX_CAL, f"📅 {t('todo_cal_tab')}"),
+            (IDX_TODO, t("todo_tab")),
+            (IDX_CAL, t("todo_cal_tab")),
         ]
-        btns: List[ft.Control] = []
-        for idx, lbl in tabs_meta:
-            active = state["active_tab"] == idx
-            fg = contrast_text_for_bg(p["primary"]) if active else p["text"]
-            btns.append(
-                ft.Container(
-                    content=ft.Text(
-                        lbl,
-                        size=fsc(12.5),
-                        weight=ft.FontWeight.BOLD if active else ft.FontWeight.W_500,
-                        color=fg,
-                    ),
-                    bgcolor=p["primary"] if active else "transparent",
-                    border_radius=9,
-                    padding=ft.Padding.symmetric(horizontal=14, vertical=8),
-                    ink=True,
-                    on_click=lambda _e, i=idx: switch_tab(i),
-                )
-            )
+        tab_icons = {
+            0: ft.Icons.RECEIPT_LONG_OUTLINED,
+            1: ft.Icons.AUTORENEW_ROUNDED,
+            2: ft.Icons.SHIELD_OUTLINED,
+            3: ft.Icons.SAVINGS_OUTLINED,
+            4: ft.Icons.INSERT_CHART_OUTLINED_ROUNDED,
+            IDX_TODO: ft.Icons.CHECK_CIRCLE_OUTLINE_ROUNDED,
+            IDX_CAL: ft.Icons.CALENDAR_MONTH_OUTLINED,
+        }
+        btns: List[ft.Control] = [
+            nav_tab(lbl, tab_icons[idx], state["active_tab"] == idx, p, fsc(12.5), ic_sc(15), lambda _e, i=idx: switch_tab(i))
+            for idx, lbl in tabs_meta
+        ]
         tab_row = ft.Row(btns, spacing=4, scroll=ft.ScrollMode.AUTO)
 
         async def _tab_wheel(e):
@@ -1789,11 +1648,8 @@ def main(page: ft.Page):
                 pass
 
         tab_bar_slot.content = ft.Container(
-            bgcolor=p["seg_bg"],
-            border=ft.Border.all(1, p["border"]),
-            border_radius=12,
-            margin=ft.Margin(6, 8, 12, 2),
-            padding=4,
+            border=ft.Border.only(bottom=ft.BorderSide(1, p["border"])),
+            margin=ft.Margin(6, 2, 12, 4),
             content=ft.GestureDetector(
                 content=tab_row,
                 on_scroll=_tab_wheel,
@@ -1883,7 +1739,7 @@ def main(page: ft.Page):
             actions=[
                 ft.TextButton(content=ft.Text(t("cal_cancel"), size=fsc(12)), on_click=lambda _e: page.pop_dialog()),
                 ft.FilledButton(
-                    content=ft.Text(t("mc_btn_buy"), size=fsc(12), weight=ft.FontWeight.BOLD),
+                    content=titled(ft.Icons.SHOPPING_CART_OUTLINED, ft.Text(t("mc_btn_buy"), size=fsc(12), weight=ft.FontWeight.BOLD), ic_sc(15)),
                     bgcolor=p["warning_btn"],
                     color="#FFFFFF",
                     on_click=_yes,
@@ -1911,7 +1767,7 @@ def main(page: ft.Page):
                 ft.Container(
                     bgcolor=p["surface_alt"],
                     border=ft.Border.all(1, p["border"]),
-                    border_radius=10,
+                    border_radius=8,
                     padding=10,
                     content=ft.Text(
                         t("mc_work_time", hrs=f"{hrs:.1f}", pct=f"{sal_pct:.1f}"),
@@ -1965,13 +1821,13 @@ def main(page: ft.Page):
                     on_click=_resist,
                 ),
                 ft.FilledButton(
-                    content=ft.Text(t("mc_btn_wait"), size=fsc(11.5), weight=ft.FontWeight.W_600),
+                    content=titled(ft.Icons.HOURGLASS_EMPTY_ROUNDED, ft.Text(t("mc_btn_wait"), size=fsc(11.5), weight=ft.FontWeight.W_600), ic_sc(15)),
                     bgcolor=p["primary"],
                     color=contrast_text_for_bg(p["primary"]),
                     on_click=_wait_48h,
                 ),
                 ft.OutlinedButton(
-                    content=ft.Text(t("mc_btn_buy"), size=fsc(11.5), color=p["danger"]),
+                    content=titled(ft.Icons.SHOPPING_CART_OUTLINED, ft.Text(t("mc_btn_buy"), size=fsc(11.5), color=p["danger"]), ic_sc(15)),
                     on_click=_buy_anyway,
                 ),
                 ft.TextButton(content=ft.Text(t("mc_btn_cancel"), size=fsc(11.5)), on_click=lambda _e: page.pop_dialog()),
@@ -2031,13 +1887,13 @@ def main(page: ft.Page):
             value=state["tx_price"],
             hint_text=t("ph_price_plain"),
             disabled=vm,
-            expand=True,
+            expand=2,
             on_change=lambda e: state.__setitem__("tx_price", e.control.value or ""),
         )
         date_h = make_date_field(
             value=state["tx_date"],
             disabled=vm,
-            expand=True,
+            expand=3,
             on_change_cb=lambda v: state.__setitem__("tx_date", v or date.today().isoformat()),
         )
         if not is_edit:
@@ -2081,8 +1937,8 @@ def main(page: ft.Page):
         need_btn = ft.Container(
             content=need_txt,
             bgcolor=p["primary"] if state["tx_nec"] == "Essential" else p["seg_unselected"],
-            border_radius=8,
-            padding=ft.Padding.symmetric(vertical=7),
+            border_radius=6,
+            height=sc(CONTROL_H),
             expand=True,
             alignment=ft.Alignment.CENTER,
             ink=not vm,
@@ -2097,8 +1953,8 @@ def main(page: ft.Page):
         want_btn = ft.Container(
             content=want_txt,
             bgcolor=p["warning_btn"] if state["tx_nec"] == "Unnecessary" else p["seg_unselected"],
-            border_radius=8,
-            padding=ft.Padding.symmetric(vertical=7),
+            border_radius=6,
+            height=sc(CONTROL_H),
             expand=True,
             alignment=ft.Alignment.CENTER,
             ink=not vm,
@@ -2232,23 +2088,26 @@ def main(page: ft.Page):
                 color="#FFFFFF" if is_edit else contrast_text_for_bg(p["primary"]),
                 disabled=vm,
                 width=float("inf"),
-                style=ft.ButtonStyle(shape=ft.RoundedRectangleBorder(radius=9), padding=ft.Padding.symmetric(vertical=10)),
+                height=sc(CONTROL_H),
+                style=ft.ButtonStyle(shape=ft.RoundedRectangleBorder(radius=6), padding=ft.Padding.symmetric(vertical=0)),
                 on_click=on_submit_tx,
             ),
             ft.Row(
                 [
                     ft.OutlinedButton(
-                        content=ft.Text(t("btn_wait_48h"), size=fsc(11), color=p["text"]),
+                        content=titled(ft.Icons.HOURGLASS_EMPTY_ROUNDED, ft.Text(t("btn_wait_48h"), size=fsc(11), color=p["text"]), ic_sc(15)),
                         disabled=vm,
                         expand=True,
-                        style=ft.ButtonStyle(shape=ft.RoundedRectangleBorder(radius=8), padding=ft.Padding.symmetric(horizontal=6, vertical=7)),
+                        height=sc(CONTROL_H),
+                        style=ft.ButtonStyle(shape=ft.RoundedRectangleBorder(radius=6), padding=ft.Padding.symmetric(horizontal=6, vertical=0)),
                         on_click=on_wait_48h,
                     ),
                     ft.OutlinedButton(
-                        content=ft.Text(t("btn_save_preset"), size=fsc(11), color=p["text"]),
+                        content=titled(ft.Icons.STAR_OUTLINE_ROUNDED, ft.Text(t("btn_save_preset"), size=fsc(11), color=p["text"]), ic_sc(15)),
                         disabled=vm,
                         expand=True,
-                        style=ft.ButtonStyle(shape=ft.RoundedRectangleBorder(radius=8), padding=ft.Padding.symmetric(horizontal=6, vertical=7)),
+                        height=sc(CONTROL_H),
+                        style=ft.ButtonStyle(shape=ft.RoundedRectangleBorder(radius=6), padding=ft.Padding.symmetric(horizontal=6, vertical=0)),
                         on_click=on_save_as_preset,
                     ),
                 ],
@@ -2265,9 +2124,9 @@ def main(page: ft.Page):
 
         form_card = make_card(
             padding=13,
-            height=sc(state["tx_form_height"]),
+            height=max(sc(state["tx_form_height"]), 315),  # small scales keep the 9px font floor
             border_color=p["primary"] if is_edit else p["border"],
-            content=ft.Column(form_controls, spacing=8, scroll=ft.ScrollMode.AUTO, expand=True),
+            content=ft.Column(form_controls, horizontal_alignment=ft.CrossAxisAlignment.STRETCH, spacing=8, scroll=ft.ScrollMode.AUTO, expand=True),
         )
 
         # Quick Presets Card (in-place form fill when not leaving edit mode)
@@ -2326,8 +2185,8 @@ def main(page: ft.Page):
                         ),
                         bgcolor=bg,
                         border=ft.Border.all(1, bd),
-                        border_radius=9,
-                        padding=ft.Padding.symmetric(horizontal=10, vertical=7),
+                        border_radius=6,
+                        padding=ft.Padding.symmetric(horizontal=12, vertical=8),
                         ink=not vm,
                         opacity=0.55 if vm else 1.0,
                         on_click=None if vm else (lambda _e, item=pr: apply_preset(item)),
@@ -2341,9 +2200,9 @@ def main(page: ft.Page):
                 [
                     ft.Row(
                         [
-                            ft.Text(t("hdr_quick_presets"), size=fsc(12.5), weight=ft.FontWeight.BOLD, color=p["text"], expand=True),
+                            titled(ft.Icons.BOLT_OUTLINED, ft.Text(t("hdr_quick_presets"), size=fsc(12.5), weight=ft.FontWeight.BOLD, color=p["text"], expand=True), ic_sc(15)),
                             ft.TextButton(
-                                content=ft.Text(t("btn_manage"), size=fsc(11), color=p["primary"]),
+                                content=titled(ft.Icons.SETTINGS_OUTLINED, ft.Text(t("btn_manage"), size=fsc(11), color=p["primary"]), ic_sc(15)),
                                 disabled=vm,
                                 on_click=lambda _e: open_preset_manager_dialog(),
                             ),
@@ -2374,40 +2233,16 @@ def main(page: ft.Page):
             cat = item.get("category", "Other")
             cat_col = CATEGORY_COLORS.get(cat, "#64748B")
             is_want = item.get("necessity") == "Unnecessary"
-            is_bill = item.get("type") == "Monthly Bill"
 
-            if is_rec:
-                row_bg = p["rec_paid_bg"] if is_paid else p["rec_bg"]
-                row_bd = p["rec_paid_border"] if is_paid else p["rec_border"]
-            else:
-                row_bg = p["surface"]
-                row_bd = p["border"]
-
-            badges: List[ft.Control] = [
-                make_pill(tr_category(lang, cat), with_alpha(cat_col, 0.14), cat_col, font_size=10),
-                make_pill(
-                    t("badge_bill") if is_bill else t("badge_everyday"),
-                    p["badge_bill_bg"] if is_bill else p["badge_day_bg"],
-                    p["badge_bill_fg"] if is_bill else p["badge_day_fg"],
-                    font_size=10,
-                ),
-                make_pill(
-                    t("badge_want") if is_want else t("badge_need"),
-                    p["badge_want_bg"] if is_want else p["badge_need_bg"],
-                    p["badge_want_fg"] if is_want else p["badge_need_fg"],
-                    font_size=10,
-                ),
-            ]
-
-            sub_row_items: List[ft.Control] = [
-                ft.Text(item.get("date", ""), size=fsc(10.5), color=p["muted"]),
-                *badges,
-            ]
+            meta = [item.get("date", ""), tr_category(lang, cat)]
+            if is_want:
+                meta.append(t("badge_want"))
             cmt = (item.get("comment") or "").strip()
             if cmt:
-                sub_row_items.append(
-                    ft.Text(f"💬 {cmt}", size=fsc(10.5), italic=True, color=p["muted"], max_lines=1, overflow=ft.TextOverflow.ELLIPSIS, expand=True)
-                )
+                meta.append(cmt)
+            fx_txt = fx.foreign_note(item)
+            if fx_txt:
+                meta.append(fx_txt)
 
             right_actions: List[ft.Control] = []
             if is_rec:
@@ -2422,66 +2257,78 @@ def main(page: ft.Page):
 
                 right_actions.append(make_paid_toggle_btn(is_paid, on_click=_toggle_p, disabled=vm))
 
-            fx_txt = fx.foreign_note(item)
-            if fx_txt:
-                right_actions.append(ft.Text(fx_txt, size=fsc(10.5), color=p["muted"], italic=True))
             right_actions.extend([
-                ft.Text(
-                    fmt_money(float(item.get("price", 0.0))),
-                    size=fsc(13.5),
-                    weight=ft.FontWeight.BOLD,
-                    color=p["rec_paid_accent"] if (is_rec and is_paid) else (p["warning"] if is_want else p["text"]),
+                ft.Container(
+                    width=sc(96),
+                    alignment=ft.Alignment.CENTER_RIGHT,
+                    content=ft.Text(
+                        fmt_money(float(item.get("price", 0.0))),
+                        size=fsc(13.5),
+                        weight=ft.FontWeight.W_600,
+                        color=p["muted"] if is_paid else p["text"],
+                    ),
                 ),
                 ft.IconButton(
                     icon=ft.Icons.EDIT_OUTLINED,
-                    icon_size=ic_sc(16),
-                    icon_color=p["muted"],
+                    icon_size=ic_sc(15),
+                    icon_color=with_alpha(p["muted"], 0.8),
                     disabled=vm,
                     on_click=lambda _e, it=item: load_entry_for_edit(it),
                 ),
                 ft.IconButton(
                     icon=ft.Icons.DELETE_OUTLINE_ROUNDED,
-                    icon_size=ic_sc(16),
-                    icon_color=p["danger"],
+                    icon_size=ic_sc(15),
+                    icon_color=with_alpha(p["muted"], 0.8),
                     disabled=vm,
                     on_click=lambda _e, it=item: confirm_delete_entry(it),
                 ),
             ])
 
+            status_col = p["success"] if is_paid else p["warning"]
             return ft.Container(
-                bgcolor=row_bg,
-                border=ft.Border.all(1, row_bd),
-                border_radius=10,
-                padding=ft.Padding(10, 7, 6, 7),
-                content=ft.Row(
-                    [
-                        ft.Container(
-                            width=sc(32),
-                            height=sc(32),
-                            border_radius=9,
-                            bgcolor=with_alpha(cat_col, 0.16),
-                            alignment=ft.Alignment.CENTER,
-                            content=ft.Icon(CATEGORY_ICONS.get(cat, ft.Icons.CATEGORY_ROUNDED), size=ic_sc(17), color=cat_col),
-                        ),
-                        ft.Column(
-                            [
-                                ft.Text(
-                                    str(item.get("description", "")),
-                                    size=fsc(12.5),
-                                    weight=ft.FontWeight.W_600,
-                                    color=p["text"],
-                                    max_lines=1,
-                                    overflow=ft.TextOverflow.ELLIPSIS,
-                                ),
-                                ft.Row(sub_row_items, spacing=5, wrap=False, vertical_alignment=ft.CrossAxisAlignment.CENTER),
-                            ],
-                            spacing=3,
-                            expand=True,
-                        ),
-                        ft.Row(right_actions, spacing=4, tight=True, vertical_alignment=ft.CrossAxisAlignment.CENTER),
-                    ],
-                    spacing=10,
-                    vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                bgcolor=p["surface"],
+                border=ft.Border.all(1, p["border"]),
+                border_radius=8,
+                clip_behavior=ft.ClipBehavior.HARD_EDGE,
+                content=ft.Container(
+                    border=ft.Border.only(left=ft.BorderSide(2, status_col if is_rec else p["surface"])),
+                    padding=ft.Padding(10, 6, 4, 6),
+                    content=ft.Row(
+                        [
+                            ft.Container(
+                                width=sc(30),
+                                height=sc(30),
+                                border_radius=6,
+                                bgcolor=p["surface_alt"],
+                                alignment=ft.Alignment.CENTER,
+                                content=ft.Icon(CATEGORY_ICONS.get(cat, ft.Icons.CATEGORY_ROUNDED), size=ic_sc(16), color=cat_col),
+                            ),
+                            ft.Column(
+                                [
+                                    ft.Text(
+                                        str(item.get("description", "")),
+                                        size=fsc(12.5),
+                                        weight=ft.FontWeight.W_600,
+                                        color=p["text"],
+                                        max_lines=1,
+                                        overflow=ft.TextOverflow.ELLIPSIS,
+                                    ),
+                                    ft.Text(
+                                        "  ·  ".join(str(m) for m in meta),
+                                        size=fsc(10.5),
+                                        color=p["muted"],
+                                        max_lines=1,
+                                        overflow=ft.TextOverflow.ELLIPSIS,
+                                    ),
+                                ],
+                                spacing=2,
+                                expand=True,
+                            ),
+                            ft.Row(right_actions, spacing=2, tight=True, vertical_alignment=ft.CrossAxisAlignment.CENTER),
+                        ],
+                        spacing=10,
+                        vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                    ),
                 ),
             )
 
@@ -2557,22 +2404,22 @@ def main(page: ft.Page):
 
                 list_controls.append(
                     ft.Container(
-                        bgcolor=p["badge_day_bg"],
-                        border=ft.Border.all(1, p["success"]),
-                        border_radius=10,
+                        bgcolor=p["surface_alt"],
+                        border=ft.Border.all(1, p["border"]),
+                        border_radius=8,
                         padding=ft.Padding.symmetric(horizontal=12, vertical=7),
                         ink=True,
                         on_click=_toggle_xi,
                         tooltip=t("tip_extra_inc_expand") if xi_collapsed else t("tip_extra_inc_minimize"),
                         content=ft.Row(
                             [
-                                ft.Text(
+                                titled(ft.Icons.PAYMENTS_OUTLINED, ft.Text(
                                     t("trans_sec_extra_income", count=len(data_mgr.extra_incomes)),
                                     size=fsc(12),
                                     weight=ft.FontWeight.BOLD,
                                     color=p["badge_day_fg"],
                                     expand=True,
-                                ),
+                                ), ic_sc(15)),
                                 ft.Text(
                                     t("trans_sec_extra_income_meta", cur=cur, amount=f"{xi_total:,.2f}"),
                                     size=fsc(12),
@@ -2610,8 +2457,8 @@ def main(page: ft.Page):
                         list_controls.append(
                             ft.Container(
                                 bgcolor=p["surface"],
-                                border=ft.Border.all(1, with_alpha(p["success"], 0.45)),
-                                border_radius=10,
+                                border=ft.Border.all(1, p["border"]),
+                                border_radius=8,
                                 padding=ft.Padding.symmetric(horizontal=12, vertical=7),
                                 content=ft.Row(
                                     [
@@ -2627,7 +2474,7 @@ def main(page: ft.Page):
                                         ),
                                         ft.Text(f"+{fmt_money(float(xi['amount']))}", size=fsc(13), weight=ft.FontWeight.BOLD, color=p["success"]),
                                         ft.IconButton(icon=ft.Icons.EDIT_OUTLINED, icon_size=ic_sc(16), icon_color=p["muted"], disabled=vm, on_click=_edit_xi),
-                                        ft.IconButton(icon=ft.Icons.DELETE_OUTLINE_ROUNDED, icon_size=ic_sc(16), icon_color=p["danger"], disabled=vm, on_click=_del_xi),
+                                        ft.IconButton(icon=ft.Icons.DELETE_OUTLINE_ROUNDED, icon_size=ic_sc(16), icon_color=p["muted"], disabled=vm, on_click=_del_xi),
                                     ],
                                     spacing=6,
                                     vertical_alignment=ft.CrossAxisAlignment.CENTER,
@@ -2652,22 +2499,22 @@ def main(page: ft.Page):
 
                 list_controls.append(
                     ft.Container(
-                        bgcolor=p["badge_rec_bg"],
-                        border=ft.Border.all(1, p["rec_border"]),
-                        border_radius=10,
+                        bgcolor=p["surface_alt"],
+                        border=ft.Border.all(1, p["border"]),
+                        border_radius=8,
                         padding=ft.Padding.symmetric(horizontal=12, vertical=7),
                         ink=True,
                         on_click=_toggle_rec_sec,
                         tooltip=t("tip_rec_expand") if rec_collapsed else t("tip_rec_minimize"),
                         content=ft.Row(
                             [
-                                ft.Text(
+                                titled(ft.Icons.AUTORENEW_ROUNDED, ft.Text(
                                     t("trans_sec_recurring", count=len(rec_entries)),
                                     size=fsc(12),
                                     weight=ft.FontWeight.BOLD,
                                     color=p["badge_rec_fg"],
                                     expand=True,
-                                ),
+                                ), ic_sc(15)),
                                 ft.Text(
                                     t("trans_sec_recurring_meta", paid=paid_cnt, total=len(rec_entries), cur=cur, amount=f"{rec_sum:,.2f}"),
                                     size=fsc(11.5),
@@ -2703,7 +2550,7 @@ def main(page: ft.Page):
                                 ft.Container(
                                     bgcolor=p["surface_alt"],
                                     border=ft.Border.all(1, p["border"]),
-                                    border_radius=8,
+                                    border_radius=6,
                                     margin=ft.Margin(10, 2, 0, 0),
                                     padding=ft.Padding.symmetric(horizontal=10, vertical=5),
                                     ink=True,
@@ -2711,7 +2558,7 @@ def main(page: ft.Page):
                                     tooltip=t("tip_rec_group_expand") if g_col else t("tip_rec_group_minimize"),
                                     content=ft.Row(
                                         [
-                                            ft.Text("▸" if g_col else "▾", size=fsc(11), color=p["muted"]),
+                                            ft.Icon(ft.Icons.CHEVRON_RIGHT_ROUNDED if g_col else ft.Icons.KEYBOARD_ARROW_DOWN_ROUNDED, size=ic_sc(15), color=p["muted"]),
                                             ft.Text(g_title, size=fsc(11.5), weight=ft.FontWeight.W_600, color=p["text"], expand=True),
                                             ft.Text(f"{g_paid}/{len(g_items)} • {fmt_money(g_sum)}", size=fsc(11), color=p["muted"]),
                                         ],
@@ -2741,14 +2588,14 @@ def main(page: ft.Page):
                     ft.Container(
                         bgcolor=p["badge_bill_bg"],
                         border=ft.Border.all(1, p["border"]),
-                        border_radius=10,
+                        border_radius=8,
                         padding=ft.Padding.symmetric(horizontal=12, vertical=7),
                         ink=True,
                         on_click=_toggle_due_sec,
                         tooltip=t("todo_tip_expand") if due_collapsed else t("todo_tip_minimize"),
                         content=ft.Row(
                             [
-                                ft.Text(t("trans_sec_due", count=len(due_entries)), size=fsc(12), weight=ft.FontWeight.BOLD, color=p["badge_bill_fg"], expand=True),
+                                titled(ft.Icons.CALENDAR_MONTH_OUTLINED, ft.Text(t("trans_sec_due", count=len(due_entries)), size=fsc(12), weight=ft.FontWeight.BOLD, color=p["badge_bill_fg"], expand=True), ic_sc(15)),
                                 ft.Text(
                                     t("trans_sec_due_meta", paid=due_paid, total=len(due_entries), cur=cur, amount=f"{due_sum:,.2f}"),
                                     size=fsc(11.5),
@@ -2771,12 +2618,12 @@ def main(page: ft.Page):
                 list_controls.append(
                     ft.Container(
                         padding=ft.Padding(4, 6, 4, 2),
-                        content=ft.Text(
+                        content=titled(ft.Icons.RECEIPT_LONG_OUTLINED, ft.Text(
                             t("trans_sec_other", count=len(other_entries)),
                             size=fsc(12),
                             weight=ft.FontWeight.BOLD,
                             color=p["muted"],
-                        ),
+                        ), ic_sc(15)),
                     )
                 )
                 limit = int(state["tx_visible_limit"])
@@ -2855,7 +2702,9 @@ def main(page: ft.Page):
                 content=t_txt,
                 bgcolor=p["primary"] if state["filter_type"] == key else "transparent",
                 border_radius=6,
-                padding=ft.Padding.symmetric(horizontal=9, vertical=5),
+                padding=ft.Padding.symmetric(horizontal=9),
+                height=sc(CONTROL_H - 8),
+                alignment=ft.Alignment.CENTER,
                 ink=True,
             )
             type_seg_items.append((key, t_box, t_txt))
@@ -2863,7 +2712,7 @@ def main(page: ft.Page):
         type_seg = ft.Container(
             bgcolor=p["seg_bg"],
             border=ft.Border.all(1, p["border"]),
-            border_radius=9,
+            border_radius=6,
             padding=3,
             content=ft.Row([box for _, box, _ in type_seg_items], spacing=2, tight=True),
         )
@@ -2939,6 +2788,20 @@ def main(page: ft.Page):
                 pass
             show_toast(t("toast_filters_cleared"), kind="info", duration_sec=1.8)
 
+        narrow = state["narrow"] = is_narrow()
+        if narrow:  # the dropdowns share the row; the entry count moves below them
+            for dd in (nec_filter_dd, cat_filter_dd, sort_dd):
+                dd.width, dd.expand = None, True
+            filter_rows = [ft.Row([nec_filter_dd, cat_filter_dd, sort_dd], spacing=8), count_txt_ctrl]
+        else:
+            filter_rows = [
+                ft.Row(
+                    [nec_filter_dd, cat_filter_dd, sort_dd, ft.Container(expand=True), count_txt_ctrl],
+                    spacing=8,
+                    vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                )
+            ]
+
         filter_card = make_card(
             padding=10,
             content=ft.Column(
@@ -2949,24 +2812,15 @@ def main(page: ft.Page):
                             type_seg,
                             ft.OutlinedButton(
                                 content=ft.Text(t("btn_reset_filters"), size=fsc(11), color=p["muted"]),
-                                style=ft.ButtonStyle(shape=ft.RoundedRectangleBorder(radius=8), padding=ft.Padding.symmetric(horizontal=10, vertical=7)),
+                                height=sc(CONTROL_H),
+                                style=ft.ButtonStyle(shape=ft.RoundedRectangleBorder(radius=6), padding=ft.Padding.symmetric(horizontal=10, vertical=0)),
                                 on_click=reset_filters,
                             ),
                         ],
                         spacing=8,
                         vertical_alignment=ft.CrossAxisAlignment.CENTER,
                     ),
-                    ft.Row(
-                        [
-                            nec_filter_dd,
-                            cat_filter_dd,
-                            sort_dd,
-                            ft.Container(expand=True),
-                            count_txt_ctrl,
-                        ],
-                        spacing=8,
-                        vertical_alignment=ft.CrossAxisAlignment.CENTER,
-                    ),
+                    *filter_rows,
                 ],
                 spacing=7,
                 tight=True,
@@ -3035,10 +2889,11 @@ def main(page: ft.Page):
         xi_btns: List[ft.Control] = [
             ft.FilledButton(
                 content=ft.Text(t("extra_inc_btn_save") if xi_edit else t("extra_inc_btn_add"), size=fsc(11.5), weight=ft.FontWeight.BOLD),
-                bgcolor=p["success"],
-                color="#FFFFFF",
+                bgcolor=p["surface_alt"],
+                color=p["text"],
                 disabled=vm,
-                style=ft.ButtonStyle(shape=ft.RoundedRectangleBorder(radius=8), padding=ft.Padding.symmetric(horizontal=12, vertical=8)),
+                height=sc(CONTROL_H),
+                style=ft.ButtonStyle(shape=ft.RoundedRectangleBorder(radius=6), padding=ft.Padding.symmetric(horizontal=12, vertical=0)),
                 on_click=on_submit_extra_income,
             )
         ]
@@ -3053,22 +2908,27 @@ def main(page: ft.Page):
                 )
             )
 
+        xi_title = titled(ft.Icons.PAYMENTS_OUTLINED, ft.Text(t("extra_inc_bar_title"), size=fsc(11.5), weight=ft.FontWeight.BOLD, color=p["success"]), ic_sc(15))
+
+        def _xi_row(items: List[ft.Control]) -> ft.Row:
+            return ft.Row(items, spacing=6, vertical_alignment=ft.CrossAxisAlignment.CENTER)
+
+        if narrow:
+            xi_amt_tf.width, xi_amt_tf.expand = None, True
+            xi_tag_dd.width, xi_tag_dd.expand = None, True
+            xi_content: ft.Control = ft.Column(
+                [xi_title, _xi_row([xi_amt_tf, xi_tag_dd, xi_date_h.control]), _xi_row([xi_cmt_tf, *xi_btns])],
+                spacing=7,
+                tight=True,
+            )
+        else:
+            xi_content = _xi_row([xi_title, xi_amt_tf, xi_tag_dd, xi_date_h.control, xi_cmt_tf, *xi_btns])
+
         extra_inc_bar = make_card(
             padding=ft.Padding.symmetric(horizontal=10, vertical=8),
             bgcolor=p["surface_alt"],
             border_color=p["success"] if xi_edit else p["border"],
-            content=ft.Row(
-                [
-                    ft.Text(t("extra_inc_bar_title"), size=fsc(11.5), weight=ft.FontWeight.BOLD, color=p["success"]),
-                    xi_amt_tf,
-                    xi_tag_dd,
-                    xi_date_h.control,
-                    xi_cmt_tf,
-                    *xi_btns,
-                ],
-                spacing=6,
-                vertical_alignment=ft.CrossAxisAlignment.CENTER,
-            ),
+            content=xi_content,
         )
 
         # Populate initial grouped transactions list
@@ -3180,7 +3040,7 @@ def main(page: ft.Page):
             on_select=lambda e: state.__setitem__("rec_nec", e.control.value or "Essential"),
         )
         grp_opts = [ft.DropdownOption(key="", text=t("rec_group_none"))] + [
-            ft.DropdownOption(key=g, text=f"📁 {g}") for g in data_mgr.recurring_groups
+            ft.DropdownOption(key=g, text=g) for g in data_mgr.recurring_groups
         ]
         rec_grp_dd = make_dropdown(
             options=grp_opts,
@@ -3295,14 +3155,16 @@ def main(page: ft.Page):
                 color="#FFFFFF" if is_edit else contrast_text_for_bg(p["primary"]),
                 disabled=vm,
                 width=float("inf"),
-                style=ft.ButtonStyle(shape=ft.RoundedRectangleBorder(radius=9), padding=ft.Padding.symmetric(vertical=10)),
+                height=sc(CONTROL_H),
+                style=ft.ButtonStyle(shape=ft.RoundedRectangleBorder(radius=6), padding=ft.Padding.symmetric(vertical=0)),
                 on_click=on_submit_rec,
             ),
             ft.OutlinedButton(
                 content=ft.Text(t("btn_sync_rec"), size=fsc(11.5), color=p["primary"]),
                 disabled=vm,
                 width=float("inf"),
-                style=ft.ButtonStyle(shape=ft.RoundedRectangleBorder(radius=9), padding=ft.Padding.symmetric(vertical=9)),
+                height=sc(CONTROL_H),
+                style=ft.ButtonStyle(shape=ft.RoundedRectangleBorder(radius=6), padding=ft.Padding.symmetric(vertical=0)),
                 on_click=on_sync_rec,
             ),
         ]
@@ -3319,7 +3181,7 @@ def main(page: ft.Page):
             content=make_card(
                 padding=14,
                 border_color=p["primary"] if is_edit else p["border"],
-                content=ft.Column(form_items, spacing=8, scroll=ft.ScrollMode.AUTO),
+                content=ft.Column(form_items, horizontal_alignment=ft.CrossAxisAlignment.STRETCH, spacing=8, scroll=ft.ScrollMode.AUTO),
             ),
         )
 
@@ -3340,7 +3202,7 @@ def main(page: ft.Page):
                 ft.Container(
                     padding=40,
                     alignment=ft.Alignment.CENTER,
-                    content=ft.Text(t("rec_empty"), size=fsc(13), color=p["muted"], text_align=ft.TextAlign.CENTER),
+                    content=titled(ft.Icons.AUTORENEW_ROUNDED, ft.Text(t("rec_empty"), size=fsc(13), color=p["muted"], text_align=ft.TextAlign.CENTER), ic_sc(15)),
                 )
             )
         else:
@@ -3358,7 +3220,7 @@ def main(page: ft.Page):
                         ft.Container(
                             bgcolor=p["surface_alt"],
                             border=ft.Border.all(1, p["border"]),
-                            border_radius=8,
+                            border_radius=6,
                             padding=ft.Padding.symmetric(horizontal=10, vertical=6),
                             content=ft.Row(
                                 [
@@ -3376,6 +3238,7 @@ def main(page: ft.Page):
                         period_start=data_mgr.period_start,
                         period_end=data_mgr.period_end,
                     )
+                    st_txt = strip_emoji(st_txt)
                     st_bg = p["badge_day_bg"] if st_kind == "active" else (p["badge_want_bg"] if st_kind == "upcoming" else p["badge_need_bg"])
                     st_fg = p["badge_day_fg"] if st_kind == "active" else (p["badge_want_fg"] if st_kind == "upcoming" else p["badge_need_fg"])
                     cat = b.get("category", "Other")
@@ -3399,17 +3262,17 @@ def main(page: ft.Page):
 
                     rec_rows.append(
                         ft.Container(
-                            bgcolor=p["rec_bg"] if st_kind == "active" else p["surface"],
-                            border=ft.Border.all(1, p["rec_border"] if st_kind == "active" else p["border"]),
-                            border_radius=10,
+                            bgcolor=p["surface"],
+                            border=ft.Border.all(1, p["border"]),
+                            border_radius=8,
                             padding=ft.Padding(12, 9, 8, 9),
                             content=ft.Row(
                                 [
                                     ft.Container(
                                         width=sc(34),
                                         height=sc(34),
-                                        border_radius=9,
-                                        bgcolor=with_alpha(cat_col, 0.16),
+                                        border_radius=6,
+                                        bgcolor=p["surface_alt"],
                                         alignment=ft.Alignment.CENTER,
                                         content=ft.Icon(CATEGORY_ICONS.get(cat, ft.Icons.REPEAT_ROUNDED), size=ic_sc(18), color=cat_col),
                                     ),
@@ -3419,13 +3282,13 @@ def main(page: ft.Page):
                                                 [
                                                     ft.Text(str(b.get("description", "")), size=fsc(13), weight=ft.FontWeight.BOLD, color=p["text"]),
                                                     make_pill(st_txt, st_bg, st_fg, font_size=10),
-                                                    make_pill(tr_category(lang, cat), with_alpha(cat_col, 0.14), cat_col, font_size=10),
+                                                    make_pill(tr_category(lang, cat), p["surface_alt"], p["muted"], font_size=10),
                                                 ],
                                                 spacing=6,
                                                 wrap=True,
                                             ),
                                             ft.Text(
-                                                f"{b.get('start_date', '')} → {end_lbl}" + (f"  •  💬 {b.get('comment')}" if b.get("comment") else ""),
+                                                f"{b.get('start_date', '')} → {end_lbl}" + (f"  ·  {b.get('comment')}" if b.get("comment") else ""),
                                                 size=fsc(11),
                                                 color=p["muted"],
                                             ),
@@ -3435,7 +3298,7 @@ def main(page: ft.Page):
                                     ),
                                     ft.Text(f"{fmt_money(float(b.get('price', 0.0)))}{t('per_month_suffix')}", size=fsc(13.5), weight=ft.FontWeight.BOLD, color=p["rec_accent"]),
                                     ft.IconButton(icon=ft.Icons.EDIT_OUTLINED, icon_size=ic_sc(16), icon_color=p["muted"], disabled=vm, on_click=_edit_bill),
-                                    ft.IconButton(icon=ft.Icons.DELETE_OUTLINE_ROUNDED, icon_size=ic_sc(16), icon_color=p["danger"], disabled=vm, on_click=lambda _e, item=b: confirm_delete_recurring(item)),
+                                    ft.IconButton(icon=ft.Icons.DELETE_OUTLINE_ROUNDED, icon_size=ic_sc(16), icon_color=p["muted"], disabled=vm, on_click=lambda _e, item=b: confirm_delete_recurring(item)),
                                 ],
                                 spacing=8,
                                 vertical_alignment=ft.CrossAxisAlignment.CENTER,
@@ -3464,9 +3327,10 @@ def main(page: ft.Page):
                                 font_size=11,
                             ),
                             ft.OutlinedButton(
-                                content=ft.Text(t("btn_manage_rec_groups"), size=fsc(11.5), color=p["text"]),
+                                content=titled(ft.Icons.FOLDER_OUTLINED, ft.Text(t("btn_manage_rec_groups"), size=fsc(11.5), color=p["text"]), ic_sc(15)),
                                 disabled=vm,
-                                style=ft.ButtonStyle(shape=ft.RoundedRectangleBorder(radius=8), padding=ft.Padding.symmetric(horizontal=10, vertical=7)),
+                                height=sc(CONTROL_H),
+                                style=ft.ButtonStyle(shape=ft.RoundedRectangleBorder(radius=6), padding=ft.Padding.symmetric(horizontal=10, vertical=0)),
                                 on_click=lambda _e: open_recurring_groups_dialog(),
                             ),
                         ],
@@ -3550,7 +3414,7 @@ def main(page: ft.Page):
             padding=13,
             content=ft.Column(
                 [
-                    ft.Text(t("cap_header"), size=fsc(13), weight=ft.FontWeight.BOLD, color=p["text"]),
+                    titled(ft.Icons.FLAG_OUTLINED, ft.Text(t("cap_header"), size=fsc(13), weight=ft.FontWeight.BOLD, color=p["text"]), ic_sc(15)),
                     ft.Row(
                         [
                             cap_tf,
@@ -3559,7 +3423,8 @@ def main(page: ft.Page):
                                 bgcolor=p["primary"],
                                 color=contrast_text_for_bg(p["primary"]),
                                 disabled=vm,
-                                style=ft.ButtonStyle(shape=ft.RoundedRectangleBorder(radius=8), padding=ft.Padding.symmetric(horizontal=12, vertical=9)),
+                                height=sc(CONTROL_H),
+                                style=ft.ButtonStyle(shape=ft.RoundedRectangleBorder(radius=6), padding=ft.Padding.symmetric(horizontal=12, vertical=0)),
                                 on_click=on_set_cap,
                             ),
                         ],
@@ -3607,6 +3472,7 @@ def main(page: ft.Page):
             options=[ft.DropdownOption(key=str(hrs), text=tr_cooldown(lang, hrs)) for hrs in COOLDOWN_HOURS_ORDER],
             value=str(state["wish_cooldown"]),
             label=t("lbl_cooldown"),
+            expand=True,
             disabled=vm,
             on_select=lambda e: state.__setitem__("wish_cooldown", int(e.control.value or 48)),
         )
@@ -3683,21 +3549,22 @@ def main(page: ft.Page):
             show_toast(t("toast_resisted_instant", cur=cur, price=f"{pr_v:,.2f}", desc=desc), kind="ok")
 
         adder_controls: List[ft.Control] = [
-            ft.Text(t("wish_add_header"), size=fsc(13), weight=ft.FontWeight.BOLD, color=p["text"]),
+            titled(ft.Icons.HOURGLASS_EMPTY_ROUNDED, ft.Text(t("wish_add_header"), size=fsc(13), weight=ft.FontWeight.BOLD, color=p["text"]), ic_sc(15)),
         ]
         if wp_chips:
             adder_controls.append(ft.Row(wp_chips, spacing=5, run_spacing=5, wrap=True))
         adder_controls.extend([
             w_desc_tf,
             ft.Row([w_price_tf, w_cat_dd], spacing=8),
-            w_cd_dd,
+            ft.Row([w_cd_dd]),
             ft.FilledButton(
-                content=ft.Text(t("btn_put_wishlist"), size=fsc(12), weight=ft.FontWeight.BOLD),
+                content=titled(ft.Icons.HOURGLASS_EMPTY_ROUNDED, ft.Text(t("btn_put_wishlist"), size=fsc(12), weight=ft.FontWeight.BOLD), ic_sc(15)),
                 bgcolor=p["primary"],
                 color=contrast_text_for_bg(p["primary"]),
                 disabled=vm,
                 width=float("inf"),
-                style=ft.ButtonStyle(shape=ft.RoundedRectangleBorder(radius=9), padding=ft.Padding.symmetric(vertical=9)),
+                height=sc(CONTROL_H),
+                style=ft.ButtonStyle(shape=ft.RoundedRectangleBorder(radius=6), padding=ft.Padding.symmetric(vertical=0)),
                 on_click=on_put_wishlist,
             ),
             ft.FilledButton(
@@ -3706,12 +3573,13 @@ def main(page: ft.Page):
                 color="#FFFFFF",
                 disabled=vm,
                 width=float("inf"),
-                style=ft.ButtonStyle(shape=ft.RoundedRectangleBorder(radius=9), padding=ft.Padding.symmetric(vertical=9)),
+                height=sc(CONTROL_H),
+                style=ft.ButtonStyle(shape=ft.RoundedRectangleBorder(radius=6), padding=ft.Padding.symmetric(vertical=0)),
                 on_click=on_resist_now,
             ),
         ])
 
-        adder_card = make_card(padding=13, expand=True, content=ft.Column(adder_controls, spacing=8, scroll=ft.ScrollMode.AUTO))
+        adder_card = make_card(padding=13, expand=True, content=ft.Column(adder_controls, horizontal_alignment=ft.CrossAxisAlignment.STRETCH, spacing=8, scroll=ft.ScrollMode.AUTO))
         left_col = ft.Container(width=sc(380), content=ft.Column([cap_card, adder_card], spacing=10, expand=True))
 
         # --- RIGHT COLUMN: Top = Cooling-Off Wishlist | Bottom = Resisted History ---
@@ -3735,6 +3603,7 @@ def main(page: ft.Page):
                     int(w_item.get("cooldown_hours", 48)),
                     lang=lang,
                 )
+                cd_txt = strip_emoji(cd_txt)
                 is_done = secs_left <= 0
                 hrs_note = ""
                 if s["hourly_rate"] > 0:
@@ -3786,7 +3655,7 @@ def main(page: ft.Page):
                             actions=[
                                 ft.TextButton(content=ft.Text(t("cal_cancel"), size=fsc(12)), on_click=lambda _ev: page.pop_dialog()),
                                 ft.FilledButton(
-                                    content=ft.Text(t("btn_wish_buy"), size=fsc(12)),
+                                    content=titled(ft.Icons.SHOPPING_CART_OUTLINED, ft.Text(t("btn_wish_buy"), size=fsc(12)), ic_sc(15)),
                                     bgcolor=p["warning_btn"],
                                     color="#FFFFFF",
                                     on_click=lambda _ev: (page.pop_dialog(), run_daily_budget_check(it_desc, it_price, _finalize_buy)),
@@ -3803,53 +3672,57 @@ def main(page: ft.Page):
                     data_mgr.delete_wishlist_item(wid)
                     render_data_change()
 
+                narrow = state["narrow"] = is_narrow()
+                w_info = ft.Column(
+                    [
+                        ft.Row(
+                            [
+                                ft.Text(w_desc, size=fsc(13), weight=ft.FontWeight.BOLD, color=p["text"]),
+                                make_pill(tr_category(lang, w_cat), p["badge_need_bg"], p["badge_need_fg"], font_size=10),
+                            ],
+                            spacing=6,
+                        ),
+                        ft.Row(
+                            [
+                                make_pill(cd_txt, p["badge_day_bg"] if is_done else p["badge_want_bg"], p["badge_day_fg"] if is_done else p["badge_want_fg"], font_size=10),
+                                ft.Text(hrs_note, size=fsc(10.5), color=p["muted"]) if hrs_note else ft.Container(),
+                            ],
+                            spacing=6,
+                        ),
+                    ],
+                    spacing=4,
+                    expand=not narrow,
+                )
+                w_actions: List[ft.Control] = [
+                    ft.Text(fmt_money(w_price), size=fsc(13.5), weight=ft.FontWeight.W_600, color=p["text"]),
+                    ft.FilledButton(
+                        content=ft.Text(t("btn_wish_resist"), size=fsc(11), weight=ft.FontWeight.BOLD),
+                        bgcolor=p["success"],
+                        color="#FFFFFF",
+                        disabled=vm,
+                        height=sc(CONTROL_H),
+                        style=ft.ButtonStyle(shape=ft.RoundedRectangleBorder(radius=6), padding=ft.Padding.symmetric(horizontal=9, vertical=0)),
+                        on_click=_on_w_resist,
+                    ),
+                    ft.OutlinedButton(
+                        content=titled(ft.Icons.SHOPPING_CART_OUTLINED, ft.Text(t("btn_wish_buy"), size=fsc(11), color=p["text"]), ic_sc(15)),
+                        disabled=vm,
+                        height=sc(CONTROL_H),
+                        style=ft.ButtonStyle(shape=ft.RoundedRectangleBorder(radius=6), padding=ft.Padding.symmetric(horizontal=9, vertical=0)),
+                        on_click=_on_w_buy,
+                    ),
+                    ft.IconButton(icon=ft.Icons.DELETE_OUTLINE_ROUNDED, icon_size=ic_sc(16), icon_color=p["muted"], disabled=vm, on_click=_on_w_del),
+                ]
                 wish_rows.append(
                     ft.Container(
                         bgcolor=p["surface_alt"],
                         border=ft.Border.all(1, p["success"] if is_done else p["border"]),
-                        border_radius=10,
+                        border_radius=8,
                         padding=ft.Padding(12, 8, 8, 8),
-                        content=ft.Row(
-                            [
-                                ft.Column(
-                                    [
-                                        ft.Row(
-                                            [
-                                                ft.Text(w_desc, size=fsc(13), weight=ft.FontWeight.BOLD, color=p["text"]),
-                                                make_pill(tr_category(lang, w_cat), p["badge_need_bg"], p["badge_need_fg"], font_size=10),
-                                            ],
-                                            spacing=6,
-                                        ),
-                                        ft.Row(
-                                            [
-                                                make_pill(cd_txt, p["badge_day_bg"] if is_done else p["badge_want_bg"], p["badge_day_fg"] if is_done else p["badge_want_fg"], font_size=10),
-                                                ft.Text(hrs_note, size=fsc(10.5), color=p["muted"]) if hrs_note else ft.Container(),
-                                            ],
-                                            spacing=6,
-                                        ),
-                                    ],
-                                    spacing=4,
-                                    expand=True,
-                                ),
-                                ft.Text(fmt_money(w_price), size=fsc(13.5), weight=ft.FontWeight.BOLD, color=p["warning"]),
-                                ft.FilledButton(
-                                    content=ft.Text(t("btn_wish_resist"), size=fsc(11), weight=ft.FontWeight.BOLD),
-                                    bgcolor=p["success"],
-                                    color="#FFFFFF",
-                                    disabled=vm,
-                                    style=ft.ButtonStyle(shape=ft.RoundedRectangleBorder(radius=8), padding=ft.Padding.symmetric(horizontal=9, vertical=6)),
-                                    on_click=_on_w_resist,
-                                ),
-                                ft.OutlinedButton(
-                                    content=ft.Text(t("btn_wish_buy"), size=fsc(11), color=p["text"]),
-                                    disabled=vm,
-                                    style=ft.ButtonStyle(shape=ft.RoundedRectangleBorder(radius=8), padding=ft.Padding.symmetric(horizontal=9, vertical=6)),
-                                    on_click=_on_w_buy,
-                                ),
-                                ft.IconButton(icon=ft.Icons.DELETE_OUTLINE_ROUNDED, icon_size=ic_sc(16), icon_color=p["danger"], disabled=vm, on_click=_on_w_del),
-                            ],
-                            spacing=6,
-                            vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                        content=(
+                            ft.Column([w_info, ft.Row(w_actions, spacing=8, wrap=True)], spacing=8, tight=True)
+                            if narrow
+                            else ft.Row([w_info, *w_actions], spacing=8, vertical_alignment=ft.CrossAxisAlignment.CENTER)
                         ),
                     )
                 )
@@ -3859,12 +3732,12 @@ def main(page: ft.Page):
             expand=3,
             content=ft.Column(
                 [
-                    ft.Text(
+                    titled(ft.Icons.HOURGLASS_EMPTY_ROUNDED, ft.Text(
                         t("wish_list_header", count=len(data_mgr.wishlist), cur=cur, total=f"{wish_total:,.2f}"),
                         size=fsc(13),
                         weight=ft.FontWeight.BOLD,
                         color=p["text"],
-                    ),
+                    ), ic_sc(15)),
                     ft.Divider(height=1, color=p["border"]),
                     ft.ListView(controls=wish_rows, spacing=7, expand=True),
                 ],
@@ -3893,8 +3766,8 @@ def main(page: ft.Page):
                 res_rows.append(
                     ft.Container(
                         bgcolor=p["surface_alt"],
-                        border=ft.Border.all(1, with_alpha(p["success"], 0.4)),
-                        border_radius=9,
+                        border=ft.Border.all(1, p["border"]),
+                        border_radius=6,
                         padding=ft.Padding(10, 6, 6, 6),
                         content=ft.Row(
                             [
@@ -3918,7 +3791,7 @@ def main(page: ft.Page):
                 [
                     ft.Row(
                         [
-                            ft.Text(f"🏆 {t('kpi_resisted_title')}", size=fsc(12.5), weight=ft.FontWeight.BOLD, color=p["text"], expand=True),
+                            ft.Text(t("kpi_resisted_title"), size=fsc(12.5), weight=ft.FontWeight.BOLD, color=p["text"], expand=True),
                             make_pill(f"+{fmt_money(s['total_resisted'])} ({len(data_mgr.resisted)})", p["badge_day_bg"], p["badge_day_fg"], font_size=11),
                         ]
                     ),
@@ -3954,7 +3827,7 @@ def main(page: ft.Page):
         dlg = ft.AlertDialog(
             modal=True,
             bgcolor=p["surface"],
-            title=ft.Text(t("sav_withdraw_warn_title"), size=fsc(15), weight=ft.FontWeight.BOLD, color=p["danger"]),
+            title=titled(ft.Icons.WARNING_AMBER_ROUNDED, ft.Text(t("sav_withdraw_warn_title"), size=fsc(15), weight=ft.FontWeight.BOLD, color=p["danger"]), ic_sc(15)),
             content=ft.Container(
                 width=450,
                 content=ft.Column(
@@ -3964,7 +3837,7 @@ def main(page: ft.Page):
                         ft.Container(
                             bgcolor=p["surface_alt"],
                             border=ft.Border.all(1, p["border"]),
-                            border_radius=10,
+                            border_radius=8,
                             padding=10,
                             content=ft.Column(
                                 [
@@ -4031,8 +3904,8 @@ def main(page: ft.Page):
                 expand=True,
                 content=ft.Column(
                     [
-                        ft.Row([ft.Container(width=4, height=11, bgcolor=accent, border_radius=2), ft.Text(title, size=fsc(10), weight=ft.FontWeight.BOLD, color=p["muted"])], spacing=5),
-                        ft.Text(val, size=fsc(19), weight=ft.FontWeight.BOLD, color=accent),
+                        ft.Row([ft.Text(title.upper(), size=fsc(10), weight=ft.FontWeight.W_600, color=p["muted"])], spacing=5),
+                        ft.Text(val, size=fsc(19), weight=ft.FontWeight.W_600, color=p["danger"] if accent == p["danger"] else p["text"]),
                         ft.Text(sub, size=fsc(10.5), color=p["muted"]),
                     ],
                     spacing=2,
@@ -4139,8 +4012,8 @@ def main(page: ft.Page):
         dep_tab = ft.Container(
             content=dep_txt,
             bgcolor=p["success"] if not is_wd else p["seg_unselected"],
-            border_radius=8,
-            padding=ft.Padding.symmetric(vertical=7),
+            border_radius=6,
+            height=sc(CONTROL_H),
             expand=True,
             alignment=ft.Alignment.CENTER,
             ink=not vm,
@@ -4149,8 +4022,8 @@ def main(page: ft.Page):
         wd_tab = ft.Container(
             content=wd_txt,
             bgcolor=p["danger"] if is_wd else p["seg_unselected"],
-            border_radius=8,
-            padding=ft.Padding.symmetric(vertical=7),
+            border_radius=6,
+            height=sc(CONTROL_H),
             expand=True,
             alignment=ft.Alignment.CENTER,
             ink=not vm,
@@ -4162,7 +4035,8 @@ def main(page: ft.Page):
             color="#FFFFFF",
             disabled=vm,
             width=float("inf"),
-            style=ft.ButtonStyle(shape=ft.RoundedRectangleBorder(radius=9), padding=ft.Padding.symmetric(vertical=9)),
+            height=sc(CONTROL_H),
+            style=ft.ButtonStyle(shape=ft.RoundedRectangleBorder(radius=6), padding=ft.Padding.symmetric(vertical=0)),
             on_click=on_submit_savings,
         )
 
@@ -4215,7 +4089,7 @@ def main(page: ft.Page):
                     ft.Row(
                         [
                             ft.Column(
-                                [ft.Text(t("sav_lbl_amount", cur=cur), size=fsc(11), weight=ft.FontWeight.W_600, color=p["muted"]), sav_amt_tf],
+                                [ft.Text(t("sav_lbl_amount", cur=cur), size=fsc(11), weight=ft.FontWeight.W_600, color=p["muted"]), sav_amt_tf], horizontal_alignment=ft.CrossAxisAlignment.STRETCH,
                                 spacing=3,
                                 tight=True,
                                 expand=True,
@@ -4229,7 +4103,7 @@ def main(page: ft.Page):
                     sav_bucket_dd,
                     sav_note_tf,
                     sav_submit_btn,
-                ],
+                ], horizontal_alignment=ft.CrossAxisAlignment.STRETCH,
                 spacing=7,
                 tight=True,
             ),
@@ -4282,7 +4156,7 @@ def main(page: ft.Page):
             padding=12,
             content=ft.Column(
                 [
-                    ft.Text(t("sav_goal_title"), size=fsc(12.5), weight=ft.FontWeight.BOLD, color=p["text"]),
+                    titled(ft.Icons.FLAG_OUTLINED, ft.Text(t("sav_goal_title"), size=fsc(12.5), weight=ft.FontWeight.BOLD, color=p["text"]), ic_sc(15)),
                     ft.ProgressBar(value=sav["goal_pct"] / 100.0 if sav["goal"] > 0 else 0.0, color=g_col, bgcolor=p["progress_track"], height=7, border_radius=4),
                     ft.Text(g_txt, size=fsc(11), color=g_col),
                     ft.Row(
@@ -4293,13 +4167,15 @@ def main(page: ft.Page):
                                 bgcolor=p["primary"],
                                 color=contrast_text_for_bg(p["primary"]),
                                 disabled=vm,
-                                style=ft.ButtonStyle(shape=ft.RoundedRectangleBorder(radius=8), padding=ft.Padding.symmetric(horizontal=10, vertical=8)),
+                                height=sc(CONTROL_H),
+                                style=ft.ButtonStyle(shape=ft.RoundedRectangleBorder(radius=6), padding=ft.Padding.symmetric(horizontal=10, vertical=0)),
                                 on_click=on_set_goal,
                             ),
                             ft.OutlinedButton(
                                 content=ft.Text(t("sav_goal_clear_btn"), size=fsc(11), color=p["muted"]),
                                 disabled=vm or sav["goal"] <= 0,
-                                style=ft.ButtonStyle(shape=ft.RoundedRectangleBorder(radius=8), padding=ft.Padding.symmetric(horizontal=8, vertical=8)),
+                                height=sc(CONTROL_H),
+                                style=ft.ButtonStyle(shape=ft.RoundedRectangleBorder(radius=6), padding=ft.Padding.symmetric(horizontal=8, vertical=0)),
                                 on_click=on_clear_goal,
                             ),
                         ],
@@ -4331,7 +4207,7 @@ def main(page: ft.Page):
                     ft.Container(
                         bgcolor=p["surface_alt"],
                         border=ft.Border.all(1, p["border"]),
-                        border_radius=9,
+                        border_radius=6,
                         padding=ft.Padding(9, 6, 4, 6),
                         content=ft.Row(
                             [
@@ -4417,7 +4293,7 @@ def main(page: ft.Page):
             h_box = ft.Container(
                 content=h_txt,
                 bgcolor=p["primary"] if data_mgr.savings_proj_years == yr else p["seg_unselected"],
-                border_radius=7,
+                border_radius=6,
                 padding=ft.Padding.symmetric(horizontal=10, vertical=6),
                 ink=True,
             )
@@ -4531,7 +4407,8 @@ def main(page: ft.Page):
                     content=ft.Text("↻", size=fsc(13), weight=ft.FontWeight.BOLD),
                     bgcolor=p["primary"],
                     color=contrast_text_for_bg(p["primary"]),
-                    style=ft.ButtonStyle(shape=ft.RoundedRectangleBorder(radius=8), padding=ft.Padding.symmetric(horizontal=10, vertical=8)),
+                    height=sc(CONTROL_H),
+                    style=ft.ButtonStyle(shape=ft.RoundedRectangleBorder(radius=6), padding=ft.Padding.symmetric(horizontal=10, vertical=0)),
                     on_click=_apply_proj,
                 ),
             ],
@@ -4627,7 +4504,7 @@ def main(page: ft.Page):
             ft.Container(
                 bgcolor=p["seg_bg"],
                 border=ft.Border.all(1, p["border"]),
-                border_radius=10,
+                border_radius=8,
                 padding=3,
                 content=ft.Row(
                     [
@@ -4639,7 +4516,7 @@ def main(page: ft.Page):
                                 color=contrast_text_for_bg(p["primary"]) if scope == "month" else p["muted"],
                             ),
                             bgcolor=p["primary"] if scope == "month" else "transparent",
-                            border_radius=7,
+                            border_radius=6,
                             padding=ft.Padding.symmetric(horizontal=14, vertical=6),
                             ink=True,
                             on_click=lambda _e: _set_scope("month"),
@@ -4652,7 +4529,7 @@ def main(page: ft.Page):
                                 color=contrast_text_for_bg(p["primary"]) if scope == "year" else p["muted"],
                             ),
                             bgcolor=p["primary"] if scope == "year" else "transparent",
-                            border_radius=7,
+                            border_radius=6,
                             padding=ft.Padding.symmetric(horizontal=14, vertical=6),
                             ink=True,
                             on_click=lambda _e: _set_scope("year"),
@@ -4670,8 +4547,8 @@ def main(page: ft.Page):
                 bgcolor=p["surface_alt"],
                 content=ft.Column(
                     [
-                        ft.Row([ft.Container(width=4, height=11, bgcolor=accent, border_radius=2), ft.Text(title, size=fsc(11), weight=ft.FontWeight.BOLD, color=p["muted"], expand=True)], spacing=6),
-                        ft.Text(value, size=fsc(12.5), weight=ft.FontWeight.W_600, color=accent),
+                        ft.Row([ft.Text(title, size=fsc(11), weight=ft.FontWeight.BOLD, color=p["muted"], expand=True)], spacing=6),
+                        ft.Text(value, size=fsc(12.5), weight=ft.FontWeight.W_600, color=p["danger"] if accent == p["danger"] else p["text"]),
                     ],
                     spacing=4,
                     tight=True,
@@ -4855,7 +4732,7 @@ def main(page: ft.Page):
                 ft.Container(
                     bgcolor=p["surface"],
                     border=ft.Border.all(1, p["border"]),
-                    border_radius=10,
+                    border_radius=8,
                     padding=ft.Padding.symmetric(horizontal=4, vertical=2),
                     content=ft.Row(
                         [
@@ -4901,8 +4778,8 @@ def main(page: ft.Page):
                     expand=True,
                     content=ft.Column(
                         [
-                            ft.Row([ft.Container(width=4, height=11, bgcolor=accent, border_radius=2), ft.Text(title, size=fsc(10), weight=ft.FontWeight.BOLD, color=p["muted"])], spacing=5),
-                            ft.Text(val, size=fsc(18), weight=ft.FontWeight.BOLD, color=accent),
+                            ft.Row([ft.Text(title.upper(), size=fsc(10), weight=ft.FontWeight.W_600, color=p["muted"])], spacing=5),
+                            ft.Text(val, size=fsc(18), weight=ft.FontWeight.W_600, color=p["danger"] if accent == p["danger"] else p["text"]),
                             ft.Text(sub, size=fsc(10.5), color=p["muted"]),
                         ],
                         spacing=2,
@@ -5150,7 +5027,7 @@ def main(page: ft.Page):
                     ft.Container(
                         bgcolor=p["surface_alt"],
                         border=ft.Border.all(1, p["primary"] if pr.get("id") == edit_preset_id else p["border"]),
-                        border_radius=9,
+                        border_radius=6,
                         padding=ft.Padding(10, 6, 6, 6),
                         content=ft.Row(
                             [
@@ -5174,7 +5051,7 @@ def main(page: ft.Page):
                                     expand=True,
                                 ),
                                 ft.IconButton(icon=ft.Icons.EDIT_OUTLINED, icon_size=ic_sc(16), icon_color=p["muted"], on_click=lambda _e, pid=pr["id"]: _reopen(pid)),
-                                ft.IconButton(icon=ft.Icons.DELETE_OUTLINE_ROUNDED, icon_size=ic_sc(16), icon_color=p["danger"], on_click=lambda _e, pid=pr["id"]: (data_mgr.delete_preset(pid), _reopen(None, mutated=True))),
+                                ft.IconButton(icon=ft.Icons.DELETE_OUTLINE_ROUNDED, icon_size=ic_sc(16), icon_color=p["muted"], on_click=lambda _e, pid=pr["id"]: (data_mgr.delete_preset(pid), _reopen(None, mutated=True))),
                             ],
                             spacing=4,
                             vertical_alignment=ft.CrossAxisAlignment.CENTER,
@@ -5225,7 +5102,7 @@ def main(page: ft.Page):
                         ft.Divider(height=1, color=p["border"]),
                         ft.Text(t("pm_list_hdr"), size=fsc(12), weight=ft.FontWeight.BOLD, color=p["muted"]),
                         ft.ListView(controls=rows, spacing=6, expand=True),
-                    ],
+                    ], horizontal_alignment=ft.CrossAxisAlignment.STRETCH,
                     spacing=8,
                 ),
             ),
@@ -5281,11 +5158,11 @@ def main(page: ft.Page):
                     ft.Container(
                         bgcolor=p["surface_alt"],
                         border=ft.Border.all(1, p["primary"] if g == rename_target else p["border"]),
-                        border_radius=9,
+                        border_radius=6,
                         padding=ft.Padding(10, 7, 6, 7),
                         content=ft.Row(
                             [
-                                ft.Text(f"📁 {g}", size=fsc(12.5), weight=ft.FontWeight.W_600, color=p["text"], expand=True),
+                                ft.Text(g, size=fsc(12.5), weight=ft.FontWeight.W_600, color=p["text"], expand=True),
                                 make_pill(cnt_lbl, p["badge_rec_bg"], p["badge_rec_fg"], font_size=10),
                                 ft.IconButton(icon=ft.Icons.EDIT_OUTLINED, icon_size=ic_sc(16), icon_color=p["muted"], on_click=lambda _e, nm=g: _reopen(nm)),
                                 ft.IconButton(
@@ -5479,7 +5356,7 @@ def main(page: ft.Page):
                 ft.Container(
                     bgcolor=p["surface_alt"],
                     border=ft.Border.all(2 if selected else 1, p["primary"] if selected else p["border"]),
-                    border_radius=10,
+                    border_radius=8,
                     padding=ft.Padding(10, 7, 10, 7),
                     width=sc(182),
                     ink=True,
@@ -5501,14 +5378,14 @@ def main(page: ft.Page):
                                 [
                                     ft.Container(
                                         content=ft.Text(
-                                            f"☀ {tr_theme(lang, 'Light')}",
+                                            tr_theme(lang, 'Light'),
                                             size=fsc(9.5),
                                             weight=ft.FontWeight.BOLD if light_active else ft.FontWeight.W_500,
                                             color=contrast_text_for_bg(p["primary"]) if light_active else p["text"],
                                         ),
                                         bgcolor=p["primary"] if light_active else p["surface"],
                                         border=ft.Border.all(1, p["primary"] if light_active else p["border"]),
-                                        border_radius=12,
+                                        border_radius=8,
                                         padding=ft.Padding.symmetric(horizontal=6, vertical=4),
                                         alignment=ft.Alignment.CENTER,
                                         expand=True,
@@ -5517,14 +5394,14 @@ def main(page: ft.Page):
                                     ),
                                     ft.Container(
                                         content=ft.Text(
-                                            f"🌙 {tr_theme(lang, 'Dark')}",
+                                            tr_theme(lang, 'Dark'),
                                             size=fsc(9.5),
                                             weight=ft.FontWeight.BOLD if dark_active else ft.FontWeight.W_500,
                                             color=contrast_text_for_bg(p["primary"]) if dark_active else p["text"],
                                         ),
                                         bgcolor=p["primary"] if dark_active else p["surface"],
                                         border=ft.Border.all(1, p["primary"] if dark_active else p["border"]),
-                                        border_radius=12,
+                                        border_radius=8,
                                         padding=ft.Padding.symmetric(horizontal=6, vertical=4),
                                         alignment=ft.Alignment.CENTER,
                                         expand=True,
@@ -5554,7 +5431,7 @@ def main(page: ft.Page):
                     ft.Container(
                         content=ft.Text(t("wh_mode_auto"), size=fsc(11), weight=ft.FontWeight.BOLD, color=contrast_text_for_bg(p["primary"]) if wh_mode == "auto" else p["muted"]),
                         bgcolor=p["primary"] if wh_mode == "auto" else p["seg_unselected"],
-                        border_radius=7,
+                        border_radius=6,
                         padding=ft.Padding.symmetric(horizontal=10, vertical=5),
                         ink=not vm,
                         on_click=None if vm else (lambda _e: _set_wh_mode("auto")),
@@ -5562,7 +5439,7 @@ def main(page: ft.Page):
                     ft.Container(
                         content=ft.Text(t("wh_mode_manual"), size=fsc(11), weight=ft.FontWeight.BOLD, color=contrast_text_for_bg(p["primary"]) if wh_mode == "manual" else p["muted"]),
                         bgcolor=p["primary"] if wh_mode == "manual" else p["seg_unselected"],
-                        border_radius=7,
+                        border_radius=6,
                         padding=ft.Padding.symmetric(horizontal=10, vertical=5),
                         ink=not vm,
                         on_click=None if vm else (lambda _e: _set_wh_mode("manual")),
@@ -5636,7 +5513,7 @@ def main(page: ft.Page):
                         style=ft.ButtonStyle(
                             bgcolor=p["secondary"],
                             side=ft.BorderSide(1, p["border"]),
-                            shape=ft.RoundedRectangleBorder(radius=9),
+                            shape=ft.RoundedRectangleBorder(radius=6),
                             padding=ft.Padding.symmetric(horizontal=10, vertical=8),
                         ),
                         on_click=_export_csv_from_settings,
@@ -5653,7 +5530,7 @@ def main(page: ft.Page):
         dlg = ft.AlertDialog(
             modal=True,
             bgcolor=p["surface"],
-            title=ft.Text(f"⚙ {t('settings_title')}", size=fsc(16), weight=ft.FontWeight.BOLD, color=p["text"]),
+            title=titled(ft.Icons.SETTINGS_OUTLINED, ft.Text(t("settings_title"), size=fsc(16), weight=ft.FontWeight.BOLD, color=p["text"]), ic_sc(17)),
             content=ft.Container(
                 width=590,
                 height=560,
@@ -5684,7 +5561,7 @@ def main(page: ft.Page):
         def _render_ob():
             lang = ob_state["lang"]
             cur = ob_state["cur"]
-            _t = lambda k, **kw: tr(lang, k, **kw)
+            _t = lambda k, **kw: tr_plain(lang, k, **kw)
 
             rem_tf = make_textfield(value=ob_state["rem"], label=_t("onboard_lbl_remaining", cur=cur), hint_text="e.g. 650")
             sal_tf = make_textfield(value=ob_state["sal"], label=_t("onboard_lbl_salary", cur=cur), hint_text="e.g. 2000")
@@ -5803,7 +5680,7 @@ def main(page: ft.Page):
                             ft.Container(
                                 bgcolor=p["surface_alt"],
                                 border=ft.Border.all(1, p["border"]),
-                                border_radius=10,
+                                border_radius=8,
                                 padding=10,
                                 content=ft.Column(
                                     [
@@ -5815,7 +5692,7 @@ def main(page: ft.Page):
                                     tight=True,
                                 ),
                             ),
-                        ],
+                        ], horizontal_alignment=ft.CrossAxisAlignment.STRETCH,
                         spacing=8,
                         tight=True,
                         scroll=ft.ScrollMode.AUTO,
@@ -5961,12 +5838,12 @@ def main(page: ft.Page):
             right.append(ft.Text(fmt_money(amount), size=fsc(13.5), weight=ft.FontWeight.BOLD, color=p["muted"] if done else p["text"]))
         right.extend([
             ft.IconButton(icon=ft.Icons.EDIT_OUTLINED, icon_size=ic_sc(16), icon_color=p["muted"], disabled=vm, on_click=lambda _e, tk=task: load_todo_for_edit(tk)),
-            ft.IconButton(icon=ft.Icons.DELETE_OUTLINE_ROUNDED, icon_size=ic_sc(16), icon_color=p["danger"], disabled=vm, on_click=lambda _e, tk=task: confirm_delete_todo(tk)),
+            ft.IconButton(icon=ft.Icons.DELETE_OUTLINE_ROUNDED, icon_size=ic_sc(16), icon_color=p["muted"], disabled=vm, on_click=lambda _e, tk=task: confirm_delete_todo(tk)),
         ])
         return ft.Container(
             bgcolor=p["surface_alt"],
-            border=ft.Border.all(1, p["success"] if done else (p["danger"] if overdue else p["border"])),
-            border_radius=10,
+            border=ft.Border.all(1, with_alpha(p["danger"], 0.5) if overdue and not done else p["border"]),
+            border_radius=8,
             padding=ft.Padding(4, 6, 6, 6),
             opacity=0.8 if done else 1.0,
             content=ft.Row(
@@ -6087,7 +5964,8 @@ def main(page: ft.Page):
                 color="#FFFFFF" if is_edit else contrast_text_for_bg(p["primary"]),
                 disabled=vm,
                 width=float("inf"),
-                style=ft.ButtonStyle(shape=ft.RoundedRectangleBorder(radius=9), padding=ft.Padding.symmetric(vertical=10)),
+                height=sc(CONTROL_H),
+                style=ft.ButtonStyle(shape=ft.RoundedRectangleBorder(radius=6), padding=ft.Padding.symmetric(vertical=0)),
                 on_click=on_submit_todo,
             ),
         ]
@@ -6103,7 +5981,7 @@ def main(page: ft.Page):
             content=make_card(
                 padding=14,
                 border_color=p["primary"] if is_edit else p["border"],
-                content=ft.Column(form_items, spacing=8, scroll=ft.ScrollMode.AUTO),
+                content=ft.Column(form_items, horizontal_alignment=ft.CrossAxisAlignment.STRETCH, spacing=8, scroll=ft.ScrollMode.AUTO),
             ),
         )
 
@@ -6122,7 +6000,7 @@ def main(page: ft.Page):
                 ink=True,
                 on_click=_toggle,
                 tooltip=t("todo_tip_expand") if collapsed else t("todo_tip_minimize"),
-                border_radius=8,
+                border_radius=6,
                 padding=ft.Padding.symmetric(horizontal=6, vertical=4),
                 content=ft.Row(
                     [
@@ -6152,7 +6030,7 @@ def main(page: ft.Page):
                     rows.extend(build_todo_row(tk) for tk in done_tasks)
 
         header_items: List[ft.Control] = [
-            ft.Text(f"✅ {t('todo_tab')}", size=fsc(14), weight=ft.FontWeight.BOLD, color=p["text"], expand=True),
+            ft.Text(t("todo_tab"), size=fsc(14), weight=ft.FontWeight.BOLD, color=p["text"], expand=True),
         ]
         if pending > 0:
             header_items.append(make_pill(t("todo_pending", amount=fmt_money(pending)), p["badge_want_bg"], p["badge_want_fg"], font_size=11))
@@ -6196,7 +6074,7 @@ def main(page: ft.Page):
             col = p["success"] if done else (p["danger"] if overdue else (p["warning"] if float(task.get("amount", 0) or 0) > 0 else p["primary"]))
             return ft.Container(
                 bgcolor=with_alpha(col, 0.16),
-                border_radius=5,
+                border_radius=4,
                 padding=ft.Padding.symmetric(horizontal=4, vertical=1),
                 content=ft.Text(
                     str(task.get("title", "")),
@@ -6225,7 +6103,7 @@ def main(page: ft.Page):
                         color=contrast_text_for_bg(p["primary"]) if is_today else p["text"],
                     ),
                     bgcolor=p["primary"] if is_today else None,
-                    border_radius=9,
+                    border_radius=6,
                     padding=ft.Padding.symmetric(horizontal=6, vertical=1),
                 )
             ]
@@ -6237,7 +6115,7 @@ def main(page: ft.Page):
                 height=sc(92),
                 bgcolor=with_alpha(p["primary"], 0.10) if is_sel else p["surface_alt"],
                 border=ft.Border.all(2 if is_sel else 1, p["primary"] if is_sel else p["border"]),
-                border_radius=8,
+                border_radius=6,
                 padding=4,
                 ink=True,
                 on_click=lambda _e, i=iso: _select(i),
@@ -6299,7 +6177,8 @@ def main(page: ft.Page):
                             color=contrast_text_for_bg(p["primary"]),
                             disabled=vm,
                             width=float("inf"),
-                            style=ft.ButtonStyle(shape=ft.RoundedRectangleBorder(radius=9), padding=ft.Padding.symmetric(vertical=10)),
+                            height=sc(CONTROL_H),
+                            style=ft.ButtonStyle(shape=ft.RoundedRectangleBorder(radius=6), padding=ft.Padding.symmetric(vertical=0)),
                             on_click=_add_on_day,
                         ),
                     ],
@@ -6367,83 +6246,11 @@ def main(page: ft.Page):
         s = data_mgr.compute_summary()
         top_bar_slot.content = build_top_bar()
         build_view_banner()
-        sidebar_container.width = max(
-            SIDEBAR_MIN_WIDTH,
-            min(SIDEBAR_MAX_WIDTH, round(state["sidebar_width"] * (0.85 + 0.15 * data_mgr.ui_scale))),
-        )
+        sidebar_container.width = round(SIDEBAR_WIDTH * (0.4 + 0.6 * data_mgr.ui_scale))
         render_sidebar(summary=s)
         render_tab_bar()
         render_active_tab(summary=s, push=False)
         page.update()
-
-    # Draggable Vertical Splitter (Left KPI Sidebar <-> Right Workspace)
-    # While dragging, only a thin guide line moves (cheap). The real sidebar width -- which forces
-    # a relayout of every KPI card and the whole workspace -- is applied once on release.
-    split_ghost = ft.Container(
-        width=3,
-        left=0,
-        top=0,
-        bottom=0,
-        bgcolor=with_alpha("#94A3B8", 0.55),
-        visible=False,
-    )
-    _split_drag = {"last_push": 0.0, "active": False}
-
-    def _sidebar_px(raw_w: float) -> int:
-        return round(raw_w * (0.85 + 0.15 * data_mgr.ui_scale))
-
-    def _apply_split_width():
-        sidebar_container.width = _sidebar_px(state["sidebar_width"])
-        split_ghost.visible = False
-        _split_drag["active"] = False
-        try:
-            main_stack.update()
-        except Exception:
-            pass
-
-    def _on_split_drag_start(_e):
-        _split_drag["active"] = True
-        split_ghost.left = _sidebar_px(state["sidebar_width"]) + 2
-        split_ghost.visible = True
-        try:
-            split_ghost.update()
-        except Exception:
-            pass
-
-    def _on_split_drag(e: ft.DragUpdateEvent):
-        dx = float(e.primary_delta or (e.local_delta.x if e.local_delta else 0.0) or 0.0)
-        new_w = max(SIDEBAR_MIN_WIDTH, min(SIDEBAR_MAX_WIDTH, state["sidebar_width"] + dx))
-        if abs(new_w - state["sidebar_width"]) < 1.0:
-            return
-        state["sidebar_width"] = new_w
-        now = time.monotonic()
-        if (now - _split_drag["last_push"]) >= 0.016:
-            _split_drag["last_push"] = now
-            split_ghost.left = _sidebar_px(new_w) + 2
-            try:
-                split_ghost.update()
-            except Exception:
-                pass
-
-    def _on_split_drag_end(_e):
-        _apply_split_width()
-
-    def _on_split_reset(_e):
-        state["sidebar_width"] = float(SIDEBAR_DEFAULT_WIDTH)
-        _apply_split_width()
-
-    splitter = ft.GestureDetector(
-        mouse_cursor=ft.MouseCursor.RESIZE_COLUMN,
-        on_horizontal_drag_start=_on_split_drag_start,
-        on_horizontal_drag_update=_on_split_drag,
-        on_horizontal_drag_end=_on_split_drag_end,
-        on_double_tap=_on_split_reset,
-        content=ft.Container(
-            width=8,
-            alignment=ft.Alignment.CENTER,
-            content=ft.Container(width=2, height=48, border_radius=2, bgcolor=with_alpha("#94A3B8", 0.45)),
-        ),
-    )
 
     # Global Keyboard Shortcuts (Ctrl+F, Ctrl+S, Ctrl++/-/0, Esc)
     async def on_keyboard_event(e: ft.KeyboardEvent):
@@ -6488,6 +6295,12 @@ def main(page: ft.Page):
 
     page.on_keyboard_event = on_keyboard_event
 
+    def on_window_resize(_e):
+        if state["active_tab"] in (0, 2) and is_narrow() != state.get("narrow"):
+            render_active_tab(push=True)
+
+    page.on_resize = on_window_resize
+
     def on_brightness_change(_e):
         if data_mgr.theme_mode == "System":
             apply_page_theme()
@@ -6503,14 +6316,13 @@ def main(page: ft.Page):
         expand=True,
     )
     main_split = ft.Row(
-        [sidebar_container, splitter, right_workspace],
+        [sidebar_container, right_workspace],
         spacing=0,
         expand=True,
         vertical_alignment=ft.CrossAxisAlignment.STRETCH,
     )
-    main_stack = ft.Stack([main_split, split_ghost], expand=True, fit=ft.StackFit.EXPAND)
     root = ft.Column(
-        [top_bar_slot, view_banner_slot, main_stack],
+        [top_bar_slot, view_banner_slot, main_split],
         spacing=0,
         expand=True,
     )
@@ -6524,7 +6336,9 @@ def main(page: ft.Page):
         return
     if not data_mgr.onboarding_completed:
         open_onboarding_dialog()
-    elif data_mgr.rollover_notice:
+        return
+    page.run_task(notify_if_update, page, pal(), t, mobile=False, fs=fsc)
+    if data_mgr.rollover_notice:
         old_m, new_m = data_mgr.rollover_notice
         data_mgr.rollover_notice = None
         show_toast(t("dlg_new_month_title") + f": {old_m} → {new_m}", kind="info", duration_sec=5.0)
