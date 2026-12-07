@@ -18,6 +18,8 @@ import flet as ft
 
 from charts import build_balance_curve_chart
 from update_ui import build_update_section
+from data_ui import attach, build_backup_section, convert_foreign
+from storage import parse_amount
 
 from budget_data_manager import (
     BudgetDataManager,
@@ -1216,7 +1218,8 @@ def main(page: ft.Page):
     def refresh_all():
         cancel_search_debounce()
         tab_cache.clear()
-        rollover = data_mgr.check_month_rollover()
+        rollover = data_mgr.check_month_rollover() or data_mgr.rollover_notice
+        data_mgr.rollover_notice = None
         apply_page_theme()
         update_chrome()
         render_active_tab(force=True)
@@ -1380,7 +1383,7 @@ def main(page: ft.Page):
 
         def amount_value() -> float:
             raw = (amount_in.value or "").replace(",", ".").strip()
-            return float(raw) if raw else 0.0
+            return parse_amount(raw) if raw else 0.0
 
         def refresh_money(_e=None):
             try:
@@ -2149,7 +2152,7 @@ def main(page: ft.Page):
             raw_sal = (salary_in.value or "").strip().replace(",", ".")
             if raw_sal:
                 try:
-                    sv = float(raw_sal)
+                    sv = parse_amount(raw_sal)
                     if sv < 0:
                         raise ValueError
                     data_mgr.set_salary(sv)
@@ -2169,7 +2172,7 @@ def main(page: ft.Page):
                     hours_in.error = None
                 else:
                     try:
-                        hv = float(raw_h)
+                        hv = parse_amount(raw_h)
                         if hv <= 0 or hv > 744:
                             raise ValueError
                         data_mgr.set_work_hours(hv)
@@ -2184,7 +2187,7 @@ def main(page: ft.Page):
                 data_mgr.set_want_limit(0.0)
             else:
                 try:
-                    wv = float(raw_w)
+                    wv = parse_amount(raw_w)
                     if wv < 0:
                         raise ValueError
                     data_mgr.set_want_limit(wv)
@@ -2259,7 +2262,7 @@ def main(page: ft.Page):
         def save_extra(e):
             raw_a = (amt_in.value or "").strip().replace(",", ".")
             try:
-                val = float(raw_a)
+                val = parse_amount(raw_a)
                 if val <= 0:
                     raise ValueError
             except ValueError:
@@ -4265,7 +4268,7 @@ def main(page: ft.Page):
 
         def add_quick_amount(delta: float):
             try:
-                cur_val = float((amt_in.value or "0").replace(",", ".").strip() or "0")
+                cur_val = parse_amount((amt_in.value or "0").replace(",", ".").strip() or "0")
             except ValueError:
                 cur_val = 0.0
             amt_in.value = f"{cur_val + delta:g}"
@@ -4295,7 +4298,7 @@ def main(page: ft.Page):
         def on_submit(e):
             raw_amt = (amt_in.value or "").replace(",", ".").strip()
             try:
-                val = round(float(raw_amt), 2)
+                val = round(parse_amount(raw_amt), 2)
                 if val <= 0:
                     raise ValueError
             except ValueError:
@@ -4385,7 +4388,7 @@ def main(page: ft.Page):
                 refresh_all()
                 return
             try:
-                val = round(float(raw), 2)
+                val = round(parse_amount(raw), 2)
                 if val < 0:
                     raise ValueError
             except ValueError:
@@ -4463,15 +4466,15 @@ def main(page: ft.Page):
         def apply_custom(e):
             nonlocal savings_custom_monthly
             try:
-                m_val = max(0.0, round(float((monthly_in.value or "0").replace(",", ".").strip() or "0"), 2))
+                m_val = max(0.0, round(parse_amount((monthly_in.value or "0").replace(",", ".").strip() or "0"), 2))
             except ValueError:
                 m_val = default_monthly
             try:
-                ex_val = max(0.0, round(float((boost_in.value or "0").replace(",", ".").strip() or "0"), 2))
+                ex_val = max(0.0, round(parse_amount((boost_in.value or "0").replace(",", ".").strip() or "0"), 2))
             except ValueError:
                 ex_val = data_mgr.savings_proj_extra
             try:
-                apy_val = max(0.0, min(50.0, round(float((apy_in.value or "0").replace(",", ".").strip() or "0"), 2)))
+                apy_val = max(0.0, min(50.0, round(parse_amount((apy_in.value or "0").replace(",", ".").strip() or "0"), 2)))
             except ValueError:
                 apy_val = data_mgr.savings_apy
             savings_custom_monthly = m_val
@@ -6024,9 +6027,9 @@ def main(page: ft.Page):
         )
         comment_in = ft.TextField(label=t("csv_comment"), hint_text=t("ph_comment"), value=initial.get("comment", ""), dense=True)
 
-        def save(e):
+        async def save(e):
             try:
-                price = float((price_in.value or "").replace(",", "."))
+                price = parse_amount((price_in.value or "").replace(",", "."))
                 if price <= 0:
                     raise ValueError
             except (ValueError, TypeError):
@@ -6052,14 +6055,6 @@ def main(page: ft.Page):
             sel_type = list(type_seg.selected)[0] if type_seg.selected else "Everyday Expense"
             sel_nec = list(nec_seg.selected)[0] if nec_seg.selected else "Essential"
             foreign = "" if is_edit or (cur_dd.value or fx.iso_code(cur)) == fx.iso_code(cur) else (cur_dd.value or "")
-            orig_amount = price
-            if foreign:
-                converted = data_mgr.convert_to_main(price, foreign)
-                if converted is None:
-                    price_in.error = t("fx_unavailable")
-                    page.update()
-                    return
-                price = converted
             entry_data = {
                 "date": d_val,
                 "description": desc,
@@ -6070,8 +6065,11 @@ def main(page: ft.Page):
                 "comment": (comment_in.value or "").strip(),
             }
             if foreign:
-                entry_data["orig_currency"] = foreign
-                entry_data["orig_amount"] = orig_amount
+                converted = await convert_foreign(page, data_mgr, t, show_toast, price, foreign)
+                if converted is None:
+                    return
+                entry_data.update(converted)
+                price = converted["price"]
             page.pop_dialog()
 
             if is_edit and edit_item is not None:
@@ -6109,7 +6107,7 @@ def main(page: ft.Page):
                 page.update()
                 return
             try:
-                price = float((price_in.value or "").replace(",", "."))
+                price = parse_amount((price_in.value or "").replace(",", "."))
                 if price <= 0:
                     raise ValueError
             except (ValueError, TypeError):
@@ -6129,7 +6127,7 @@ def main(page: ft.Page):
                 return
             raw_p = (price_in.value or "").strip().replace(",", ".")
             try:
-                price = 0.0 if not raw_p else float(raw_p)
+                price = 0.0 if not raw_p else parse_amount(raw_p)
                 if price < 0:
                     raise ValueError
             except ValueError:
@@ -6243,7 +6241,7 @@ def main(page: ft.Page):
             desc_in.error = None
 
             try:
-                price = float((price_in.value or "").replace(",", "."))
+                price = parse_amount((price_in.value or "").replace(",", "."))
                 if price <= 0:
                     raise ValueError
             except (ValueError, TypeError):
@@ -6593,7 +6591,7 @@ def main(page: ft.Page):
                 page.update()
                 return
             try:
-                price = float((price_in.value or "").replace(",", "."))
+                price = parse_amount((price_in.value or "").replace(",", "."))
                 if price <= 0:
                     raise ValueError
             except (ValueError, TypeError):
@@ -6651,7 +6649,7 @@ def main(page: ft.Page):
                 page.update()
                 return
             try:
-                price = float((price_in.value or "").replace(",", "."))
+                price = parse_amount((price_in.value or "").replace(",", "."))
                 if price <= 0:
                     raise ValueError
             except (ValueError, TypeError):
@@ -6767,7 +6765,7 @@ def main(page: ft.Page):
                 return
             raw_p = (price_in.value or "").strip().replace(",", ".")
             try:
-                price = 0.0 if not raw_p else float(raw_p)
+                price = 0.0 if not raw_p else parse_amount(raw_p)
                 if price < 0:
                     raise ValueError
             except ValueError:
@@ -7108,12 +7106,14 @@ def main(page: ft.Page):
                         ),
                     ),
                     ft.Text(t("settings_sec_prefs"), size=13, weight=ft.FontWeight.BOLD, color=p["primary"]),
-                    ft.Dropdown(label=t("settings_lbl_currency"), value=data_mgr.currency, options=[ft.DropdownOption(key=c, text=c) for c in CURRENCIES], on_select=on_curr),
+                    ft.Dropdown(label=t("settings_lbl_currency"), value=data_mgr.currency, disabled=data_mgr.has_financial_records(), options=[ft.DropdownOption(key=c, text=c) for c in CURRENCIES], on_select=on_curr),
                     ft.Dropdown(label=t("settings_lbl_lang"), value=data_mgr.language, options=[ft.DropdownOption(key=code, text=label) for code, label in LANGUAGE_LABELS.items()], on_select=on_lang),
                     scale_card,
                     ft.Divider(height=10, color=p["border"]),
                     ft.Text(t("settings_sec_theme"), size=13, weight=ft.FontWeight.BOLD, color=p["primary"]),
                     ft.ResponsiveRow(swatch_tiles, spacing=8, run_spacing=8),
+                    ft.Divider(height=10, color=p["border"]),
+                    build_backup_section(page, data_mgr, t, refresh_all, mobile=True),
                     ft.Divider(height=10, color=p["border"]),
                     build_update_section(page, p, t, mobile=True),
                 ],
@@ -7205,7 +7205,7 @@ def main(page: ft.Page):
             cleaned = str(raw or "").strip().replace(" ", "").replace("\u00a0", "").replace(",", ".")
             if not cleaned:
                 return 0.0
-            val = float(cleaned)
+            val = parse_amount(cleaned)
             if val < 0:
                 raise ValueError
             return round(val, 2)
@@ -7608,6 +7608,11 @@ def main(page: ft.Page):
     page.on_platform_brightness_change = on_brightness_change
 
     # Mount & render
+    if data_mgr.damaged:
+        mount_main_shell()
+        attach(page, data_mgr, t, show_toast, refresh_all)
+        return
+    attach(page, data_mgr, t, show_toast, refresh_all)
     if not data_mgr.onboarding_completed:
         open_onboarding_screen()
     else:

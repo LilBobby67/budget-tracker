@@ -13,7 +13,7 @@ to-do list with dated payments ("Upcoming Dues") and a calendar, EN/ET/RU, in-ap
 
 ## Run from source
 ```
-pip install -r requirements.txt     # flet
+pip install -r requirements-desktop.txt
 python main.py                      # picks the UI by platform; --mobile / --desktop to force one
 ```
 
@@ -25,6 +25,9 @@ python main.py                      # picks the UI by platform; --mobile / --des
 | `budget_desktop_ui.py`, `flet_app.py` | The two UIs. Layout and event wiring only. |
 | `charts.py` | Canvas chart builders + colour helpers (pure functions: data in, shapes out). |
 | `win32_titlebar.py` | Windows title-bar tinting. |
+| `storage.py` | Amount validation, file locking, all-or-nothing writes. |
+| `data_ui.py` | Shared recovery, backup/restore and old-rate dialogs. |
+| `ed25519.py` | Verifies the publisher signature on updates. |
 | `updater.py`, `update_ui.py` | GitHub Releases updater (logic) and its Settings block (UI). |
 | `app_version.py` | Version string; the release workflow rewrites it from the git tag. |
 | `archive_tkinter/` | Retired CustomTkinter app, kept for reference only. |
@@ -53,6 +56,23 @@ git tag v1.4.0 && git push origin v1.4.0
 Apps update themselves from *Settings -> Check for updates*. Android signing uses the repository secrets
 `ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_PASSWORD`, `ANDROID_KEY_ALIAS` (keep a backup of the keystore!).
 
+Dependencies are pinned in `constraints.txt`; every requirements file resolves against it
+(`requirements.txt` stays minimal because the APK build reads it). The release audits those pins.
+
+### One-time: update signing key
+The Windows app installs an update only if its checksum file is signed by the publisher.
+1. `python tools/make_update_key.py <path outside the repo>\update_key.pem`
+2. Put the printed value into `PUBLIC_KEY` in `updater.py` and commit it.
+3. Save the `.pem` contents as the repository secret `UPDATE_SIGNING_KEY`, and keep an offline backup.
+
+Until this is done the release workflow fails at "Sign checksums". Versions released before signing
+update normally to the first signed release.
+
+## Backups and damaged files
+*Settings -> Backup & restore* saves everything to a file you choose. The app also keeps rolling snapshots
+in `backups/`. A data file that cannot be read is never overwritten: the app offers to restore the latest
+snapshot and keeps the damaged copy as `*.corrupt-<time>`.
+
 ## Where your data lives
 PC exe: next to the exe (or `~/BudgetTrackerData` if that folder is read-only). Android: the app's private storage.
 Updating replaces only the program, never the data.
@@ -61,5 +81,5 @@ Updating replaces only the program, never the data.
 The add-entry form has a currency dropdown (default = main currency, set in Settings). Pick another currency,
 type the amount in it, and the entry is stored converted to the main currency (original amount shown beside it).
 Rates come from exchangerate-api.com: put your key in `API.env` as `EXCHANGE_API_KEY=...` next to the program
-(or set that environment variable). `API.env` is git-ignored — never commit it. Without a key the free
+(or set that environment variable). Releases contain no key. `API.env` is git-ignored — never commit it. Without a key the free
 keyless endpoint is used; rates are cached in `fx_rates.json` for offline use.

@@ -1,0 +1,6 @@
+# Building the Windows exe.
+-c constraints.txt
+-r requirements-desktop.txt
+flet-cli
+pyinstaller
+pillow

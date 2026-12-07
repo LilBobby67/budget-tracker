@@ -1,0 +1,4 @@
+# Running the PC app from source.
+-c constraints.txt
+-r requirements.txt
+flet-desktop

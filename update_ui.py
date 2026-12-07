@@ -102,7 +102,9 @@ def build_update_section(
             _set(t("upd_downloading"), p["muted"])
             _set_actions()
             new_exe = os.path.join(os.path.dirname(updater.current_exe_path()), updater.EXE_ASSET + ".new")
-            sha = await asyncio.to_thread(updater.fetch_expected_sha256, info["sums_url"], updater.EXE_ASSET)
+            sha = await asyncio.to_thread(
+                updater.fetch_expected_sha256, info["sums_url"], updater.EXE_ASSET, info["sig_url"], info["version"]
+            )
             await asyncio.to_thread(updater.download_verified, info["exe_url"], new_exe, sha)
             _set(t("upd_restarting"), p["success"])
             updater.launch_windows_swap(new_exe)

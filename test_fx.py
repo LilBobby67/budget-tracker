@@ -27,7 +27,7 @@ def test_cache_used_offline(tmp_path, monkeypatch):
 def test_foreign_entry_roundtrip(tmp_path, monkeypatch):
     from budget_data_manager import BudgetDataManager
     m = BudgetDataManager(base_dir=str(tmp_path))
-    monkeypatch.setattr(fx, "get_rates", lambda base, d, **k: {"USD": 2.0})
+    monkeypatch.setattr(fx, "_fetch", lambda base, key, **k: {"USD": 2.0})
     assert m.convert_to_main(10, "$") == 5.0
     e = m.add_entry({"description": "x", "price": 5.0, "orig_currency": "$", "orig_amount": 10})
     m2 = BudgetDataManager(base_dir=str(tmp_path))

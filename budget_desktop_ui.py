@@ -31,6 +31,8 @@ from charts import (
     with_alpha,
 )
 from update_ui import build_update_section
+from data_ui import attach, build_backup_section, convert_foreign
+from storage import parse_amount
 from win32_titlebar import apply_win32_dwm_titlebar, find_flet_windows_hwnd
 
 from budget_data_manager import (
@@ -2121,7 +2123,7 @@ def main(page: ft.Page):
         need_btn.on_click = None if vm else (lambda _e: set_tx_nec("Essential"))
         want_btn.on_click = None if vm else (lambda _e: set_tx_nec("Unnecessary"))
 
-        def on_submit_tx(_e=None):
+        async def on_submit_tx(_e=None):
             if vm:
                 return
             desc = (state["tx_desc"] or "").strip()
@@ -2129,7 +2131,7 @@ def main(page: ft.Page):
                 show_alert(t("dlg_missing_desc_title"), t("dlg_missing_desc_entry"))
                 return
             try:
-                price = round(float(str(state["tx_price"]).replace(",", ".").strip()), 2)
+                price = round(parse_amount(str(state["tx_price"]).replace(",", ".").strip()), 2)
                 if price < 0:
                     raise ValueError
             except ValueError:
@@ -2140,13 +2142,6 @@ def main(page: ft.Page):
                 show_alert(t("dlg_invalid_date_title"), t("dlg_invalid_date_msg"))
                 return
             foreign = state["tx_cur"] if state["editing_entry_id"] is None and state["tx_cur"] in fx.ENTRY_CURRENCIES and state["tx_cur"] != fx.iso_code(data_mgr.currency) else ""
-            orig_amount = price
-            if foreign:
-                converted = data_mgr.convert_to_main(price, foreign)
-                if converted is None:
-                    show_alert(t("dlg_invalid_price_title"), t("fx_unavailable"))
-                    return
-                price = converted
             entry_data = {
                 "description": desc,
                 "price": price,
@@ -2157,8 +2152,11 @@ def main(page: ft.Page):
                 "comment": (state["tx_comment"] or "").strip(),
             }
             if foreign:
-                entry_data["orig_currency"] = foreign
-                entry_data["orig_amount"] = orig_amount
+                converted = await convert_foreign(page, data_mgr, t, show_toast, price, foreign)
+                if converted is None:
+                    return
+                entry_data.update(converted)
+                price = converted["price"]
             edit_id = state["editing_entry_id"]
             if edit_id is None and entry_data["necessity"] == "Unnecessary" and data_mgr.mindful_check and price > 0:
                 open_mindful_pause_dialog(entry_data)
@@ -2178,7 +2176,7 @@ def main(page: ft.Page):
                 show_alert(t("dlg_missing_desc_title"), t("dlg_missing_desc_wish"))
                 return
             try:
-                price = round(float(str(state["tx_price"]).replace(",", ".").strip()), 2)
+                price = round(parse_amount(str(state["tx_price"]).replace(",", ".").strip()), 2)
                 if price <= 0:
                     raise ValueError
             except ValueError:
@@ -2199,7 +2197,7 @@ def main(page: ft.Page):
                 show_alert(t("dlg_missing_desc_title"), t("dlg_missing_desc_preset"))
                 return
             try:
-                price = round(float(str(state["tx_price"] or "0").replace(",", ".").strip()), 2)
+                price = round(parse_amount(str(state["tx_price"] or "0").replace(",", ".").strip()), 2)
                 if price < 0:
                     price = 0.0
             except ValueError:
@@ -3009,7 +3007,7 @@ def main(page: ft.Page):
             if vm:
                 return
             try:
-                amt = round(float(str(state["xi_amount"]).replace(",", ".").strip()), 2)
+                amt = round(parse_amount(str(state["xi_amount"]).replace(",", ".").strip()), 2)
                 if amt <= 0:
                     raise ValueError
             except ValueError:
@@ -3229,7 +3227,7 @@ def main(page: ft.Page):
                 show_alert(t("dlg_missing_bill_title"), t("dlg_missing_bill_msg"))
                 return
             try:
-                price = round(float(str(state["rec_price"]).replace(",", ".").strip()), 2)
+                price = round(parse_amount(str(state["rec_price"]).replace(",", ".").strip()), 2)
                 if price <= 0:
                     raise ValueError
             except ValueError:
@@ -3516,7 +3514,7 @@ def main(page: ft.Page):
                 show_toast(t("toast_cap_cleared"), kind="info")
                 return
             try:
-                v = round(float(raw), 2)
+                v = round(parse_amount(raw), 2)
                 if v < 0:
                     raise ValueError
             except ValueError:
@@ -3649,7 +3647,7 @@ def main(page: ft.Page):
                 show_alert(t("dlg_missing_desc_title"), t("dlg_missing_desc_wish"))
                 return None
             try:
-                pr_v = round(float(str(state["wish_price"]).replace(",", ".").strip()), 2)
+                pr_v = round(parse_amount(str(state["wish_price"]).replace(",", ".").strip()), 2)
                 if pr_v <= 0:
                     raise ValueError
             except ValueError:
@@ -4106,7 +4104,7 @@ def main(page: ft.Page):
             if vm:
                 return
             try:
-                amt = round(float(str(state["sav_amount"]).replace(",", ".").strip()), 2)
+                amt = round(parse_amount(str(state["sav_amount"]).replace(",", ".").strip()), 2)
                 if amt <= 0:
                     raise ValueError
             except ValueError:
@@ -4249,7 +4247,7 @@ def main(page: ft.Page):
             if vm:
                 return
             try:
-                g = round(float((goal_tf.value or "0").replace(",", ".").strip()), 2)
+                g = round(parse_amount((goal_tf.value or "0").replace(",", ".").strip()), 2)
                 if g < 0:
                     raise ValueError
             except ValueError:
@@ -4483,16 +4481,16 @@ def main(page: ft.Page):
 
         def _apply_proj(_e=None):
             try:
-                mv = max(0.0, round(float((m_tf.value or "0").replace(",", ".").strip()), 2))
+                mv = max(0.0, round(parse_amount((m_tf.value or "0").replace(",", ".").strip()), 2))
                 state["sav_custom_monthly"] = mv
             except ValueError:
                 pass
             try:
-                ev = max(0.0, round(float((ex_tf.value or "0").replace(",", ".").strip()), 2))
+                ev = max(0.0, round(parse_amount((ex_tf.value or "0").replace(",", ".").strip()), 2))
             except ValueError:
                 ev = data_mgr.savings_proj_extra
             try:
-                av = max(0.0, min(50.0, round(float((apy_tf.value or "0").replace(",", ".").strip()), 2)))
+                av = max(0.0, min(50.0, round(parse_amount((apy_tf.value or "0").replace(",", ".").strip()), 2)))
             except ValueError:
                 av = data_mgr.savings_apy
             data_mgr.set_savings_projection_prefs(apy=av, extra=ev)
@@ -5116,7 +5114,7 @@ def main(page: ft.Page):
             dsc = dsc or lbl
             raw_p = (price_tf.value or "").strip().replace(",", ".")
             try:
-                pv = round(float(raw_p), 2) if raw_p else 0.0
+                pv = round(parse_amount(raw_p), 2) if raw_p else 0.0
                 if pv < 0:
                     raise ValueError
             except ValueError:
@@ -5394,7 +5392,7 @@ def main(page: ft.Page):
             if vm:
                 return
             try:
-                sv = round(float((sal_tf.value or "0").replace(",", ".").strip()), 2)
+                sv = round(parse_amount((sal_tf.value or "0").replace(",", ".").strip()), 2)
                 if sv <= 0:
                     raise ValueError
             except ValueError:
@@ -5403,7 +5401,7 @@ def main(page: ft.Page):
             data_mgr.set_salary(sv)
             if data_mgr.work_hours_mode == "manual":
                 try:
-                    hv = float((wh_tf.value or "").replace(",", ".").strip())
+                    hv = parse_amount((wh_tf.value or "").replace(",", ".").strip())
                     if hv <= 0:
                         raise ValueError
                 except ValueError:
@@ -5448,7 +5446,8 @@ def main(page: ft.Page):
             options=[ft.DropdownOption(key=c, text=c) for c in CURRENCIES],
             value=cur,
             label=t("settings_lbl_currency"),
-            disabled=vm,
+            disabled=vm or data_mgr.has_financial_records(),
+            tooltip=t("cur_locked_hint") if data_mgr.has_financial_records() else None,
             width=sc(110),
             on_select=lambda e: (data_mgr.set_currency(e.control.value), _reopen_settings(), show_toast(t("toast_currency_set", cur=e.control.value), kind="info")) if e.control.value else None,
         )
@@ -5646,6 +5645,8 @@ def main(page: ft.Page):
                 spacing=8,
             ),
             ft.Divider(height=1, color=p["border"]),
+            build_backup_section(page, data_mgr, t, render_all, mobile=False, fs=fsc),
+            ft.Divider(height=1, color=p["border"]),
             build_update_section(page, p, t, mobile=False, fs=fsc),
         ])
 
@@ -5702,11 +5703,11 @@ def main(page: ft.Page):
                 days = max(1, (end_dt - today).days + 1)
                 p_lbl = format_period_label(today, end_dt, lang, compact=True)
                 try:
-                    rv = max(0.0, float((ob_state["rem"] or "0").replace(",", ".").strip() or 0.0))
+                    rv = max(0.0, parse_amount((ob_state["rem"] or "0").replace(",", ".").strip() or 0.0))
                 except ValueError:
                     rv = 0.0
                 try:
-                    sv = max(0.0, float((ob_state["sal"] or "0").replace(",", ".").strip() or 0.0))
+                    sv = max(0.0, parse_amount((ob_state["sal"] or "0").replace(",", ".").strip() or 0.0))
                 except ValueError:
                     sv = 0.0
                 if rv > 0:
@@ -5752,9 +5753,9 @@ def main(page: ft.Page):
 
             def _do_start(_e):
                 try:
-                    rv = round(float((rem_tf.value or "0").replace(",", ".").strip() or 0.0), 2)
-                    sv = round(float((sal_tf.value or "0").replace(",", ".").strip() or 0.0), 2)
-                    sav_v = round(float((sav_tf.value or "0").replace(",", ".").strip() or 0.0), 2)
+                    rv = round(parse_amount((rem_tf.value or "0").replace(",", ".").strip() or 0.0), 2)
+                    sv = round(parse_amount((sal_tf.value or "0").replace(",", ".").strip() or 0.0), 2)
+                    sav_v = round(parse_amount((sav_tf.value or "0").replace(",", ".").strip() or 0.0), 2)
                     if rv < 0 or sv < 0 or sav_v < 0:
                         raise ValueError
                 except ValueError:
@@ -5849,7 +5850,7 @@ def main(page: ft.Page):
         raw = (raw or "").replace(",", ".").strip()
         if not raw:
             return 0.0
-        return float(raw)
+        return parse_amount(raw)
 
     def load_todo_for_edit(task: Dict[str, Any]):
         if data_mgr.view_mode:
@@ -6338,6 +6339,12 @@ def main(page: ft.Page):
                 page.update()
 
     def render_data_change():
+        if data_mgr.rollover_notice:  # payday passed while the app was open
+            old_m, new_m = data_mgr.rollover_notice
+            data_mgr.rollover_notice = None
+            render_all()
+            show_toast(t("dlg_new_month_title") + f": {old_m} → {new_m}", kind="info", duration_sec=5.0)
+            return
         state["data_version"] += 1
         s = data_mgr.compute_summary()
         render_sidebar(summary=s)
@@ -6512,6 +6519,9 @@ def main(page: ft.Page):
 
 
     # Startup notices / onboarding
+    attach(page, data_mgr, t, show_toast, render_all)
+    if data_mgr.damaged:
+        return
     if not data_mgr.onboarding_completed:
         open_onboarding_dialog()
     elif data_mgr.rollover_notice:

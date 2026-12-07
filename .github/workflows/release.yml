@@ -13,6 +13,8 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0   # the upgrade check needs the previous tag
       - uses: actions/setup-python@v5
         with:
           python-version: "3.13"
@@ -22,19 +24,18 @@ jobs:
           VER="${GITHUB_REF_NAME#v}"
           sed -i "s/^APP_VERSION = .*/APP_VERSION = \"$VER\"/" app_version.py
           cat app_version.py
-      - name: Embed exchange-rate key (from secret, not in repo)
-        shell: bash
-        env:
-          EXCHANGE_API_KEY: ${{ secrets.EXCHANGE_API_KEY }}
-        run: |
-          if [ -n "$EXCHANGE_API_KEY" ]; then printf 'KEY = "%s"\n' "$EXCHANGE_API_KEY" > fx_key.py; fi
       - name: Install
-        run: pip install flet==1.1.4 flet-cli==1.1.4 flet-desktop==1.1.4 pyinstaller==6.22.3 pillow pytest
+        run: pip install -r requirements-build.txt -r requirements-dev.txt
+      - name: Audit release dependencies
+        run: pip-audit -r constraints.txt --no-deps
       - name: Tests
         run: python -m pytest -q
       - name: Build EXE
         shell: pwsh
         run: ./tools/build_windows_exe.ps1
+      - name: Packaged install, reopen and upgrade check
+        shell: pwsh
+        run: ./tools/upgrade_smoke.ps1
       - uses: actions/upload-artifact@v4
         with:
           name: exe
@@ -56,13 +57,7 @@ jobs:
           VER="${GITHUB_REF_NAME#v}"
           sed -i "s/^APP_VERSION = .*/APP_VERSION = \"$VER\"/" app_version.py
           echo "VER=$VER" >> "$GITHUB_ENV"
-      - name: Embed exchange-rate key (from secret, not in repo)
-        shell: bash
-        env:
-          EXCHANGE_API_KEY: ${{ secrets.EXCHANGE_API_KEY }}
-        run: |
-          if [ -n "$EXCHANGE_API_KEY" ]; then printf 'KEY = "%s"\n' "$EXCHANGE_API_KEY" > fx_key.py; fi
-      - run: pip install flet==1.1.4 flet-cli==1.1.4
+      - run: pip install -c constraints.txt flet flet-cli
       - name: Decode signing key
         run: echo "${{ secrets.ANDROID_KEYSTORE_BASE64 }}" | base64 -d > "$RUNNER_TEMP/release.jks"
       - name: Build APK
@@ -77,7 +72,7 @@ jobs:
             --android-signing-key-password "${{ secrets.ANDROID_KEY_PASSWORD }}" \
             --android-signing-key-alias "${{ secrets.ANDROID_KEY_ALIAS }}" \
             --exclude archive_tkinter --exclude tools --exclude .github --exclude exe_build \
-            --exclude "test_*.py" --exclude budget_desktop_ui.py --exclude win32_titlebar.py
+            --exclude "test_*.py" --exclude API.env --exclude docs --exclude budget_desktop_ui.py --exclude win32_titlebar.py
           ls -la build/apk
           cp build/apk/*.apk BudgetTracker.apk
       - uses: actions/upload-artifact@v4
@@ -85,20 +80,61 @@ jobs:
           name: apk
           path: BudgetTracker.apk
 
-  release:
-    needs: [windows, android]
+  android-smoke:
+    needs: [android]
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: apk
+          path: out
+      - name: Fetch the previously published APK
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh release download --pattern BudgetTracker.apk --dir previous || echo "No previous release"
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          arch: x86_64
+          script: bash tools/android_smoke.sh out/BudgetTracker.apk previous/BudgetTracker.apk
+
+  release:
+    needs: [windows, android, android-smoke]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
       - uses: actions/download-artifact@v4
         with:
           path: out
           merge-multiple: true
       - name: Checksums
         working-directory: out
-        run: sha256sum BudgetTracker.exe BudgetTracker.apk > SHA256SUMS.txt && cat SHA256SUMS.txt
+        run: |
+          { echo "# version ${GITHUB_REF_NAME#v}"; sha256sum BudgetTracker.exe BudgetTracker.apk; } > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+      - name: Sign checksums
+        env:
+          UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
+        run: |
+          if [ -z "$UPDATE_SIGNING_KEY" ]; then echo "::error::Secret UPDATE_SIGNING_KEY is not set (see README)"; exit 1; fi
+          umask 077
+          printf '%s\n' "$UPDATE_SIGNING_KEY" > "$RUNNER_TEMP/update_key.pem"
+          openssl pkeyutl -sign -rawin -inkey "$RUNNER_TEMP/update_key.pem" -in out/SHA256SUMS.txt -out out/SHA256SUMS.txt.sig
+          rm "$RUNNER_TEMP/update_key.pem"
+          # The app must accept this signature with the key it ships with.
+          python -c "import updater; updater.verify_manifest(open('out/SHA256SUMS.txt','rb').read(), open('out/SHA256SUMS.txt.sig','rb').read(), '${GITHUB_REF_NAME#v}')"
       - name: Publish release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          gh release create "$GITHUB_REF_NAME" out/BudgetTracker.exe out/BudgetTracker.apk out/SHA256SUMS.txt \
+          gh release create "$GITHUB_REF_NAME" out/BudgetTracker.exe out/BudgetTracker.apk out/SHA256SUMS.txt out/SHA256SUMS.txt.sig \
             --repo "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" --generate-notes

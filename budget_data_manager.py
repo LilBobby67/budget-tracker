@@ -8,15 +8,19 @@ daily budget & work-hours math, and analytics across both PC (Desktop) and Mobil
 import calendar
 import copy
 import csv
+import functools
+import uuid
 from datetime import date, datetime, timedelta
 from functools import lru_cache
 import json
 import os
 import re
 import shutil
+import tempfile
 import sys
 from typing import Any, Dict, List, Optional, Tuple, Union
 
+from storage import BudgetError, DamagedFile, Store, parse_amount, parse_document, write_atomic
 from translations import (
     INCOME_TAGS,
     canon_income_tag,
@@ -1315,7 +1319,9 @@ def period_base_salary(data: Dict[str, Any], fallback: float = 0.0) -> float:
     except (TypeError, ValueError):
         base_salary = None
 
-    if base_salary is not None:
+    if data.get("salary_excludes_carryover"):
+        pass
+    elif base_salary is not None:
         if carryover > 0 and abs(salary - base_salary - carryover) < 0.01:
             salary = base_salary
     elif carryover > 0:
@@ -1339,10 +1345,8 @@ def _load_period_file_cached(fpath: str) -> Optional[Dict[str, Any]]:
         return cached[2]
     try:
         with open(fpath, "r", encoding="utf-8") as f:
-            loaded = json.load(f)
-    except (OSError, json.JSONDecodeError, ValueError):
-        return None
-    if not isinstance(loaded, dict):
+            loaded = parse_document(f.read())
+    except (OSError, ValueError, TypeError):
         return None
     if len(_YEAR_PERIOD_FILE_CACHE) >= _YEAR_PERIOD_CACHE_MAX:
         _YEAR_PERIOD_FILE_CACHE.clear()
@@ -1586,6 +1590,69 @@ def compute_year_analytics(
 # BudgetDataManager
 # ---------------------------------------------------------------------------
 
+BACKUP_FORMAT = "budget-tracker-backup"
+
+
+def _money(value: Any) -> float:
+    return round(parse_amount(value), 2)
+
+
+def _csv_text(value: Any) -> str:
+    """Stop spreadsheet apps from running user text as a formula."""
+    text = str(value if value is not None else "")
+    if text.startswith(("\t", "\r", "\n")) or text.lstrip().startswith(("=", "+", "-", "@")):
+        return "'" + text
+    return text
+
+
+def _transaction(rollover: str = ""):
+    """Run a mutation as one locked, all-or-nothing write.
+
+    rollover="continue": move to the new pay period first if payday has passed.
+    rollover="abort": same, but refuse the action because its record ids belong to the old period.
+    """
+
+    def wrap(fn):
+        @functools.wraps(fn)
+        def run(self, *args, **kwargs):
+            if self.store.staged is not None:  # nested inside another mutation
+                return fn(self, *args, **kwargs)
+            try:
+                if rollover and self._rollover_due():
+                    self.rollover_notice = self.check_month_rollover()
+                    if rollover == "abort":
+                        raise BudgetError("period_rolled")
+                with self.store.lock():
+                    self.store.recover()
+                    if self.damaged:
+                        raise BudgetError("damaged")
+                    watched = (self.config_path, self.get_month_file_path(self.current_month))
+                    if any(self.store.changed_on_disk(p) for p in watched):
+                        raise BudgetError("stale")
+                    before = copy.deepcopy(
+                        {k: v for k, v in self.__dict__.items() if k not in ("store", "error_listener")}
+                    )
+                    self.store.begin()
+                    try:
+                        result = fn(self, *args, **kwargs)
+                        self._commit()
+                    except BaseException:
+                        self.store.abort()
+                        self.__dict__.update(before)
+                        raise
+                    return result
+            except DamagedFile as err:
+                self.damaged = [err.path]
+                raise self._report(BudgetError("damaged"))
+            except BudgetError as err:
+                if err.code == "stale":
+                    self.reload()  # outside the lock: reloading takes it again
+                raise self._report(err)
+
+        return run
+
+    return wrap
+
 class BudgetDataManager:
     def __init__(self, base_dir: Optional[str] = None, is_mobile: bool = False):
         self.base_dir = base_dir if base_dir is not None else resolve_storage_dir(is_mobile=is_mobile)
@@ -1595,6 +1662,11 @@ class BudgetDataManager:
         os.makedirs(self.backup_dir, exist_ok=True)
         self._months_list_cache: Optional[Tuple[int, str, List[str]]] = None
         self._backup_stems_ready: set = set()
+        self.store = Store(self.base_dir)
+        self.error_listener = None
+        self.damaged: List[str] = []  # blocks all saving
+        self.unreadable: List[str] = []  # damaged past periods: only that period is unavailable
+        self.backup_failed: bool = False
 
         # Global Config State
         self.default_salary: float = 0.0
@@ -1651,7 +1723,38 @@ class BudgetDataManager:
         self.dismissed_recurring_ids: List[int] = []
         self.rollover_notice: Optional[Tuple[str, str]] = None
 
-        self._init_storage_and_load()
+        self._load_all()
+
+    def _load_all(self) -> None:
+        with self.store.lock():
+            self.store.recover()
+            self.damaged = []
+            self.store.begin()
+            try:
+                self._init_storage_and_load()
+            except DamagedFile as err:
+                self.damaged.append(err.path)
+            except BaseException:
+                self.store.abort()
+                raise
+            if self.damaged:
+                self.store.abort()  # never write on top of a file we could not read
+            else:
+                self._commit()
+
+    def reload(self) -> None:
+        """Drop in-memory state and read everything from disk again."""
+        listener = self.error_listener
+        self.__init__(self.base_dir)
+        self.error_listener = listener
+
+    def _report(self, err: BudgetError) -> BudgetError:
+        if err.args[0] == err.code:
+            err.args = (tr(self.language, "err_" + err.code),)
+        if self.error_listener is not None and not getattr(err, "reported", False):
+            err.reported = True
+            self.error_listener(err)
+        return err
 
     @property
     def config_path(self) -> str:
@@ -1677,18 +1780,16 @@ class BudgetDataManager:
         if key in self._period_bounds_cache:
             return self._period_bounds_cache[key]
         path = self.get_month_file_path(key)
-        if os.path.exists(path):
-            try:
-                with open(path, "r", encoding="utf-8") as f:
-                    data = json.load(f)
-                if isinstance(data, dict):
-                    s = parse_iso_date(str(data.get("period_start", "")))
-                    e = parse_iso_date(str(data.get("period_end", "")))
-                    if s is not None and e is not None:
-                        self._period_bounds_cache[key] = (s, e)
-                        return s, e
-            except (json.JSONDecodeError, OSError):
-                pass
+        try:
+            data = self.store.read(path)
+        except DamagedFile:
+            data = None
+        if data is not None:
+            s = parse_iso_date(str(data.get("period_start", "")))
+            e = parse_iso_date(str(data.get("period_end", "")))
+            if s is not None and e is not None:
+                self._period_bounds_cache[key] = (s, e)
+                return s, e
         bounds = month_bounds(key)
         self._period_bounds_cache[key] = bounds
         return bounds
@@ -1762,52 +1863,148 @@ class BudgetDataManager:
                 pass
 
     def _write_json(self, path: str, payload: Dict[str, Any], create_backup: bool = True):
-        serialized = json.dumps(payload, indent=2, ensure_ascii=False)
-        stem = os.path.splitext(os.path.basename(path))[0]
-        if create_backup and stem not in self._backup_stems_ready and os.path.exists(path):
-            try:
-                if os.path.getsize(path) > 0:
-                    prefix = f"{stem}_"
-                    has_existing = os.path.isdir(self.backup_dir) and any(
-                        f.startswith(prefix) and f.endswith(".json")
-                        for f in os.listdir(self.backup_dir)
-                    )
-                    if not has_existing:
-                        shutil.copy2(path, self._next_backup_path(stem))
-                    self._backup_stems_ready.add(stem)
-            except OSError:
-                pass
+        serialized = json.dumps(payload, indent=2, ensure_ascii=False, allow_nan=False)
+        if self.store.staged is not None:
+            self.store.staged[path] = serialized
+            return
+        self.store.begin()
+        self.store.staged[path] = serialized
+        self._commit()
 
-        os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
-        tmp_path = f"{path}.tmp.{os.getpid()}"
-        try:
-            with open(tmp_path, "w", encoding="utf-8") as f:
-                f.write(serialized)
-                f.flush()
-                try:
-                    os.fsync(f.fileno())
-                except OSError:
-                    pass
-            os.replace(tmp_path, path)
-        except Exception:
-            try:
-                if os.path.exists(tmp_path):
-                    os.remove(tmp_path)
-            except OSError:
-                pass
-            raise
-
+    def _commit(self) -> None:
+        staged = dict(self.store.staged or {})
+        for path in staged:  # keep one copy of what was there before the first change
+            self._backup_original(path)
+        self.store.commit()
         self._months_list_cache = None
-
-        if create_backup:
+        for path, text in staged.items():
+            if text is None:
+                continue
+            stem = os.path.splitext(os.path.basename(path))[0]
             try:
-                bkp_path = self._next_backup_path(stem)
-                with open(bkp_path, "w", encoding="utf-8") as bf:
-                    bf.write(serialized)
+                write_atomic(self._next_backup_path(stem), text)
                 self._backup_stems_ready.add(stem)
                 self._prune_backups(stem)
             except OSError:
-                pass
+                self.backup_failed = True
+
+    def _backup_original(self, path: str) -> None:
+        stem = os.path.splitext(os.path.basename(path))[0]
+        if stem in self._backup_stems_ready or not os.path.exists(path):
+            return
+        try:
+            prefix = f"{stem}_"
+            has_existing = os.path.isdir(self.backup_dir) and any(
+                f.startswith(prefix) and f.endswith(".json") for f in os.listdir(self.backup_dir)
+            )
+            if not has_existing and os.path.getsize(path) > 0:
+                shutil.copy2(path, self._next_backup_path(stem))
+            self._backup_stems_ready.add(stem)
+        except OSError:
+            self.backup_failed = True
+
+    # --- Recovery of damaged files, full backup & restore ---
+
+    def restore_damaged(self) -> Tuple[List[str], List[str]]:
+        """Replace damaged files with their newest valid snapshot. Originals are kept aside."""
+        restored: List[str] = []
+        failed: List[str] = []
+        stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+        for path in self.damaged + self.unreadable:
+            name = os.path.basename(path)
+            stem = os.path.splitext(name)[0]
+            pattern = re.compile(re.escape(stem) + r"_\d{8}_\d{6}_\d+(_\d+)?\.json$")
+            snapshots = sorted((f for f in os.listdir(self.backup_dir) if pattern.match(f)), reverse=True)
+            for snapshot in snapshots:
+                try:
+                    with open(os.path.join(self.backup_dir, snapshot), "r", encoding="utf-8") as f:
+                        text = f.read()
+                    parse_document(text)
+                except (OSError, ValueError, TypeError):
+                    continue
+                with self.store.lock():
+                    if os.path.exists(path):
+                        shutil.copy2(path, f"{path}.corrupt-{stamp}")
+                    write_atomic(path, text)
+                restored.append(name)
+                break
+            else:
+                failed.append(name)
+        if restored:
+            self.reload()
+        return restored, failed
+
+    def export_backup(self) -> bytes:
+        """Everything the app stores (settings, savings, tasks and every period) as one document."""
+        if self.damaged:
+            raise self._report(BudgetError("damaged"))
+        periods: Dict[str, Any] = {}
+        try:
+            with self.store.lock():
+                self.store.recover()
+                config = self.store.read(self.config_path)
+                for fname in sorted(os.listdir(self.monthly_dir)):
+                    match = MONTH_FILE_RE.match(fname)
+                    if match:
+                        periods[match.group(1)] = self.store.read(os.path.join(self.monthly_dir, fname))
+        except DamagedFile as err:
+            raise self._report(BudgetError("backup_damaged", tr(self.language, "err_backup_damaged", name=str(err))))
+        if config is None:
+            raise self._report(BudgetError("backup_invalid"))
+        payload = {"format": BACKUP_FORMAT, "version": 1, "config": config, "periods": periods}
+        return json.dumps(payload, ensure_ascii=False, allow_nan=False).encode("utf-8")
+
+    def restore_backup(self, raw: bytes) -> None:
+        """Replace all data with a backup. Nothing changes unless the whole backup is valid."""
+        try:
+            payload = parse_document(raw.decode("utf-8-sig"))
+            config, periods = payload.get("config"), payload.get("periods")
+            if payload.get("format") != BACKUP_FORMAT or payload.get("version") != 1:
+                raise ValueError("not a budget backup")
+            if not isinstance(config, dict) or not isinstance(periods, dict):
+                raise ValueError("incomplete backup")
+            for key, data in periods.items():
+                if not MONTH_FILE_RE.match(f"budget_{key}.json") or not isinstance(data, dict):
+                    raise ValueError("bad period")
+                if not isinstance(data.get("entries", []), list):
+                    raise ValueError("bad period")
+                month_bounds(key)
+            # Load it into a throw-away folder first: whatever the app cannot read is rejected here.
+            with tempfile.TemporaryDirectory() as probe_dir:
+                self._write_documents(probe_dir, config, periods)
+                probe = BudgetDataManager(base_dir=probe_dir)
+                for key in periods:
+                    probe.load_month(key)
+                    probe.compute_summary()
+                if probe.damaged:
+                    raise ValueError("unreadable data")
+        except Exception as err:
+            raise self._report(BudgetError("backup_invalid")) from err
+
+        with self.store.lock():
+            self.store.recover()
+            # Keep what is being replaced, even if it is damaged.
+            safety = os.path.join(self.backup_dir, "before_restore_" + datetime.now().strftime("%Y%m%d_%H%M%S_%f"))
+            os.makedirs(safety)
+            if os.path.exists(self.config_path):
+                shutil.copy2(self.config_path, safety)
+            shutil.copytree(self.monthly_dir, os.path.join(safety, MONTHLY_DIR))
+            self.store.begin()
+            for fname in os.listdir(self.monthly_dir):
+                match = MONTH_FILE_RE.match(fname)
+                if match and match.group(1) not in periods:
+                    self.store.staged[os.path.join(self.monthly_dir, fname)] = None
+            self.store.staged[self.config_path] = json.dumps(config, indent=2, ensure_ascii=False)
+            for key, data in periods.items():
+                self.store.staged[self.get_month_file_path(key)] = json.dumps(data, indent=2, ensure_ascii=False)
+            self._commit()
+        self.reload()
+
+    @staticmethod
+    def _write_documents(base: str, config: Dict[str, Any], periods: Dict[str, Any]) -> None:
+        write_atomic(os.path.join(base, CONFIG_FILE), json.dumps(config))
+        for key, data in periods.items():
+            write_atomic(os.path.join(base, MONTHLY_DIR, f"budget_{key}.json"), json.dumps(data))
 
     # --- Init, Migration & Period Rollover ---
 
@@ -1848,6 +2045,8 @@ class BudgetDataManager:
         if not had_existing_data:
             self.onboarding_completed = False
         self.load_config()
+        if self.damaged:
+            return
         today = date.today()
         cur_key, cur_start, cur_end, cur_next = self._resolve_saved_active_period()
 
@@ -1879,17 +2078,16 @@ class BudgetDataManager:
             self.last_active_month = cur_key
 
         self.load_month(self.current_month)
+        if self.damaged:
+            return
         self._migrate_todo_modes()
+        self._migrate_todo_links()
         if self.onboarding_completed:
             self.sync_recurring_bills_for_current_month()
 
     def _migrate_legacy_data(self):
-        try:
-            with open(self.legacy_path, "r", encoding="utf-8") as f:
-                raw = json.load(f)
-            if not isinstance(raw, dict):
-                return
-        except (json.JSONDecodeError, OSError):
+        raw = self.store.read(self.legacy_path)  # DamagedFile keeps the app from writing
+        if raw is None:
             return
 
         today_month = date.today().strftime("%Y-%m")
@@ -1995,36 +2193,31 @@ class BudgetDataManager:
             self.save_current_month(closed=True)
         else:
             old_path = self.get_month_file_path(old_month)
-            if os.path.exists(old_path):
-                try:
-                    with open(old_path, "r", encoding="utf-8") as f:
-                        old_data = json.load(f)
-                    if isinstance(old_data, dict):
-                        old_sal = period_base_salary(old_data)
-                        old_carryover = period_carryover(old_data)
-                        old_extra = sum_extra_incomes(old_data.get("extra_incomes", []))
-                        old_entries = old_data.get("entries", [])
-                        old_spent = (
-                            sum(float(e.get("price", 0.0) or 0.0) for e in old_entries)
-                            if isinstance(old_entries, list)
-                            else 0.0
-                        )
-                        carryover = round(max(0.0, old_sal + old_carryover + old_extra - old_spent), 2)
-                        if old_end_date is not None:
-                            old_data["period_end"] = old_end_date.isoformat()
-                            old_data["planned_next_payday"] = (old_end_date + timedelta(days=1)).isoformat()
-                            s_old = parse_iso_date(str(old_data.get("period_start", "")))
-                            if s_old is not None:
-                                self._period_bounds_cache[old_month] = (s_old, old_end_date)
-                        old_data["closed"] = True
-                        old_data["closed_at"] = now_iso
-                        old_data["last_saved_at"] = now_iso
-                        self._write_json(old_path, old_data)
-                except (json.JSONDecodeError, OSError):
-                    pass
+            old_data = self.store.read(old_path)
+            if old_data is not None:
+                old_sal = period_base_salary(old_data)
+                old_carryover = period_carryover(old_data)
+                old_extra = sum_extra_incomes(old_data.get("extra_incomes", []))
+                old_entries = old_data.get("entries", [])
+                old_spent = (
+                    sum(float(e.get("price", 0.0) or 0.0) for e in old_entries)
+                    if isinstance(old_entries, list)
+                    else 0.0
+                )
+                carryover = round(max(0.0, old_sal + old_carryover + old_extra - old_spent), 2)
+                if old_end_date is not None:
+                    old_data["period_end"] = old_end_date.isoformat()
+                    old_data["planned_next_payday"] = (old_end_date + timedelta(days=1)).isoformat()
+                    s_old = parse_iso_date(str(old_data.get("period_start", "")))
+                    if s_old is not None:
+                        self._period_bounds_cache[old_month] = (s_old, old_end_date)
+                old_data["closed"] = True
+                old_data["closed_at"] = now_iso
+                old_data["last_saved_at"] = now_iso
+                self._write_json(old_path, old_data)
 
         new_path = self.get_month_file_path(new_month)
-        if not os.path.exists(new_path):
+        if not self.store.exists(new_path):
             wh_month = workday_month_for_period(
                 new_month,
                 period_start=new_start_date,
@@ -2046,6 +2239,7 @@ class BudgetDataManager:
                 "last_saved_at": now_iso,
                 "salary": new_salary,
                 "base_salary": self.default_salary,
+                "salary_excludes_carryover": True,
                 "carryover": carryover,
                 "is_initial_period": False,
                 "work_hours_per_month": new_hours,
@@ -2059,21 +2253,16 @@ class BudgetDataManager:
             }
             self._write_json(new_path, fresh_payload)
         elif moved_entries or moved_resisted or moved_extra_incomes:
-            try:
-                with open(new_path, "r", encoding="utf-8") as f:
-                    ex_data = json.load(f)
-                if isinstance(ex_data, dict):
-                    ex_data["period_start"] = new_start_date.isoformat()
-                    ex_data["period_end"] = new_end_date.isoformat()
-                    ex_data["planned_next_payday"] = new_planned_next.isoformat()
-                    ex_data["closed"] = False
-                    ex_data.setdefault("entries", []).extend(moved_entries or [])
-                    ex_data.setdefault("extra_incomes", []).extend(moved_extra_incomes or [])
-                    ex_data.setdefault("resisted", []).extend(moved_resisted or [])
-                    ex_data["last_saved_at"] = now_iso
-                    self._write_json(new_path, ex_data)
-            except (json.JSONDecodeError, OSError):
-                pass
+            ex_data = self.store.read(new_path)
+            ex_data["period_start"] = new_start_date.isoformat()
+            ex_data["period_end"] = new_end_date.isoformat()
+            ex_data["planned_next_payday"] = new_planned_next.isoformat()
+            ex_data["closed"] = False
+            ex_data.setdefault("entries", []).extend(moved_entries or [])
+            ex_data.setdefault("extra_incomes", []).extend(moved_extra_incomes or [])
+            ex_data.setdefault("resisted", []).extend(moved_resisted or [])
+            ex_data["last_saved_at"] = now_iso
+            self._write_json(new_path, ex_data)
 
         self._period_bounds_cache[new_month] = (new_start_date, new_end_date)
         self.last_active_month = new_month
@@ -2083,8 +2272,20 @@ class BudgetDataManager:
         self.save_config()
         return carryover
 
+    def _rollover_due(self) -> bool:
+        if self.damaged:
+            return False
+        planned_next = parse_iso_date(self.planned_next_payday)
+        if planned_next is None:
+            planned_next = self.get_period_bounds(self.current_month)[1] + timedelta(days=1)
+        return date.today() >= planned_next
+
     def check_month_rollover(self) -> Optional[Tuple[str, str]]:
         """Check if the active payday period rolled over while the app is open."""
+        return self._roll_over_now() if self._rollover_due() else None
+
+    @_transaction()
+    def _roll_over_now(self) -> Optional[Tuple[str, str]]:
         today = date.today()
         planned_next = parse_iso_date(self.planned_next_payday)
         if planned_next is None:
@@ -2145,11 +2346,11 @@ class BudgetDataManager:
             "last_active_month",
             "onboarding_completed",
         }
-        if os.path.exists(self.config_path):
+        damaged = False
+        if self.store.exists(self.config_path):
             try:
-                with open(self.config_path, "r", encoding="utf-8") as f:
-                    cfg = json.load(f)
-                if isinstance(cfg, dict):
+                cfg = self.store.read(self.config_path)
+                if cfg is not None:
                     self._extra_config_keys = {k: v for k, v in cfg.items() if k not in known_keys}
                     self.default_salary = float(cfg.get("default_salary", 0.0) or 0.0)
                     self.default_want_limit = float(cfg.get("default_want_limit", 0.0) or 0.0)
@@ -2243,8 +2444,9 @@ class BudgetDataManager:
                     self.onboarding_completed = bool(cfg.get("onboarding_completed", True))
                     self._normalize_config_items()
                     return
-            except (json.JSONDecodeError, OSError, ValueError):
-                pass
+            except (DamagedFile, OSError, ValueError, TypeError, AttributeError):
+                damaged = True  # show defaults, but leave the file exactly as it is
+                self.damaged.append(self.config_path)
 
         self._extra_config_keys = {}
         self.default_salary = 0.0
@@ -2278,7 +2480,8 @@ class BudgetDataManager:
         self.sidebar_card_order = list(DEFAULT_SIDEBAR_CARD_ORDER)
         self.sidebar_card_heights = {}
         self.last_active_month = self.current_month
-        self.save_config()
+        if not damaged:
+            self.save_config()
 
     def _normalize_config_items(self):
         p_id = next_id(self.presets)
@@ -2367,9 +2570,11 @@ class BudgetDataManager:
                 "note": str(item.get("note", "") or "").strip(),
                 "period_key": str(item.get("period_key", "") or "").strip(),
                 **({"is_initial": True} if item.get("is_initial") else {}),
+                **({"currency": item["currency"]} if item.get("currency") else {}),
             })
         self.savings_entries = clean_savings
 
+    @_transaction()
     def save_config(self):
         cfg: Dict[str, Any] = {
             "default_salary": self.default_salary,
@@ -2451,16 +2656,24 @@ class BudgetDataManager:
 
     def load_month(self, month_key: str):
         """Load period data for month_key. If not current period, sets view_mode = True."""
+        path = self.get_month_file_path(month_key)
+        try:
+            data = self.store.read(path)
+        except DamagedFile as err:
+            if month_key != self.current_month:
+                if path not in self.unreadable:
+                    self.unreadable.append(path)
+                raise self._report(BudgetError("damaged")) from err
+            if path not in self.damaged:
+                self.damaged.append(path)
+            data = {}
         self.active_display_month = month_key
         self.view_mode = month_key != self.current_month
 
-        path = self.get_month_file_path(month_key)
         self.viewed_file_path = path if self.view_mode else None
-        if os.path.exists(path):
+        if data is not None:
             try:
-                with open(path, "r", encoding="utf-8") as f:
-                    data = json.load(f)
-                if isinstance(data, dict):
+                if True:
                     self._apply_period_bounds_for_load(month_key, data)
                     self.salary = period_base_salary(data, self.default_salary)
                     try:
@@ -2488,8 +2701,8 @@ class BudgetDataManager:
                     ]
                     self._normalize_entries()
                     return
-            except (json.JSONDecodeError, OSError, ValueError):
-                pass
+            except (ValueError, TypeError, AttributeError) as err:
+                raise DamagedFile(path, str(err)) from err
 
         # If file missing
         self._apply_period_bounds_for_load(month_key, None)
@@ -2515,8 +2728,8 @@ class BudgetDataManager:
             return False, "not_found"
         try:
             with open(file_path, "r", encoding="utf-8") as f:
-                data = json.load(f)
-            if not isinstance(data, dict) or "entries" not in data:
+                data = parse_document(f.read())
+            if "entries" not in data:
                 return False, "Not a valid monthly budget file (missing 'entries')."
         except Exception as err:
             return False, str(err)
@@ -2547,6 +2760,7 @@ class BudgetDataManager:
         self._normalize_entries()
         return True, ""
 
+    @_transaction()
     def set_sidebar_card_order(self, order: List[str]):
         """Persist validated sidebar KPI card order to budget_config.json."""
         valid = [k for k in order if k in DEFAULT_SIDEBAR_CARD_ORDER]
@@ -2558,6 +2772,7 @@ class BudgetDataManager:
         self.sidebar_card_order = dedup
         self.save_config()
 
+    @_transaction()
     def set_sidebar_card_height(self, card_key: str, height: Optional[int]):
         """Persist or clear custom sidebar KPI card height in budget_config.json."""
         if card_key not in DEFAULT_SIDEBAR_CARD_ORDER:
@@ -2628,9 +2843,11 @@ class BudgetDataManager:
                 "amount": amt,
                 "tag": tag,
                 "comment": str(xi.get("comment", "") or "").strip(),
+                **({"currency": xi["currency"]} if xi.get("currency") else {}),
             })
         self.extra_incomes = clean_xi
 
+    @_transaction()
     def save_current_month(self, closed: bool = False):
         if self.view_mode:
             return
@@ -2645,6 +2862,7 @@ class BudgetDataManager:
             "last_saved_at": now_iso,
             "salary": self.salary,
             "base_salary": self.default_salary,
+            "salary_excludes_carryover": True,
             "carryover": self.carryover,
             "is_initial_period": bool(self.is_initial_period),
             "work_hours_per_month": self.work_hours_per_month,
@@ -2660,6 +2878,7 @@ class BudgetDataManager:
             payload["closed_at"] = now_iso
         self._write_json(path, payload)
 
+    @_transaction()
     def manual_save(self) -> Optional[str]:
         if self.view_mode:
             return None
@@ -2667,6 +2886,7 @@ class BudgetDataManager:
         self.save_config()
         return datetime.now().strftime("%H:%M:%S")
 
+    @_transaction()
     def complete_onboarding(
         self,
         remaining_money: float,
@@ -2678,7 +2898,12 @@ class BudgetDataManager:
     ) -> Tuple[date, date, date]:
         """Configure first-start partial period from today until the day before next payday."""
         today = date.today()
-        if currency in CURRENCIES:
+        remaining_money = _money(remaining_money or 0.0)
+        initial_savings = _money(initial_savings or 0.0)
+        monthly_salary = _money(monthly_salary or 0.0)
+        if currency in CURRENCIES and currency != self.currency:
+            if self.has_financial_records():
+                raise BudgetError("currency_locked")
             self.currency = currency
         if language is not None:
             self.language = normalize_lang(language)
@@ -2699,20 +2924,15 @@ class BudgetDataManager:
         old_key = self.current_month
         if old_key and old_key != first_key:
             old_path = self.get_month_file_path(old_key)
-            if os.path.exists(old_path):
-                try:
-                    with open(old_path, "r", encoding="utf-8") as f:
-                        old_data = json.load(f)
-                    if (
-                        isinstance(old_data, dict)
-                        and not old_data.get("entries")
-                        and not old_data.get("extra_incomes")
-                        and not old_data.get("resisted")
-                    ):
-                        os.remove(old_path)
-                        self._period_bounds_cache.pop(old_key, None)
-                except (OSError, json.JSONDecodeError):
-                    pass
+            old_data = self.store.read(old_path)
+            if (
+                old_data is not None
+                and not old_data.get("entries")
+                and not old_data.get("extra_incomes")
+                and not old_data.get("resisted")
+            ):
+                self.store.staged[old_path] = None
+                self._period_bounds_cache.pop(old_key, None)
 
         self.view_mode = False
         self.current_month = first_key
@@ -2755,6 +2975,7 @@ class BudgetDataManager:
         self.sync_recurring_bills_for_current_month()
         return first_start, first_end, first_next
 
+    @_transaction()
     def skip_onboarding(self):
         """Mark onboarding complete without changing default period settings."""
         self.onboarding_completed = True
@@ -2764,19 +2985,20 @@ class BudgetDataManager:
 
     # --- Settings, Payday Period & Income Mutations ---
 
+    @_transaction("continue")
     def set_salary(self, value: float):
         if self.view_mode:
             return
-        new_val = round(float(value), 2)
+        new_val = _money(value)
         if abs(new_val - round(self.salary, 2)) < 0.01:
             return
         self.salary = new_val
         if not (self.is_initial_period and self.default_salary > 0):
             self.default_salary = self.salary
-        self.carryover = 0.0
         self.save_current_month()
         self.save_config()
 
+    @_transaction("continue")
     def set_salary_day(self, day: int) -> Tuple[date, date, date]:
         """Set payday day-of-month (1–31) and adjust the active period's planned end cleanly."""
         sd = normalize_salary_day(day)
@@ -2904,6 +3126,7 @@ class BudgetDataManager:
             "same_day_initial": same_day_initial,
         }
 
+    @_transaction("continue")
     def trigger_early_payday(self, early_date_str: str) -> Tuple[bool, Union[str, Tuple[str, str]]]:
         """Close current period on (early_date - 1) and open the new period from early_date to (next_payday - 1)."""
         ok, info = self.preview_early_payday(early_date_str)
@@ -2938,11 +3161,7 @@ class BudgetDataManager:
                 self.work_hours_per_month = calc_auto_work_hours(self.get_workday_month())
             if new_key != old_key:
                 self._period_bounds_cache.pop(old_key, None)
-                if os.path.exists(old_path):
-                    try:
-                        os.remove(old_path)
-                    except OSError:
-                        pass
+                self.store.staged[old_path] = None
             self._period_bounds_cache[new_key] = (new_start, new_end)
             self.save_current_month()
             self.save_config()
@@ -3004,6 +3223,7 @@ class BudgetDataManager:
         self.sync_recurring_bills_for_current_month()
         return True, (info["old_range_compact"], info["new_range_compact"])
 
+    @_transaction("continue")
     def set_work_hours_mode(self, mode: str) -> float:
         """Switch monthly work hours between 'auto' (Mon-Fri * 8h) and 'manual'."""
         if self.view_mode or mode not in WORK_HOURS_MODES:
@@ -3019,11 +3239,12 @@ class BudgetDataManager:
         self.save_config()
         return self.work_hours_per_month
 
+    @_transaction("continue")
     def set_work_hours(self, value: Optional[float]) -> float:
         """Set manual monthly work hours (0 < val <= 744). None resets to 168.0."""
         if self.view_mode:
             return self.work_hours_per_month
-        hours = WORK_HOURS_PER_MONTH if value is None else round(float(value), 2)
+        hours = WORK_HOURS_PER_MONTH if value is None else _money(value)
         if hours <= 0 or hours > 744:
             raise ValueError("Work hours must be between 0 and 744")
         self.work_hours_mode = "manual"
@@ -3033,23 +3254,54 @@ class BudgetDataManager:
         self.save_config()
         return hours
 
+    @_transaction("continue")
     def set_want_limit(self, value: float):
         if self.view_mode:
             return
-        self.want_limit = max(0.0, round(float(value), 2))
+        self.want_limit = max(0.0, _money(value))
         self.default_want_limit = self.want_limit
         self.save_current_month()
         self.save_config()
 
-    def convert_to_main(self, amount: float, symbol: str) -> Optional[float]:
-        """Convert ``amount`` in currency ``symbol`` into the main currency (None if no rate)."""
+    def quote_conversion(self, amount: float, symbol: str) -> Optional[Dict[str, Any]]:
+        """Convert into the main currency and say which rate was used and how old it is.
+
+        Blocks on the network when the cache is old: call it from a background thread.
+        Returns {"amount", "rate", "ts", "stale"} or None if no rate is available.
+        """
         import fx
 
+        value = parse_amount(amount)
         main_iso, from_iso = fx.iso_code(self.currency), fx.iso_code(symbol)
         if from_iso == main_iso:
-            return round(float(amount), 2)
-        rates = fx.get_rates(main_iso, self.base_dir)
-        return fx.to_main(float(amount), from_iso, main_iso, rates)
+            return {"amount": round(value, 2), "rate": 1.0, "ts": 0.0, "stale": False}
+        quote = fx.get_quote(main_iso, self.base_dir)
+        converted = fx.to_main(value, from_iso, main_iso, quote["rates"])
+        if converted is None:
+            return None
+        return {"amount": converted, "rate": quote["rates"][from_iso], "ts": quote["ts"], "stale": quote["stale"]}
+
+    def convert_to_main(self, amount: float, symbol: str) -> Optional[float]:
+        """Convert with a current rate only (None if there is no rate or it is out of date)."""
+        quote = self.quote_conversion(amount, symbol)
+        return None if quote is None or quote["stale"] else quote["amount"]
+
+    def has_financial_records(self) -> bool:
+        """True once any amount exists that a currency change would silently relabel."""
+        if any((self.salary, self.default_salary, self.carryover, self.want_limit, self.savings_goal)):
+            return True
+        if self.entries or self.extra_incomes or self.resisted or self.savings_entries:
+            return True
+        if self.recurring_bills or self.wishlist or any(t.get("amount") for t in self.todo_tasks):
+            return True
+        for key in self.list_available_months():
+            try:
+                data = self.store.read(self.get_month_file_path(key))
+            except DamagedFile:
+                return True
+            if data and any(data.get(k) for k in ("entries", "extra_incomes", "resisted", "salary", "carryover")):
+                return True
+        return False
 
     def prefetch_rates(self) -> None:
         """Warm the rate cache (call from a background thread)."""
@@ -3057,17 +3309,22 @@ class BudgetDataManager:
 
         fx.get_rates(fx.iso_code(self.currency), self.base_dir)
 
+    @_transaction("continue")
     def set_currency(self, currency: str):
-        if currency in CURRENCIES:
+        if currency in CURRENCIES and currency != self.currency:
+            if self.has_financial_records():
+                raise BudgetError("currency_locked")
             self.currency = currency
             self.save_config()
             if not self.view_mode:
                 self.save_current_month()
 
+    @_transaction()
     def set_language(self, lang: str):
         self.language = normalize_lang(lang)
         self.save_config()
 
+    @_transaction()
     def set_color_theme(
         self,
         theme_key: str,
@@ -3083,11 +3340,13 @@ class BudgetDataManager:
             self.theme_mode = COLOR_THEMES[theme_key]["default_appearance"]
         self.save_config()
 
+    @_transaction()
     def set_theme_mode(self, mode: str):
         if mode in APPEARANCE_MODES:
             self.theme_mode = mode
             self.save_config()
 
+    @_transaction()
     def set_ui_scale(self, scale: float) -> float:
         target = normalize_ui_scale(scale)
         if abs(target - self.ui_scale) >= 1e-4:
@@ -3095,10 +3354,12 @@ class BudgetDataManager:
             self.save_config()
         return self.ui_scale
 
+    @_transaction()
     def set_mindful_check(self, enabled: bool):
         self.mindful_check = bool(enabled)
         self.save_config()
 
+    @_transaction()
     def set_recurring_bills_collapsed(self, collapsed: bool) -> bool:
         target = bool(collapsed)
         if target != self.recurring_bills_collapsed:
@@ -3108,22 +3369,28 @@ class BudgetDataManager:
 
     # --- Entry Mutations ---
 
+    @_transaction("continue")
     def add_entry(self, entry_data: Dict[str, Any]) -> Dict[str, Any]:
         """Add an entry at index 0 of the current month (matching budget_app.py)."""
         new_entry: Dict[str, Any] = {
             "id": next_id(self.entries),
+            "uid": uuid.uuid4().hex,
+            "currency": self.currency,
             "date": entry_data.get("date", date.today().isoformat()),
             "description": entry_data.get("description", "").strip(),
             "category": entry_data.get("category", "Other"),
             "type": entry_data.get("type", "Everyday Expense"),
             "necessity": entry_data.get("necessity", "Essential"),
-            "price": round(float(entry_data.get("price", 0.0)), 2),
+            "price": _money(entry_data.get("price", 0.0)),
             "comment": entry_data.get("comment", "").strip(),
         }
         if entry_data.get("orig_currency") and float(entry_data.get("orig_amount", 0) or 0) > 0:
             # Foreign-currency purchase: "price" is already converted to the main currency.
             new_entry["orig_currency"] = str(entry_data["orig_currency"])
-            new_entry["orig_amount"] = round(float(entry_data["orig_amount"]), 2)
+            new_entry["orig_amount"] = _money(entry_data["orig_amount"])
+            for key in ("fx_rate", "fx_ts"):
+                if entry_data.get(key):
+                    new_entry[key] = parse_amount(entry_data[key]) if key == "fx_rate" else float(entry_data[key])
         if entry_data.get("recurring_id") is not None:
             new_entry["recurring_id"] = entry_data["recurring_id"]
             new_entry["paid"] = bool(entry_data.get("paid", False))
@@ -3132,6 +3399,7 @@ class BudgetDataManager:
         self.save_current_month()
         return new_entry
 
+    @_transaction("abort")
     def update_entry(self, entry_id: int, entry_data: Dict[str, Any]) -> bool:
         """Update an existing entry."""
         for item in self.entries:
@@ -3141,16 +3409,19 @@ class BudgetDataManager:
                 item["category"] = entry_data.get("category", item["category"])
                 item["type"] = entry_data.get("type", item["type"])
                 item["necessity"] = entry_data.get("necessity", item["necessity"])
-                new_price = round(float(entry_data.get("price", item["price"])), 2)
+                new_price = _money(entry_data.get("price", item["price"]))
                 if new_price != item.get("price"):
                     item.pop("orig_currency", None)  # price edited in main currency: foreign note is stale
                     item.pop("orig_amount", None)
+                    item.pop("fx_rate", None)
+                    item.pop("fx_ts", None)
                 item["price"] = new_price
                 item["comment"] = entry_data.get("comment", item.get("comment", "")).strip()
                 self.save_current_month()
                 return True
         return False
 
+    @_transaction("abort")
     def delete_entry(self, entry_id: int) -> Optional[Dict[str, Any]]:
         """Delete an entry. If it was a recurring entry, mark its recurring_id dismissed for this month."""
         target = next((e for e in self.entries if e.get("id") == entry_id), None)
@@ -3163,6 +3434,7 @@ class BudgetDataManager:
         self.save_current_month()
         return target
 
+    @_transaction("abort")
     def toggle_recurring_entry_paid(self, entry_id: int) -> Optional[Dict[str, Any]]:
         """Toggle the paid flag on a recurring bill entry."""
         if self.view_mode:
@@ -3187,8 +3459,12 @@ class BudgetDataManager:
 
     def sync_recurring_bills_for_current_month(self, force_restore_dismissed: bool = False) -> int:
         """Auto-sync active recurring bills into current month's entries (matching budget_app.py)."""
-        if self.view_mode:
+        if self.view_mode or self.damaged:
             return 0
+        return self._sync_recurring_bills(force_restore_dismissed)
+
+    @_transaction()
+    def _sync_recurring_bills(self, force_restore_dismissed: bool) -> int:
         if force_restore_dismissed:
             self.dismissed_recurring_ids = []
 
@@ -3263,6 +3539,7 @@ class BudgetDataManager:
             self.save_current_month()
         return added
 
+    @_transaction("continue")
     def add_recurring_bill(self, bill_data: Dict[str, Any]) -> Dict[str, Any]:
         grp = str(bill_data.get("group", "") or "").strip()
         if grp == UNGROUPED_REC_GROUP_KEY:
@@ -3272,7 +3549,8 @@ class BudgetDataManager:
         bill = {
             "id": next_id(self.recurring_bills),
             "description": bill_data.get("description", "").strip(),
-            "price": round(float(bill_data.get("price", 0.0)), 2),
+            "price": _money(bill_data.get("price", 0.0)),
+            "currency": self.currency,
             "category": bill_data.get("category", "Housing"),
             "necessity": bill_data.get("necessity", "Essential"),
             "start_date": bill_data.get("start_date", date.today().isoformat()).strip(),
@@ -3285,12 +3563,13 @@ class BudgetDataManager:
         self.sync_recurring_bills_for_current_month()
         return bill
 
+    @_transaction("continue")
     def update_recurring_bill(self, bill_id: int, bill_data: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         target = next((b for b in self.recurring_bills if b.get("id") == bill_id), None)
         if not target:
             return None
         target["description"] = bill_data.get("description", target["description"]).strip()
-        target["price"] = round(float(bill_data.get("price", target["price"])), 2)
+        target["price"] = _money(bill_data.get("price", target["price"]))
         target["category"] = bill_data.get("category", target["category"])
         target["necessity"] = bill_data.get("necessity", target["necessity"])
         target["start_date"] = bill_data.get("start_date", target["start_date"]).strip()
@@ -3317,6 +3596,7 @@ class BudgetDataManager:
     def has_recurring_entry_in_month(self, bill_id: int) -> bool:
         return any(e.get("recurring_id") == bill_id for e in self.entries)
 
+    @_transaction("continue")
     def delete_recurring_bill(self, bill_id: int, remove_from_month: bool = False) -> Optional[Dict[str, Any]]:
         target = next((b for b in self.recurring_bills if b.get("id") == bill_id), None)
         if not target:
@@ -3333,6 +3613,7 @@ class BudgetDataManager:
     def is_bill_logged_this_month(self, bill_id: int) -> bool:
         return self.has_recurring_entry_in_month(bill_id)
 
+    @_transaction("continue")
     def log_recurring_bill_to_month(self, bill_id: int) -> Optional[Dict[str, Any]]:
         bill = next((b for b in self.recurring_bills if b.get("id") == bill_id), None)
         if not bill or self.view_mode:
@@ -3378,9 +3659,9 @@ class BudgetDataManager:
         - amount + due date    -> dated payment, handled as a one-time bill ("Upcoming Dues")
         """
         try:
-            amount = round(max(0.0, float(data.get("amount", 0.0) or 0.0)), 2)
-        except (TypeError, ValueError):
-            amount = 0.0
+            amount = max(0.0, _money(data.get("amount", 0.0) or 0.0))
+        except (TypeError, ValueError) as err:
+            raise BudgetError("invalid_amount") from err
         due = clean_todo_due(data.get("due_date"))
         if amount <= 0:
             return 0.0, TODO_PAY_NONE, due
@@ -3397,6 +3678,37 @@ class BudgetDataManager:
             if task.get("pay_mode") != want:
                 task["pay_mode"] = want
                 self._sync_todo_bill(task)
+
+    def _task_entry(self, task: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+        """The expense this task created, if it is still here. Ids are reused, so match the uid."""
+        uid = task.get("entry_uid")
+        return next((e for e in self.entries if uid and e.get("uid") == uid), None)
+
+    def _migrate_todo_links(self) -> None:
+        """Give old task -> expense links a stable uid, only where the expense is clearly the same."""
+        if self.view_mode:
+            return
+        changed = False
+        for task in self.todo_tasks:
+            if not task.get("entry_id") or task.get("entry_uid") or task.get("entry_month") != self.current_month:
+                continue
+            entry = next((e for e in self.entries if e.get("id") == task["entry_id"]), None)
+            if (
+                entry is not None
+                and entry.get("category") == TODO_CATEGORY
+                and entry.get("recurring_id") is None
+                and entry.get("description") == str(task.get("title", "")).strip()
+                and abs(float(entry.get("price", 0.0)) - float(task.get("amount", 0.0) or 0.0)) < 0.005
+            ):
+                entry.setdefault("uid", uuid.uuid4().hex)
+                task["entry_uid"] = entry["uid"]
+            else:
+                task["entry_id"] = None
+                task["entry_month"] = ""
+            changed = True
+        if changed:
+            self.save_current_month()
+            self.save_config()
 
     def _sync_todo_bill(self, task: Dict[str, Any]) -> None:
         """Create/update/remove the one-time bill that backs a scheduled task."""
@@ -3425,6 +3737,7 @@ class BudgetDataManager:
         self.save_config()
         self.sync_recurring_bills_for_current_month()
 
+    @_transaction("continue")
     def add_todo(self, data: Dict[str, Any]) -> Dict[str, Any]:
         title = str(data.get("title", "") or "").strip()
         if not title:
@@ -3449,6 +3762,7 @@ class BudgetDataManager:
         self.save_config()
         return task
 
+    @_transaction("continue")
     def update_todo(self, task_id: int, data: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         task = self._todo_by_id(task_id)
         if task is None or self.view_mode:
@@ -3468,6 +3782,7 @@ class BudgetDataManager:
         self.save_config()
         return task
 
+    @_transaction("continue")
     def toggle_todo(self, task_id: int) -> Optional[Dict[str, Any]]:
         """Complete / re-open a task. Returns {'task', 'done', 'charged', 'refunded', 'entry_kept'}."""
         task = self._todo_by_id(task_id)
@@ -3490,19 +3805,20 @@ class BudgetDataManager:
                         "comment": task.get("note", ""),
                     })
                     task["entry_id"] = entry["id"]
+                    task["entry_uid"] = entry["uid"]
                     task["entry_month"] = self.current_month
                     result["charged"] = amount
             elif task.get("entry_id"):
-                in_this_month = task.get("entry_month") == self.current_month and any(
-                    e.get("id") == task["entry_id"] for e in self.entries
-                )
-                if in_this_month:
-                    self.delete_entry(task["entry_id"])
-                    task["entry_id"] = None
-                    task["entry_month"] = ""
-                    result["refunded"] = amount
-                else:
+                entry = self._task_entry(task)
+                if entry is not None:
+                    self.delete_entry(entry["id"])
+                    result["refunded"] = float(entry.get("price", amount))
+                elif task.get("entry_month") != self.current_month:
                     result["entry_kept"] = True  # charged in another period; leave that history alone
+                if not result["entry_kept"]:
+                    task["entry_id"] = None
+                    task["entry_uid"] = None
+                    task["entry_month"] = ""
         elif mode == TODO_PAY_SCHEDULED:
             bill = self._todo_bill(task)
             if bill is not None:
@@ -3519,6 +3835,7 @@ class BudgetDataManager:
         self.save_config()
         return result
 
+    @_transaction("continue")
     def delete_todo(self, task_id: int) -> Optional[Dict[str, Any]]:
         task = self._todo_by_id(task_id)
         if task is None or self.view_mode:
@@ -3574,6 +3891,7 @@ class BudgetDataManager:
     def is_recurring_group_collapsed(self, group_key: str) -> bool:
         return group_key in self.collapsed_recurring_groups
 
+    @_transaction()
     def toggle_recurring_group_collapsed(self, group_key: str) -> bool:
         """Toggle collapsed state for a recurring bill folder and persist in config."""
         if not group_key:
@@ -3590,6 +3908,7 @@ class BudgetDataManager:
     def count_bills_in_group(self, name: str) -> int:
         return sum(1 for b in self.recurring_bills if str(b.get("group", "") or "").strip() == name)
 
+    @_transaction()
     def add_recurring_group(self, name: str) -> bool:
         clean = str(name or "").strip()
         if not clean or clean == UNGROUPED_REC_GROUP_KEY:
@@ -3600,6 +3919,7 @@ class BudgetDataManager:
         self.save_config()
         return True
 
+    @_transaction()
     def rename_recurring_group(self, old_name: str, new_name: str) -> bool:
         old_clean = str(old_name or "").strip()
         new_clean = str(new_name or "").strip()
@@ -3630,6 +3950,7 @@ class BudgetDataManager:
             self.save_current_month()
         return True
 
+    @_transaction()
     def delete_recurring_group(self, name: str) -> bool:
         clean = str(name or "").strip()
         if not clean or clean not in self.recurring_groups:
@@ -3693,6 +4014,7 @@ class BudgetDataManager:
 
     # --- Presets CRUD ---
 
+    @_transaction()
     def add_preset(self, preset_data: Dict[str, Any]) -> Dict[str, Any]:
         label = (preset_data.get("label") or "").strip()
         desc = (preset_data.get("description") or "").strip()
@@ -3704,7 +4026,7 @@ class BudgetDataManager:
             "id": next_id(self.presets),
             "label": label,
             "description": desc,
-            "price": round(float(preset_data.get("price", 0.0) or 0.0), 2),
+            "price": _money(preset_data.get("price", 0.0) or 0.0),
             "category": preset_data.get("category", "Other"),
             "type": preset_data.get("type", "Everyday Expense"),
             "necessity": preset_data.get("necessity", "Unnecessary"),
@@ -3713,6 +4035,7 @@ class BudgetDataManager:
         self.save_config()
         return preset
 
+    @_transaction()
     def update_preset(self, preset_id: int, preset_data: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         target = next((p for p in self.presets if p.get("id") == preset_id), None)
         if not target:
@@ -3725,13 +4048,14 @@ class BudgetDataManager:
             desc = label
         target["label"] = label
         target["description"] = desc
-        target["price"] = round(float(preset_data.get("price", 0.0) or 0.0), 2)
+        target["price"] = _money(preset_data.get("price", 0.0) or 0.0)
         target["category"] = preset_data.get("category", target.get("category", "Other"))
         target["type"] = preset_data.get("type", target.get("type", "Everyday Expense"))
         target["necessity"] = preset_data.get("necessity", target.get("necessity", "Unnecessary"))
         self.save_config()
         return target
 
+    @_transaction()
     def delete_preset(self, preset_id: int) -> bool:
         before = len(self.presets)
         self.presets = [p for p in self.presets if p.get("id") != preset_id]
@@ -3740,15 +4064,17 @@ class BudgetDataManager:
             return True
         return False
 
+    @_transaction()
     def restore_default_presets(self):
         self.presets = copy.deepcopy(DEFAULT_PRESETS)
         self.save_config()
 
+    @_transaction()
     def save_form_as_preset(self, desc: str, price: float, category: str, entry_type: str, necessity: str) -> Dict[str, Any]:
         return self.add_preset({
             "label": f"⭐ {desc.strip()[:20]}",
             "description": desc.strip(),
-            "price": max(0.0, round(float(price), 2)),
+            "price": max(0.0, _money(price)),
             "category": category,
             "type": entry_type,
             "necessity": necessity,
@@ -3756,11 +4082,13 @@ class BudgetDataManager:
 
     # --- Wishlist & Resisted ---
 
+    @_transaction("continue")
     def add_wishlist_item(self, item_data: Dict[str, Any]) -> Dict[str, Any]:
         item = {
             "id": next_id(self.wishlist),
             "description": item_data.get("description", "").strip(),
-            "price": round(float(item_data.get("price", 0.0)), 2),
+            "price": _money(item_data.get("price", 0.0)),
+            "currency": self.currency,
             "category": item_data.get("category", "Shopping"),
             "created_at": datetime.now().isoformat(timespec="seconds"),
             "cooldown_hours": int(item_data.get("cooldown_hours", 48)),
@@ -3769,6 +4097,7 @@ class BudgetDataManager:
         self.save_config()
         return item
 
+    @_transaction()
     def delete_wishlist_item(self, item_id: int) -> bool:
         before = len(self.wishlist)
         self.wishlist = [w for w in self.wishlist if w.get("id") != item_id]
@@ -3777,6 +4106,7 @@ class BudgetDataManager:
             return True
         return False
 
+    @_transaction("continue")
     def log_resisted_impulse(
         self,
         description: str,
@@ -3790,7 +4120,8 @@ class BudgetDataManager:
             "date": date.today().isoformat(),
             "description": description.strip(),
             "category": category,
-            "price": round(float(price), 2),
+            "price": _money(price),
+            "currency": self.currency,
         }
         self.resisted.insert(0, res_item)
         if wishlist_id is not None:
@@ -3798,6 +4129,7 @@ class BudgetDataManager:
         self.save_current_month()
         return res_item
 
+    @_transaction("abort")
     def delete_resisted_item(self, resisted_id: int) -> bool:
         before = len(self.resisted)
         self.resisted = [r for r in self.resisted if r.get("id") != resisted_id]
@@ -3814,10 +4146,12 @@ class BudgetDataManager:
     def get_effective_income(self) -> float:
         return round(float(self.salary) + self.carryover + self.get_extra_income_total(), 2)
 
+    @_transaction()
     def set_extra_income_collapsed(self, collapsed: bool):
         self.extra_income_collapsed = bool(collapsed)
         self.save_config()
 
+    @_transaction("continue")
     def add_extra_income(
         self,
         amount: float,
@@ -3827,7 +4161,7 @@ class BudgetDataManager:
     ) -> Optional[Dict[str, Any]]:
         if self.view_mode:
             return None
-        amt = round(float(amount), 2)
+        amt = _money(amount)
         if amt <= 0:
             return None
         c_tag = canon_income_tag(str(tag or "Side Income").strip())
@@ -3846,11 +4180,13 @@ class BudgetDataManager:
             "amount": amt,
             "tag": c_tag,
             "comment": str(comment or "").strip(),
+            "currency": self.currency,
         }
         self.extra_incomes.append(item)
         self.save_current_month()
         return item
 
+    @_transaction("abort")
     def update_extra_income(
         self,
         item_id: int,
@@ -3861,7 +4197,7 @@ class BudgetDataManager:
     ) -> Optional[Dict[str, Any]]:
         if self.view_mode:
             return None
-        amt = round(float(amount), 2)
+        amt = _money(amount)
         if amt <= 0:
             return None
         c_tag = canon_income_tag(str(tag or "Side Income").strip())
@@ -3879,6 +4215,7 @@ class BudgetDataManager:
                 return item
         return None
 
+    @_transaction("abort")
     def delete_extra_income(self, item_id: int) -> Optional[Dict[str, Any]]:
         if self.view_mode:
             return None
@@ -3961,6 +4298,7 @@ class BudgetDataManager:
                 total += amt
         return round(total, 2)
 
+    @_transaction("continue")
     def add_savings_entry(
         self,
         entry_type: str,
@@ -3969,7 +4307,7 @@ class BudgetDataManager:
         note: str = "",
         source: str = "General",
     ) -> Dict[str, Any]:
-        amt = round(float(amount), 2)
+        amt = _money(amount)
         if amt <= 0:
             raise ValueError("Savings amount must be positive")
         etype = "withdraw" if str(entry_type).lower() == "withdraw" else "deposit"
@@ -3991,11 +4329,13 @@ class BudgetDataManager:
             "source": src,
             "note": str(note or "").strip(),
             "period_key": self.current_month,
+            "currency": self.currency,
         }
         self.savings_entries.append(item)
         self.save_config()
         return item
 
+    @_transaction("continue")
     def delete_savings_entry(self, entry_id: int) -> Optional[Dict[str, Any]]:
         removed = None
         remaining = []
@@ -4009,10 +4349,12 @@ class BudgetDataManager:
             self.save_config()
         return removed
 
+    @_transaction("continue")
     def set_savings_goal(self, goal: float):
-        self.savings_goal = max(0.0, round(float(goal or 0.0), 2))
+        self.savings_goal = max(0.0, _money(goal or 0.0))
         self.save_config()
 
+    @_transaction()
     def set_savings_projection_prefs(
         self,
         apy: Optional[float] = None,
@@ -4021,7 +4363,7 @@ class BudgetDataManager:
     ):
         changed = False
         if apy is not None:
-            new_apy = max(0.0, min(50.0, round(float(apy), 2)))
+            new_apy = max(0.0, min(50.0, _money(apy)))
             if abs(new_apy - self.savings_apy) > 1e-6:
                 self.savings_apy = new_apy
                 changed = True
@@ -4031,7 +4373,7 @@ class BudgetDataManager:
                 self.savings_proj_years = yr
                 changed = True
         if extra is not None:
-            new_ex = max(0.0, round(float(extra), 2))
+            new_ex = max(0.0, _money(extra))
             if abs(new_ex - self.savings_proj_extra) > 1e-6:
                 self.savings_proj_extra = new_ex
                 changed = True
@@ -4181,6 +4523,7 @@ class BudgetDataManager:
             "period_start": self.period_start.isoformat(),
             "salary": self.salary,
             "base_salary": self.salary,
+            "salary_excludes_carryover": True,
             "carryover": self.carryover,
             "entries": self.entries,
             "extra_incomes": self.extra_incomes,
@@ -4212,11 +4555,11 @@ class BudgetDataManager:
             for e in self.entries:
                 writer.writerow([
                     e.get("id", ""),
-                    e.get("date", ""),
-                    e.get("description", ""),
-                    tr_category(lang, e.get("category", "Other")),
+                    _csv_text(e.get("date", "")),
+                    _csv_text(e.get("description", "")),
+                    _csv_text(tr_category(lang, e.get("category", "Other"))),
                     tr_type(lang, e.get("type", "Everyday Expense")),
                     tr_necessity(lang, e.get("necessity", "Essential")),
                     f"{float(e.get('price', 0.0)):.2f}",
-                    e.get("comment", ""),
+                    _csv_text(e.get("comment", "")),
                 ])

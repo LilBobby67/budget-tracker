@@ -1,4 +1,6 @@
 @echo off
+REM HISTORICAL - NOT SUPPORTED. Kept for reference only.
+REM Releases are built by tools\build_windows_exe.ps1 via .github\workflows\release.yml.
 setlocal
 set "VENV=%~dp0..\.venv"
 if not exist "%VENV%\Scripts\pythonw.exe" set "VENV=%~dp0Budget project\.venv"

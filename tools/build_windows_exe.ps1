@@ -10,20 +10,24 @@ $dist    = Join-Path $work "dist"
 if (Test-Path $staging) { Remove-Item $staging -Recurse -Force }
 New-Item -ItemType Directory -Force $staging | Out-Null
 
-foreach ($f in "budget_data_manager.py","translations.py","app_version.py","updater.py","update_ui.py","charts.py","win32_titlebar.py","fx.py","budget_desktop_ui.py") {
+foreach ($f in "budget_data_manager.py","translations.py","app_version.py","updater.py","update_ui.py","charts.py","win32_titlebar.py","fx.py","budget_desktop_ui.py","storage.py","data_ui.py","ed25519.py","selftest.py") {
     Copy-Item (Join-Path $src $f) $staging
 }
-if (Test-Path (Join-Path $src "fx_key.py")) { Copy-Item (Join-Path $src "fx_key.py") $staging }
 Copy-Item (Join-Path $src "assets") (Join-Path $staging "assets") -Recurse
 
 @'
 """Frozen entry point for the Budget Tracker desktop exe (built with `flet pack`)."""
 import os
+import sys
 
 import flet as ft
 from budget_desktop_ui import main
 
 if __name__ == "__main__":
+    if len(sys.argv) == 3 and sys.argv[1] == "--self-test":  # release gate, no window
+        import selftest
+
+        sys.exit(selftest.run(sys.argv[2]))
     ft.run(main, assets_dir=os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets"))
 '@ | Set-Content -Path (Join-Path $staging "BudgetTracker.py") -Encoding UTF8
 
@@ -44,7 +48,10 @@ $packArgs = @(
     "--hidden-import", "charts",
     "--hidden-import", "win32_titlebar",
     "--hidden-import", "fx",
-    "--hidden-import", "fx_key",
+    "--hidden-import", "storage",
+    "--hidden-import", "data_ui",
+    "--hidden-import", "ed25519",
+    "--hidden-import", "selftest",
     "--product-name", "Budget Tracker",
     "--file-description", "Budget Tracker",
     "--product-version", $ver,

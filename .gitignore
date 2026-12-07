@@ -26,3 +26,5 @@ API.env
 *.env
 fx_rates.json
 fx_key.py
+
+KEY_PASSWORD*.txt
