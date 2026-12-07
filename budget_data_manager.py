@@ -22,6 +22,7 @@ from typing import Any, Dict, List, Optional, Tuple, Union
 
 from storage import BudgetError, DamagedFile, Store, parse_amount, parse_document, write_atomic
 from translations import (
+    SHORT_MONTHS,
     INCOME_TAGS,
     canon_income_tag,
     format_short_date,
@@ -868,6 +869,25 @@ def month_bounds(
     return _default_month_bounds(month_key)
 
 
+def bill_months(bill: Dict[str, Any]) -> List[int]:
+    """Calendar months (1-12) a recurring bill is limited to; empty means every month."""
+    raw = bill.get("months")
+    if not isinstance(raw, (list, tuple, set)):
+        return []
+    return sorted({m for m in raw if isinstance(m, int) and 1 <= m <= 12})
+
+
+def _due_in_months(start_dt: date, months: List[int], m_start: date, m_end: date) -> Optional[date]:
+    """First due date inside the period that falls in one of the allowed months."""
+    year, month = m_start.year, m_start.month
+    while (year, month) <= (m_end.year, m_end.month):
+        cand = date(year, month, min(start_dt.day, calendar.monthrange(year, month)[1]))
+        if month in months and m_start <= cand <= m_end and cand >= start_dt:
+            return cand
+        year, month = (year + 1, 1) if month == 12 else (year, month + 1)
+    return None
+
+
 def is_recurring_bill_active(
     bill: Dict[str, Any],
     month_key: str,
@@ -886,7 +906,8 @@ def is_recurring_bill_active(
         end_dt = parse_iso_date(end_str)
         if end_dt is None or end_dt < m_start:
             return False
-    return True
+    months = bill_months(bill)
+    return not months or _due_in_months(start_dt, months, m_start, m_end) is not None
 
 
 def recurring_bill_status(
@@ -909,6 +930,15 @@ def recurring_bill_status(
         if end_dt is not None:
             if end_dt < m_start:
                 return tr(lang, "rec_status_finished", date=end_str), "#6B7280"
+    months = bill_months(bill)
+    if months:
+        names = SHORT_MONTHS.get(lang, SHORT_MONTHS["en"])
+        active = _due_in_months(start_dt, months, m_start, m_end) is not None
+        listed = ", ".join(names[m - 1] for m in months)
+        return tr(lang, "rec_status_only", months=listed), "#10B981" if active else "#6B7280"
+    if end_str:
+        end_dt = parse_iso_date(end_str)
+        if end_dt is not None:
             months_left = (end_dt.year - m_start.year) * 12 + (end_dt.month - m_start.month) + 1
             if months_left <= 1:
                 return tr(lang, "rec_status_active_1"), "#10B981"
@@ -921,11 +951,16 @@ def billing_date_for_month(
     month_key: str,
     period_start: Optional[date] = None,
     period_end: Optional[date] = None,
+    months: Optional[List[int]] = None,
 ) -> str:
     """Compute the billing date falling inside [period_start, period_end] for a recurring bill."""
     m_start, m_end = month_bounds(month_key, period_start, period_end)
     start_dt = parse_iso_date(start_date_str)
     day = start_dt.day if start_dt is not None else 1
+    if months and start_dt is not None:
+        due = _due_in_months(start_dt, months, m_start, m_end)
+        if due is not None:
+            return due.isoformat()
 
     # Check m_start's calendar month first
     last_s = calendar.monthrange(m_start.year, m_start.month)[1]
@@ -1687,6 +1722,11 @@ class BudgetDataManager:
         self.extra_income_collapsed: bool = False
         self.recurring_groups: List[str] = []
         self.collapsed_recurring_groups: List[str] = []
+        self.todo_folders: List[str] = []
+        self.collapsed_todo_folders: List[str] = []
+        self.hidden_panels: List[str] = []
+        self.tx_side_view: str = "calendar"
+        self.folder_colors: Dict[str, str] = {}  # "rec:<name>" / "todo:<name>" -> "#RRGGBB"
         self.presets: List[Dict[str, Any]] = []
         self.wishlist: List[Dict[str, Any]] = []
         self.recurring_bills: List[Dict[str, Any]] = []
@@ -2337,6 +2377,11 @@ class BudgetDataManager:
             "extra_income_collapsed",
             "recurring_groups",
             "collapsed_recurring_groups",
+            "todo_folders",
+            "collapsed_todo_folders",
+            "hidden_panels",
+            "tx_side_view",
+            "folder_colors",
             "presets",
             "wishlist",
             "recurring_bills",
@@ -2385,6 +2430,14 @@ class BudgetDataManager:
                     self.mindful_check = bool(cfg.get("mindful_check", True))
                     self.recurring_bills_collapsed = bool(cfg.get("recurring_bills_collapsed", False))
                     self.extra_income_collapsed = bool(cfg.get("extra_income_collapsed", False))
+                    for name in ("todo_folders", "collapsed_todo_folders", "hidden_panels"):
+                        raw = cfg.get(name, [])
+                        setattr(self, name, [str(x) for x in raw if str(x).strip()] if isinstance(raw, list) else [])
+                    self.tx_side_view = "categories" if cfg.get("tx_side_view") == "categories" else "calendar"
+                    raw_colors = cfg.get("folder_colors", {})
+                    self.folder_colors = {
+                        str(k): v for k, v in raw_colors.items() if isinstance(v, str) and re.fullmatch("#[0-9A-Fa-f]{6}", v)
+                    } if isinstance(raw_colors, dict) else {}
                     raw_groups = cfg.get("recurring_groups", [])
                     self.recurring_groups = (
                         [str(g).strip() for g in raw_groups if str(g).strip()]
@@ -2468,6 +2521,11 @@ class BudgetDataManager:
         self.extra_income_collapsed = False
         self.recurring_groups = []
         self.collapsed_recurring_groups = []
+        self.todo_folders = []
+        self.collapsed_todo_folders = []
+        self.hidden_panels = []
+        self.tx_side_view = "calendar"
+        self.folder_colors = {}
         self.presets = copy.deepcopy(DEFAULT_PRESETS)
         self.wishlist = []
         self.recurring_bills = []
@@ -2595,6 +2653,11 @@ class BudgetDataManager:
             "extra_income_collapsed": self.extra_income_collapsed,
             "recurring_groups": self.recurring_groups,
             "collapsed_recurring_groups": self.collapsed_recurring_groups,
+            "todo_folders": self.todo_folders,
+            "collapsed_todo_folders": self.collapsed_todo_folders,
+            "hidden_panels": self.hidden_panels,
+            "tx_side_view": self.tx_side_view,
+            "folder_colors": self.folder_colors,
             "presets": self.presets,
             "wishlist": self.wishlist,
             "recurring_bills": self.recurring_bills,
@@ -3485,7 +3548,7 @@ class BudgetDataManager:
             if bid in self.dismissed_recurring_ids:
                 continue
 
-            b_date = billing_date_for_month(bill.get("start_date", ""), self.current_month, self.period_start, self.period_end)
+            b_date = billing_date_for_month(bill.get("start_date", ""), self.current_month, self.period_start, self.period_end, bill_months(bill))
             b_price = round(float(bill.get("price", 0.0)), 2)
             b_desc = bill.get("description", "")
             b_cat = bill.get("category", "Housing")
@@ -3557,6 +3620,7 @@ class BudgetDataManager:
             "end_date": bill_data.get("end_date", "").strip(),
             "comment": bill_data.get("comment", "").strip(),
             "group": grp,
+            "months": bill_months(bill_data),
         }
         self.recurring_bills.insert(0, bill)
         self.save_config()
@@ -3575,6 +3639,8 @@ class BudgetDataManager:
         target["start_date"] = bill_data.get("start_date", target["start_date"]).strip()
         target["end_date"] = bill_data.get("end_date", "").strip()
         target["comment"] = bill_data.get("comment", "").strip()
+        if "months" in bill_data:
+            target["months"] = bill_months(bill_data)
         if "group" in bill_data:
             grp = str(bill_data.get("group", "") or "").strip()
             if grp == UNGROUPED_REC_GROUP_KEY:
@@ -3620,7 +3686,7 @@ class BudgetDataManager:
             return None
         if bill_id in self.dismissed_recurring_ids:
             self.dismissed_recurring_ids = [x for x in self.dismissed_recurring_ids if x != bill_id]
-        b_date = billing_date_for_month(bill.get("start_date", ""), self.active_display_month, self.period_start, self.period_end)
+        b_date = billing_date_for_month(bill.get("start_date", ""), self.active_display_month, self.period_start, self.period_end, bill_months(bill))
         return self.add_entry({
             "date": b_date,
             "description": bill.get("description", ""),
@@ -3756,6 +3822,7 @@ class BudgetDataManager:
             "bill_id": None,
             "entry_id": None,
             "entry_month": "",
+            "folder": self._register_todo_folder(data.get("folder", "")),
         }
         self.todo_tasks.insert(0, task)
         self._sync_todo_bill(task)
@@ -3772,6 +3839,8 @@ class BudgetDataManager:
             raise ValueError("A task needs a title.")
         task["title"] = title
         task["note"] = str(data.get("note", task.get("note", "")) or "").strip()
+        if "folder" in data:
+            task["folder"] = self._register_todo_folder(data["folder"])
         # Money settings are locked once a task is done (the payment already happened / was marked paid).
         if not task.get("done"):
             amount, mode, due = self._clean_todo_money(data)
@@ -3846,6 +3915,123 @@ class BudgetDataManager:
         self.todo_tasks = [t for t in self.todo_tasks if t.get("id") != task_id]
         self.save_config()
         return task
+
+    # --- To-Do folders & collapsible panels ---
+
+    def _register_todo_folder(self, name: Any) -> str:
+        """Return the canonical folder name for ``name``, creating the folder if it is new."""
+        clean = str(name or "").strip()
+        if not clean:
+            return ""
+        for folder in self.todo_folders:
+            if folder.lower() == clean.lower():
+                return folder
+        self.todo_folders.append(clean)
+        return clean
+
+    @_transaction()
+    def add_todo_folder(self, name: str) -> bool:
+        before = len(self.todo_folders)
+        self._register_todo_folder(name)
+        if len(self.todo_folders) == before:
+            return False
+        self.save_config()
+        return True
+
+    @_transaction()
+    def rename_todo_folder(self, old: str, new: str) -> bool:
+        new = str(new or "").strip()
+        if old not in self.todo_folders or not new:
+            return False
+        if any(f.lower() == new.lower() and f != old for f in self.todo_folders):
+            return False
+        self.todo_folders = [new if f == old else f for f in self.todo_folders]
+        self._move_folder_color("todo", old, new)
+        self.collapsed_todo_folders = [new if f == old else f for f in self.collapsed_todo_folders]
+        for task in self.todo_tasks:
+            if task.get("folder") == old:
+                task["folder"] = new
+        self.save_config()
+        return True
+
+    @_transaction()
+    def delete_todo_folder(self, name: str) -> bool:
+        """Remove the folder; its tasks are kept, outside any folder."""
+        if name not in self.todo_folders:
+            return False
+        self.todo_folders = [f for f in self.todo_folders if f != name]
+        self._move_folder_color("todo", name, None)
+        self.collapsed_todo_folders = [f for f in self.collapsed_todo_folders if f != name]
+        for task in self.todo_tasks:
+            if task.get("folder") == name:
+                task["folder"] = ""
+        self.save_config()
+        return True
+
+    @_transaction()
+    def toggle_todo_folder_collapsed(self, name: str) -> bool:
+        if name in self.collapsed_todo_folders:
+            self.collapsed_todo_folders = [f for f in self.collapsed_todo_folders if f != name]
+        else:
+            self.collapsed_todo_folders = self.collapsed_todo_folders + [name]
+        self.save_config()
+        return name in self.collapsed_todo_folders
+
+    def todo_folder_buckets(self, tasks: List[Dict[str, Any]]) -> List[Tuple[str, List[Dict[str, Any]]]]:
+        """[(folder, tasks)] in folder order (empty folders included), then ("", unfiled tasks)."""
+        buckets = [(f, [t for t in tasks if t.get("folder") == f]) for f in self.todo_folders]
+        loose = [t for t in tasks if t.get("folder") not in self.todo_folders]
+        return buckets + ([("", loose)] if loose else [])
+
+    @_transaction()
+    def toggle_panel(self, name: str) -> bool:
+        """Show or hide an optional panel; returns True when it is now visible."""
+        if name in self.hidden_panels:
+            self.hidden_panels = [p for p in self.hidden_panels if p != name]
+        else:
+            self.hidden_panels = self.hidden_panels + [name]
+        self.save_config()
+        return name not in self.hidden_panels
+
+    @_transaction()
+    def set_tx_side_view(self, view: str):
+        self.tx_side_view = "categories" if view == "categories" else "calendar"
+        self.save_config()
+
+    def spend_by_day(self) -> Dict[str, float]:
+        """ISO date -> total spent in the displayed period."""
+        out: Dict[str, float] = {}
+        for entry in self.entries:
+            day = str(entry.get("date", ""))
+            out[day] = round(out.get(day, 0.0) + float(entry.get("price", 0.0) or 0.0), 2)
+        return out
+
+    def spend_by_category(self) -> List[Tuple[str, float]]:
+        """(category, total) of the displayed period, largest first."""
+        out: Dict[str, float] = {}
+        for entry in self.entries:
+            cat = str(entry.get("category", "Other"))
+            out[cat] = round(out.get(cat, 0.0) + float(entry.get("price", 0.0) or 0.0), 2)
+        return sorted(out.items(), key=lambda kv: kv[1], reverse=True)
+
+    def folder_color(self, kind: str, name: str) -> str:
+        """Chosen colour of a folder, "" if none. ``kind`` is "rec" or "todo"."""
+        return self.folder_colors.get(f"{kind}:{name}", "")
+
+    @_transaction()
+    def set_folder_color(self, kind: str, name: str, color: str):
+        self._move_folder_color(kind, name, None)
+        if name and color:
+            self.folder_colors = {**self.folder_colors, f"{kind}:{name}": color}
+        self.save_config()
+
+    def _move_folder_color(self, kind: str, old: str, new: Optional[str]) -> None:
+        """Carry a folder's colour over on rename; drop it when ``new`` is None."""
+        colors = dict(self.folder_colors)
+        color = colors.pop(f"{kind}:{old}", "")
+        if color and new:
+            colors[f"{kind}:{new}"] = color
+        self.folder_colors = colors
 
     def todo_sections(self) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
         """(open, done). Open: dated payments first (soonest due), then newest. Done: most recent first."""
@@ -3933,6 +4119,7 @@ class BudgetDataManager:
             return False
 
         self.recurring_groups = [new_clean if g == old_clean else g for g in self.recurring_groups]
+        self._move_folder_color("rec", old_clean, new_clean)
         self.collapsed_recurring_groups = [
             new_clean if g == old_clean else g for g in self.collapsed_recurring_groups
         ]
@@ -3956,6 +4143,7 @@ class BudgetDataManager:
         if not clean or clean not in self.recurring_groups:
             return False
         self.recurring_groups = [g for g in self.recurring_groups if g != clean]
+        self._move_folder_color("rec", clean, None)
         self.collapsed_recurring_groups = [g for g in self.collapsed_recurring_groups if g != clean]
         for bill in self.recurring_bills:
             if str(bill.get("group", "") or "").strip() == clean:

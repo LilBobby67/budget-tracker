@@ -31,7 +31,11 @@ from charts import (
     with_alpha,
 )
 from update_ui import build_update_section, notify_if_update
-from ui_kit import nav_tab, refine_palette, strip_emoji, titled, tr_plain
+from ui_kit import (
+    months_picker,
+    color_picker, emoji_picker, folder_look, header_look, icon_color, nav_tab, readable, refine_palette, strip_emoji, tag, titled,
+    toggle_mark, tr_plain, with_emoji,
+)
 from data_ui import attach, build_backup_section, convert_foreign
 from storage import parse_amount
 from win32_titlebar import apply_win32_dwm_titlebar, find_flet_windows_hwnd
@@ -83,7 +87,6 @@ from translations import (
     tr_savings_source,
     tr_sort,
     tr_theme,
-    tr_type,
 )
 
 # ---------------------------------------------------------------------------
@@ -207,7 +210,6 @@ def main(page: ft.Page):
     state: Dict[str, Any] = {
         "active_tab": 0,  # 0=Transactions, 1=Recurring, 2=Impulse, 3=Savings, 4=Analytics
         "tx_left_width": 344.0,
-        "tx_form_height": 370.0,
         # Transactions filters & pagination
         "search_query": "",
         "filter_type": "All",  # "All" | "Everyday Expense" | "Monthly Bill"
@@ -242,6 +244,7 @@ def main(page: ft.Page):
         "rec_new_group": "",
         "rec_start": date.today().isoformat(),
         "rec_end": "",
+        "rec_months": {"only": False, "months": set()},
         "rec_comment": "",
         # To-do tab form
         "editing_todo_id": None,
@@ -249,9 +252,15 @@ def main(page: ft.Page):
         "todo_note": "",
         "todo_amount": "",
         "todo_due": "",
+        "todo_folder": "",
+        "todo_new_folder": "",
         "todo_open_collapsed": False,
         "todo_done_collapsed": False,
         "due_sec_collapsed": False,
+        "other_sec_collapsed": False,
+        "filter_date": "",
+        "tx_cal_month": None,
+        "has_side": True,
         "cal_year": date.today().year,
         "cal_month": date.today().month,
         "cal_selected": date.today().isoformat(),
@@ -307,7 +316,7 @@ def main(page: ft.Page):
 
     def ic_sc(px: float) -> float:
         """Scale icon size subtly with ui_scale."""
-        return round(max(12.0, px * (1.0 + (data_mgr.ui_scale - 1.0) * 0.6)), 1)
+        return round(max(14.0, px * 1.2 * (1.0 + (data_mgr.ui_scale - 1.0) * 0.6)), 1)
 
     def build_scaled_text_theme(scale: float) -> Optional[ft.TextTheme]:
         if abs(scale - 1.0) < 1e-3:
@@ -584,13 +593,26 @@ def main(page: ft.Page):
             ),
         }
 
-    CONTROL_H = 36  # every field, dropdown, date picker and inline button
+    CONTROL_H = 40  # date pickers and inline buttons
+    # Text fields and dropdowns: Flet insets their box by 4px top and bottom (so it looks CONTROL_H tall),
+    # and always centres the dropdown arrow 24px from the top, hence the fixed, unscaled 48.
+    FIELD_H = 48
 
     def is_narrow() -> bool:
         """True when the one-line filter, extra income and wishlist rows no longer fit (large UI size or small window)."""
         width = page.width if isinstance(page.width, (int, float)) and page.width > 0 else 1536
         return width < 1450 * data_mgr.ui_scale
 
+
+    LIST_MAX_W = 760
+
+    def wide_screen() -> bool:
+        width = page.width if isinstance(page.width, (int, float)) and page.width > 0 else 1536
+        return width >= 2000 * data_mgr.ui_scale
+
+    def side_panel_fits() -> bool:
+        width = page.width if isinstance(page.width, (int, float)) and page.width > 0 else 1536
+        return width >= 1250 * data_mgr.ui_scale
 
     def make_textfield(
         value: str = "",
@@ -626,7 +648,7 @@ def main(page: ft.Page):
             opacity=0.58 if greyed else 1.0,
             border=_input_border(p, disabled=greyed),
             dense=dense,
-            height=sc(CONTROL_H),
+            height=FIELD_H,
             content_padding=ft.Padding.symmetric(horizontal=10, vertical=sc(10)),
             on_change=on_change,
             on_submit=on_submit,
@@ -643,7 +665,7 @@ def main(page: ft.Page):
         tooltip: Optional[str] = None,
     ) -> ft.Dropdown:
         p = pal()
-        arrow = ft.Icon(ft.Icons.ARROW_DROP_DOWN_ROUNDED, size=ic_sc(18), color=p["muted"], offset=ft.Offset(0, -0.45))
+        arrow = ft.Icon(ft.Icons.ARROW_DROP_DOWN_ROUNDED, size=ic_sc(18), color=p["muted"])
         return ft.Dropdown(
             options=options,
             value=value,
@@ -660,7 +682,7 @@ def main(page: ft.Page):
             opacity=0.6 if disabled else 1.0,
             border=_input_border(p, disabled=disabled),
             dense=True,
-            height=sc(CONTROL_H),
+            height=FIELD_H,
             content_padding=ft.Padding.symmetric(horizontal=10, vertical=sc(10)),
             trailing_icon=arrow,
             selected_trailing_icon=arrow,
@@ -765,9 +787,6 @@ def main(page: ft.Page):
     def make_col_splitter(target, state_key, default_val, min_val, max_val) -> ft.GestureDetector:
         return _make_splitter(target, state_key, default_val, min_val, max_val, horizontal=True)
 
-    def make_row_splitter(target, state_key, default_val, min_val, max_val) -> ft.GestureDetector:
-        return _make_splitter(target, state_key, default_val, min_val, max_val, horizontal=False)
-
     def make_date_field(
         label: str = "",
         value: str = "",
@@ -803,7 +822,7 @@ def main(page: ft.Page):
             visible=False,
             disabled=disabled,
         )
-        drop_icon = ft.Icon(ft.Icons.ARROW_DROP_DOWN_ROUNDED, size=ic_sc(16), color=p["muted"])
+        drop_icon = ft.Icon(ft.Icons.ARROW_DROP_DOWN_ROUNDED, size=ic_sc(16), color=icon_color(ft.Icons.ARROW_DROP_DOWN_ROUNDED, p["muted"]))
 
         box = ft.Container(
             content=ft.Row(
@@ -1138,24 +1157,10 @@ def main(page: ft.Page):
         p = pal()
         months = data_mgr.list_available_months()
         cur_suffix = t("month_current_suffix")
-        month_opts: List[ft.DropdownOption] = []
-        for mk in months:
-            lbl = data_mgr.format_period(mk, compact=True)
-            text = f"{lbl} {cur_suffix}" if mk == data_mgr.current_month else lbl
-            month_opts.append(ft.DropdownOption(key=mk, text=text))
         if data_mgr.active_display_month not in months:
-            month_opts.insert(
-                0,
-                ft.DropdownOption(
-                    key=data_mgr.active_display_month,
-                    text=data_mgr.format_period(data_mgr.active_display_month, compact=True),
-                ),
-            )
+            months = [data_mgr.active_display_month, *months]
 
-        def on_period_select(e):
-            mk = e.control.value
-            if not mk:
-                return
+        def select_period(mk: str):
             if mk == data_mgr.current_month:
                 if data_mgr.view_mode:
                     return_to_current_month()
@@ -1175,11 +1180,46 @@ def main(page: ft.Page):
             fit=ft.BoxFit.CONTAIN,
         )
 
-        period_dd = make_dropdown(
-            options=month_opts,
-            value=data_mgr.active_display_month,
-            width=sc(215),
-            on_select=on_period_select,
+        def header_box(content: ft.Control, **kwargs) -> ft.Container:
+            """The period picker and the payday button share one size."""
+            return ft.Container(
+                content=content,
+                height=sc(CONTROL_H),
+                border_radius=8,
+                padding=ft.Padding.symmetric(horizontal=12),
+                alignment=ft.Alignment.CENTER,
+                **kwargs,
+            )
+
+        def period_item(mk: str) -> ft.PopupMenuItem:
+            label = data_mgr.format_period(mk, compact=True)
+            if mk == data_mgr.current_month:
+                label = f"{label} {cur_suffix}"
+            return ft.PopupMenuItem(
+                content=ft.Text(label, size=fsc(12.5), color=p["text"], weight=ft.FontWeight.BOLD if mk == data_mgr.active_display_month else None),
+                on_click=lambda _e, k=mk: select_period(k),
+            )
+
+        period_label = data_mgr.format_period(compact=True) + (t("mode_archive") if data_mgr.view_mode else "")
+        period_dd = ft.PopupMenuButton(
+            items=[period_item(mk) for mk in months],
+            tooltip=t("tip_pick_period"),
+            bgcolor=p["surface"],
+            menu_position=ft.PopupMenuPosition.UNDER,
+            padding=0,
+            content=header_box(
+                ft.Row(
+                    [
+                        ft.Icon(ft.Icons.INSERT_CHART_OUTLINED_ROUNDED, size=ic_sc(15), color=icon_color(ft.Icons.INSERT_CHART_OUTLINED_ROUNDED)),
+                        ft.Text(period_label, size=fsc(13.5), weight=ft.FontWeight.BOLD, color=p["text"]),
+                        ft.Icon(ft.Icons.ARROW_DROP_DOWN_ROUNDED, size=ic_sc(15), color=p["muted"]),
+                    ],
+                    spacing=6,
+                    tight=True,
+                    vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                ),
+                border=ft.Border.all(1, p["border"]),
+            ),
         )
 
         def ghost(icon: str, tooltip: str, on_click, disabled: bool = False, size: float = 17) -> ft.IconButton:
@@ -1193,19 +1233,20 @@ def main(page: ft.Page):
                 on_click=on_click,
             )
 
-        salary_today_btn = ft.FilledButton(
-            content=titled(
+        salary_today_btn = header_box(
+            titled(
                 ft.Icons.PAYMENTS_OUTLINED,
-                ft.Text(t("btn_salary_today"), size=fsc(11.5), weight=ft.FontWeight.W_600, color=contrast_text_for_bg(p["primary"])),
+                ft.Text(t("btn_salary_today"), size=fsc(12), weight=ft.FontWeight.BOLD, color=contrast_text_for_bg(p["primary"])),
                 ic_sc(15),
             ),
             bgcolor=p["primary"],
-            disabled=data_mgr.view_mode,
+            ink=not data_mgr.view_mode,
+            opacity=0.5 if data_mgr.view_mode else 1.0,
             tooltip=t("tip_salary_today"),
-            height=sc(CONTROL_H),
-            style=ft.ButtonStyle(padding=ft.Padding.symmetric(horizontal=12, vertical=0)),
-            on_click=lambda _e: trigger_early_payday_flow(date.today().isoformat()),
+            on_click=None if data_mgr.view_mode else (lambda _e: trigger_early_payday_flow(date.today().isoformat())),
         )
+        # titled() colours the icon by meaning; on the filled button it must match the label instead
+        salary_today_btn.content.controls[0].color = contrast_text_for_bg(p["primary"])
 
         return ft.Container(
             bgcolor=p["surface"],
@@ -1343,7 +1384,7 @@ def main(page: ft.Page):
         }
 
         hdr_items: List[ft.Control] = [
-            ft.Icon(kpi_icons.get(card_key, ft.Icons.CIRCLE_OUTLINED), size=ic_sc(15), color=p["muted"]),
+            ft.Icon(kpi_icons.get(card_key, ft.Icons.CIRCLE_OUTLINED), size=ic_sc(15), color=icon_color(kpi_icons.get(card_key), p["muted"])),
             ft.Text(title.upper(), size=fsc(10), weight=ft.FontWeight.W_600, color=p["muted"], expand=True),
         ]
         if badge_right is not None:
@@ -1373,19 +1414,7 @@ def main(page: ft.Page):
         s = summary if summary is not None else data_mgr.compute_summary()
         sav = s["savings_stats"]
         daily = s["daily_stats"]
-        mode_tag = t("mode_archive") if data_mgr.view_mode else ""
-
-        controls: List[ft.Control] = [
-            ft.Container(
-                padding=ft.Padding(4, 2, 4, 4),
-                content=titled(ft.Icons.INSERT_CHART_OUTLINED_ROUNDED, ft.Text(
-                    t("sidebar_month_hdr", month=s["period_label"], mode_tag=mode_tag),
-                    size=fsc(13.5),
-                    weight=ft.FontWeight.BOLD,
-                    color=p["text"],
-                ), ic_sc(15)),
-            )
-        ]
+        controls: List[ft.Control] = []
 
         order = list(data_mgr.sidebar_card_order)
         total_cards = len(order)
@@ -1647,9 +1676,12 @@ def main(page: ft.Page):
             except Exception:
                 pass
 
+        tab_h = max(40, sc(40))
+        # first KPI card level with the panels under the tab strip (strip + its margins + panel padding)
+        sidebar_container.padding = ft.Padding(12, tab_h + 12, 6, 12)
         tab_bar_slot.content = ft.Container(
-            border=ft.Border.only(bottom=ft.BorderSide(1, p["border"])),
             margin=ft.Margin(6, 2, 12, 4),
+            height=tab_h,
             content=ft.GestureDetector(
                 content=tab_row,
                 on_scroll=_tab_wheel,
@@ -1756,7 +1788,7 @@ def main(page: ft.Page):
         desc = str(entry_data["description"])
 
         details: List[ft.Control] = [
-            make_pill(t("mc_badge"), p["badge_want_bg"], p["badge_want_fg"], font_size=10.5),
+            ft.Row([make_pill(t("mc_badge"), p["badge_want_bg"], p["badge_want_fg"], font_size=10.5)]),
             ft.Text(t("mc_prompt", cur=cur, price=f"{price:,.2f}"), size=fsc(13), color=p["muted"]),
             ft.Text(f'"{desc}"', size=fsc(16), weight=ft.FontWeight.BOLD, color=p["text"]),
         ]
@@ -1787,8 +1819,16 @@ def main(page: ft.Page):
         else:
             w_msg = t("mc_want_total", cur=cur, proj=f"{proj_want:,.2f}")
             w_col = p["muted"]
-        details.append(ft.Text(w_msg, size=fsc(12), weight=ft.FontWeight.W_600, color=w_col))
-        details.append(ft.Text(t("mc_question"), size=fsc(12.5), italic=True, color=p["text"]))
+        details.append(
+            ft.Container(
+                bgcolor=p["surface_alt"],
+                border=ft.Border.all(1, p["border"]),
+                border_radius=8,
+                padding=10,
+                content=ft.Text(w_msg, size=fsc(12), color=p["text"] if w_col == p["muted"] else w_col),
+            )
+        )
+        details.append(ft.Text(t("mc_question"), size=fsc(12.5), color=p["text"]))
 
         def _resist(_e):
             page.pop_dialog()
@@ -1812,7 +1852,7 @@ def main(page: ft.Page):
             modal=True,
             bgcolor=p["surface"],
             title=ft.Text(t("mc_title"), size=fsc(15), weight=ft.FontWeight.BOLD, color=p["text"]),
-            content=ft.Container(width=470, content=ft.Column(details, spacing=10, tight=True)),
+            content=ft.Container(width=470, content=ft.Column(details, spacing=10, tight=True, horizontal_alignment=ft.CrossAxisAlignment.STRETCH)),
             actions=[
                 ft.FilledButton(
                     content=ft.Text(t("mc_btn_resist"), size=fsc(11.5), weight=ft.FontWeight.BOLD),
@@ -1911,13 +1951,6 @@ def main(page: ft.Page):
             disabled=vm,
             expand=True,
             on_select=lambda e: state.__setitem__("tx_cat", e.control.value or CATEGORIES[0]),
-        )
-        type_dd = make_dropdown(
-            options=[ft.DropdownOption(key=et, text=tr_type(lang, et)) for et in EXPENSE_TYPES],
-            value=state["tx_type"] if state["tx_type"] in EXPENSE_TYPES else EXPENSE_TYPES[0],
-            disabled=vm,
-            expand=True,
-            on_select=lambda e: state.__setitem__("tx_type", e.control.value or EXPENSE_TYPES[0]),
         )
         comment_tf = make_textfield(
             value=state["tx_comment"],
@@ -2075,13 +2108,46 @@ def main(page: ft.Page):
         form_hdr_text = (
             t("form_edit_entry", desc=state["tx_desc"][:24]) if is_edit else t("form_add_entry")
         )
+        preset_by_key = {str(pr.get("id")): pr for pr in data_mgr.presets}
+
+        def _preset_text(pr: Dict[str, Any]) -> str:
+            price = float(pr.get("price", 0.0) or 0.0)
+            label = str(pr.get("label") or pr.get("description", ""))
+            return f"{label}  ·  {fmt_money(price)}" if price > 0 else label
+
+        preset_dd = make_dropdown(
+            options=[ft.DropdownOption(key=k, text=_preset_text(pr)) for k, pr in preset_by_key.items()],
+            label=t("hdr_quick_presets"),
+            disabled=vm,
+            expand=True,
+            on_select=lambda e: apply_preset(preset_by_key[e.control.value]) if e.control.value in preset_by_key else None,
+        )
+        preset_row = ft.Row(
+            [
+                preset_dd,
+                ft.IconButton(
+                    icon=ft.Icons.SETTINGS_OUTLINED,
+                    icon_size=ic_sc(18),
+                    icon_color=p["muted"],
+                    tooltip=t("btn_manage"),
+                    disabled=vm,
+                    on_click=lambda _e: open_preset_manager_dialog(),
+                ),
+            ],
+            spacing=4,
+            vertical_alignment=ft.CrossAxisAlignment.CENTER,
+        )
         form_controls: List[ft.Control] = [
-            ft.Text(form_hdr_text, size=fsc(13.5), weight=ft.FontWeight.BOLD, color=p["primary"] if is_edit else p["text"]),
+            ft.Text(form_hdr_text, size=fsc(15), weight=ft.FontWeight.BOLD, color=p["primary"] if is_edit else p["text"]),
+            preset_row,
+            ft.Divider(height=1, color=p["border"]),
             desc_tf,
-            ft.Row([price_tf, date_h.control] if is_edit else [price_tf, cur_dd, date_h.control], spacing=8),
-            ft.Row([cat_dd, type_dd], spacing=8),
+            ft.Row([price_tf] if is_edit else [price_tf, cur_dd], spacing=8),
+            date_h.control,
+            ft.Row([cat_dd]),
             nec_row,
             comment_tf,
+            ft.Container(height=2),
             ft.FilledButton(
                 content=ft.Text(t("btn_save_changes") if is_edit else t("btn_add_entry"), size=fsc(12.5), weight=ft.FontWeight.BOLD),
                 bgcolor=p["success"] if is_edit else p["primary"],
@@ -2123,13 +2189,13 @@ def main(page: ft.Page):
             )
 
         form_card = make_card(
-            padding=13,
-            height=max(sc(state["tx_form_height"]), 315),  # small scales keep the 9px font floor
+            padding=16,
+            expand=True,
             border_color=p["primary"] if is_edit else p["border"],
-            content=ft.Column(form_controls, horizontal_alignment=ft.CrossAxisAlignment.STRETCH, spacing=8, scroll=ft.ScrollMode.AUTO, expand=True),
+            content=ft.Column(form_controls, horizontal_alignment=ft.CrossAxisAlignment.STRETCH, spacing=12, scroll=ft.ScrollMode.AUTO, expand=True),
         )
 
-        # Quick Presets Card (in-place form fill when not leaving edit mode)
+        # Fill the form from a preset (in place unless we are leaving edit mode)
         def apply_preset(pr: Dict[str, Any]):
             if vm:
                 return
@@ -2139,7 +2205,7 @@ def main(page: ft.Page):
             pr_p = float(pr.get("price", 0.0) or 0.0)
             state["tx_price"] = f"{pr_p:.2f}" if pr_p > 0 else ""
             state["tx_cat"] = str(pr.get("category", CATEGORIES[0]))
-            state["tx_type"] = str(pr.get("type", EXPENSE_TYPES[0]))
+            state["tx_type"] = EXPENSE_TYPES[0]
             state["tx_nec"] = str(pr.get("necessity", "Unnecessary"))
             if was_edit:
                 render_active_tab(push=True)
@@ -2147,7 +2213,6 @@ def main(page: ft.Page):
                 desc_tf.value = state["tx_desc"]
                 price_tf.value = state["tx_price"]
                 cat_dd.value = state["tx_cat"] if state["tx_cat"] in CATEGORIES else CATEGORIES[0]
-                type_dd.value = state["tx_type"] if state["tx_type"] in EXPENSE_TYPES else EXPENSE_TYPES[0]
                 set_tx_nec(state["tx_nec"], push=False)
                 try:
                     form_card.update()
@@ -2155,71 +2220,9 @@ def main(page: ft.Page):
                     pass
             show_toast(t("toast_preset_loaded", desc=state["tx_desc"]), kind="info", duration_sec=2.0)
 
-        preset_chips: List[ft.Control] = []
-        if not data_mgr.presets:
-            preset_chips.append(ft.Text(t("empty_presets_bar"), size=fsc(11.5), color=p["muted"]))
-        else:
-            for pr in data_mgr.presets:
-                is_want = pr.get("necessity") == "Unnecessary"
-                bg = p["chip_want_bg"] if is_want else p["chip_need_bg"]
-                fg = p["chip_want_fg"] if is_want else p["chip_need_fg"]
-                bd = p["chip_want_border"] if is_want else p["chip_need_border"]
-                pr_price = float(pr.get("price", 0.0) or 0.0)
-                price_tag = f" {fmt_money(pr_price, 0)}" if pr_price > 0 else ""
-                preset_chips.append(
-                    ft.Container(
-                        content=ft.Row(
-                            [
-                                ft.Text(
-                                    str(pr.get("label") or pr.get("description", "")),
-                                    size=fsc(11.5),
-                                    weight=ft.FontWeight.W_600,
-                                    color=fg,
-                                    expand=True,
-                                    max_lines=1,
-                                    overflow=ft.TextOverflow.ELLIPSIS,
-                                ),
-                                ft.Text(price_tag, size=fsc(11), weight=ft.FontWeight.BOLD, color=fg),
-                            ],
-                            spacing=4,
-                        ),
-                        bgcolor=bg,
-                        border=ft.Border.all(1, bd),
-                        border_radius=6,
-                        padding=ft.Padding.symmetric(horizontal=12, vertical=8),
-                        ink=not vm,
-                        opacity=0.55 if vm else 1.0,
-                        on_click=None if vm else (lambda _e, item=pr: apply_preset(item)),
-                    )
-                )
-
-        presets_card = make_card(
-            padding=12,
-            expand=True,
-            content=ft.Column(
-                [
-                    ft.Row(
-                        [
-                            titled(ft.Icons.BOLT_OUTLINED, ft.Text(t("hdr_quick_presets"), size=fsc(12.5), weight=ft.FontWeight.BOLD, color=p["text"], expand=True), ic_sc(15)),
-                            ft.TextButton(
-                                content=titled(ft.Icons.SETTINGS_OUTLINED, ft.Text(t("btn_manage"), size=fsc(11), color=p["primary"]), ic_sc(15)),
-                                disabled=vm,
-                                on_click=lambda _e: open_preset_manager_dialog(),
-                            ),
-                        ],
-                        vertical_alignment=ft.CrossAxisAlignment.CENTER,
-                    ),
-                    ft.ListView(controls=preset_chips, spacing=5, expand=True),
-                ],
-                spacing=6,
-                expand=True,
-            ),
-        )
-
-        tx_v_splitter = make_row_splitter(form_card, "tx_form_height", 370.0, 170.0, 640.0)
         left_col = ft.Container(
             width=sc(state["tx_left_width"]),
-            content=ft.Column([form_card, tx_v_splitter, presets_card], spacing=0, expand=True),
+            content=ft.Column([form_card], spacing=0, expand=True),
         )
 
         # --- RIGHT COLUMN: Filter Bar + Extra Income Bar + Grouped List ---
@@ -2227,16 +2230,172 @@ def main(page: ft.Page):
         count_txt_ctrl = ft.Text("", size=fsc(11.5), weight=ft.FontWeight.W_600, color=p["muted"])
         tx_list_slot = ft.Container(expand=True)
 
+        # Side panel beside the list: spending calendar or category summary
+        side_card = make_card(padding=12, expand=9, content=ft.Column([]))
+
+        def pick_day(iso: str):
+            state["filter_date"] = "" if state["filter_date"] == iso else iso
+            state["tx_visible_limit"] = TX_PAGE_SIZE
+            rebuild_side(push=True)
+            _rebuild_tx_list(push=True)
+
+        def pick_view(view: str):
+            data_mgr.set_tx_side_view(view)
+            if view != "calendar" and state["filter_date"]:
+                state["filter_date"] = ""
+                _rebuild_tx_list(push=True)
+            rebuild_side(push=True)
+
+        def move_month(delta: int):
+            year, month = state["tx_cal_month"]
+            year, month0 = divmod(year * 12 + month - 1 + delta, 12)
+            state["tx_cal_month"] = (year, month0 + 1)
+            rebuild_side(push=True)
+
+        def view_button(view: str, icon, label: str) -> ft.Control:
+            active = data_mgr.tx_side_view == view
+            return ft.Container(
+                content=titled(icon, ft.Text(label, size=fsc(11.5), weight=ft.FontWeight.W_600, color=p["text"] if active else p["muted"]), ic_sc(15)),
+                bgcolor=p["surface"] if active else "transparent",
+                border=ft.Border.all(1, p["primary"] if active else "transparent"),
+                border_radius=6,
+                padding=ft.Padding.symmetric(horizontal=10, vertical=5),
+                ink=True,
+                on_click=lambda _e: pick_view(view),
+            )
+
+        def calendar_view() -> List[ft.Control]:
+            if state["tx_cal_month"] is None:
+                anchor = min(max(date.today(), data_mgr.period_start), data_mgr.period_end)
+                state["tx_cal_month"] = (anchor.year, anchor.month)
+            year, month = state["tx_cal_month"]
+            totals = data_mgr.spend_by_day()
+            peak = max(totals.values(), default=0.0)
+
+            def cell(day: int) -> ft.Control:
+                if not day:
+                    return ft.Container(expand=True, height=sc(46))
+                iso = date(year, month, day).isoformat()
+                spent = totals.get(iso, 0.0)
+                selected = state["filter_date"] == iso
+                heat = 0.08 + 0.3 * (spent / peak) if spent > 0 and peak > 0 else 0.0
+                lines: List[ft.Control] = [ft.Text(str(day), size=fsc(13), weight=ft.FontWeight.BOLD, color=p["text"])]
+                if spent:
+                    lines.append(ft.Text(fmt_money(spent, 0), size=fsc(11.5), weight=ft.FontWeight.W_600, color=p["text"], max_lines=1))
+                return ft.Container(
+                    expand=True,
+                    height=sc(46),
+                    border_radius=6,
+                    bgcolor=blend_hex_colors(p["surface"], p["primary"], heat),
+                    border=ft.Border.all(2 if selected else 1, p["primary"] if selected else p["border"]),
+                    ink=True,
+                    on_click=lambda _e: pick_day(iso),
+                    content=ft.Column(lines, spacing=0, horizontal_alignment=ft.CrossAxisAlignment.CENTER, alignment=ft.MainAxisAlignment.CENTER),
+                )
+
+            weekdays = SHORT_WEEKDAYS.get(lang, SHORT_WEEKDAYS["en"])
+            out: List[ft.Control] = [
+                ft.Row(
+                    [
+                        ft.IconButton(icon=ft.Icons.CHEVRON_LEFT_ROUNDED, icon_size=ic_sc(18), icon_color=p["muted"], on_click=lambda _e: move_month(-1)),
+                        ft.Text(f"{FULL_MONTHS.get(lang, FULL_MONTHS['en'])[month - 1]} {year}", size=fsc(13), weight=ft.FontWeight.BOLD, color=p["text"], expand=True, text_align=ft.TextAlign.CENTER),
+                        ft.IconButton(icon=ft.Icons.CHEVRON_RIGHT_ROUNDED, icon_size=ic_sc(18), icon_color=p["muted"], on_click=lambda _e: move_month(1)),
+                    ],
+                    vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                ),
+                ft.Row([ft.Container(expand=True, content=ft.Text(d, size=fsc(12), weight=ft.FontWeight.BOLD, color=p["text"], text_align=ft.TextAlign.CENTER)) for d in weekdays], spacing=3),
+            ]
+            out += [ft.Row([cell(d) for d in week], spacing=3) for week in calendar.monthcalendar(year, month)]
+            if state["filter_date"]:
+                day_total = totals.get(state["filter_date"], 0.0)
+                out.append(ft.Text(f"{state['filter_date']}: {fmt_money(day_total)}", size=fsc(12), weight=ft.FontWeight.W_600, color=p["text"]))
+            else:
+                out.append(ft.Text(t("side_cal_hint"), size=fsc(11.5), color=p["text"]))
+            return out
+
+        def category_view() -> List[ft.Control]:
+            totals = data_mgr.spend_by_category()
+            whole = sum(v for _, v in totals)
+            if whole <= 0:
+                return [ft.Text(t("empty_trans_none"), size=fsc(12), color=p["muted"])]
+            out: List[ft.Control] = [ft.Text(fmt_money(whole), size=fsc(19), weight=ft.FontWeight.W_600, color=p["text"])]
+            for cat, amount in totals:
+                colour = readable(CATEGORY_COLORS.get(cat, "#64748B"))
+                share = max(0.0, min(1.0, amount / whole))
+                out.append(
+                    ft.Column(
+                        [
+                            ft.Row(
+                                [
+                                    ft.Icon(CATEGORY_ICONS.get(cat, ft.Icons.CATEGORY_ROUNDED), size=ic_sc(15), color=colour),
+                                    ft.Text(tr_category(lang, cat), size=fsc(12), color=p["text"], expand=True),
+                                    ft.Text(f"{fmt_money(amount)}  ·  {share * 100:.0f}%", size=fsc(11.5), weight=ft.FontWeight.W_600, color=p["text"]),
+                                ],
+                                spacing=6,
+                            ),
+                            ft.ProgressBar(value=share, color=colour, bgcolor=p["progress_track"], height=5, border_radius=3),
+                        ],
+                        spacing=3,
+                        tight=True,
+                    )
+                )
+            return out
+
+        def rebuild_side(push: bool = False):
+            if not state["has_side"] and not side_panel_fits():
+                return
+            body = calendar_view() if data_mgr.tx_side_view == "calendar" else category_view()
+            toggle = ft.Container(
+                bgcolor=p["seg_bg"],
+                border=ft.Border.all(1, p["border"]),
+                border_radius=8,
+                padding=3,
+                content=ft.Row(
+                    [
+                        view_button("calendar", ft.Icons.CALENDAR_MONTH_OUTLINED, t("side_calendar")),
+                        view_button("categories", ft.Icons.DONUT_LARGE_OUTLINED, t("side_categories")),
+                    ],
+                    spacing=2,
+                    tight=True,
+                ),
+            )
+            top: List[ft.Control] = [toggle, ft.Container(expand=True)]
+            if data_mgr.tx_side_view == "calendar":
+                picked = state["filter_date"]
+                top.append(
+                    ft.OutlinedButton(
+                        content=titled(ft.Icons.CLOSE_ROUNDED, ft.Text(t("side_clear"), size=fsc(11.5), color=p["danger"] if picked else p["muted"]), ic_sc(14)),
+                        disabled=not picked,
+                        height=sc(CONTROL_H),
+                        style=ft.ButtonStyle(shape=ft.RoundedRectangleBorder(radius=6), padding=ft.Padding.symmetric(horizontal=10, vertical=0)),
+                        on_click=lambda _e: pick_day(state["filter_date"]),
+                    )
+                )
+            side_card.content = ft.Column([ft.Row(top, vertical_alignment=ft.CrossAxisAlignment.CENTER), *body], spacing=7, scroll=ft.ScrollMode.AUTO, expand=True)
+            if push:
+                try:
+                    side_card.update()
+                except Exception:
+                    pass
+
+        row_no = [0]
+
         # Helper to render a single expense row
         def make_entry_row(item: Dict[str, Any], is_rec: bool = False) -> ft.Container:
+            row_no[0] += 1
+            row_bg = p["surface"] if row_no[0] % 2 else blend_hex_colors(p["surface"], p["primary"], 0.09)
             is_paid = bool(item.get("paid", False)) if is_rec else False
             cat = item.get("category", "Other")
-            cat_col = CATEGORY_COLORS.get(cat, "#64748B")
+            cat_col = readable(CATEGORY_COLORS.get(cat, "#64748B"))
             is_want = item.get("necessity") == "Unnecessary"
 
-            meta = [item.get("date", ""), tr_category(lang, cat)]
+            tags: List[ft.Control] = [
+                ft.Text(item.get("date", ""), size=fsc(10.5), color=p["muted"]),
+                tag(tr_category(lang, cat), cat_col, p, fsc(10)),
+            ]
             if is_want:
-                meta.append(t("badge_want"))
+                tags.append(tag(t("badge_want"), "#F59E0B", p, fsc(10)))
+            meta: List[str] = []
             cmt = (item.get("comment") or "").strip()
             if cmt:
                 meta.append(cmt)
@@ -2271,14 +2430,14 @@ def main(page: ft.Page):
                 ft.IconButton(
                     icon=ft.Icons.EDIT_OUTLINED,
                     icon_size=ic_sc(15),
-                    icon_color=with_alpha(p["muted"], 0.8),
+                    icon_color=icon_color(ft.Icons.EDIT_OUTLINED),
                     disabled=vm,
                     on_click=lambda _e, it=item: load_entry_for_edit(it),
                 ),
                 ft.IconButton(
                     icon=ft.Icons.DELETE_OUTLINE_ROUNDED,
                     icon_size=ic_sc(15),
-                    icon_color=with_alpha(p["muted"], 0.8),
+                    icon_color=icon_color(ft.Icons.DELETE_OUTLINE_ROUNDED),
                     disabled=vm,
                     on_click=lambda _e, it=item: confirm_delete_entry(it),
                 ),
@@ -2286,12 +2445,12 @@ def main(page: ft.Page):
 
             status_col = p["success"] if is_paid else p["warning"]
             return ft.Container(
-                bgcolor=p["surface"],
+                bgcolor=row_bg,
                 border=ft.Border.all(1, p["border"]),
                 border_radius=8,
                 clip_behavior=ft.ClipBehavior.HARD_EDGE,
                 content=ft.Container(
-                    border=ft.Border.only(left=ft.BorderSide(2, status_col if is_rec else p["surface"])),
+                    border=ft.Border.only(left=ft.BorderSide(2, status_col if is_rec else row_bg)),
                     padding=ft.Padding(10, 6, 4, 6),
                     content=ft.Row(
                         [
@@ -2313,12 +2472,11 @@ def main(page: ft.Page):
                                         max_lines=1,
                                         overflow=ft.TextOverflow.ELLIPSIS,
                                     ),
-                                    ft.Text(
-                                        "  ·  ".join(str(m) for m in meta),
-                                        size=fsc(10.5),
-                                        color=p["muted"],
-                                        max_lines=1,
-                                        overflow=ft.TextOverflow.ELLIPSIS,
+                                    ft.Row(
+                                        tags + [ft.Text("  ·  ".join(str(m) for m in meta), size=fsc(10.5), color=p["muted"])] * bool(meta),
+                                        spacing=5,
+                                        run_spacing=3,
+                                        wrap=True,
                                     ),
                                 ],
                                 spacing=2,
@@ -2329,6 +2487,25 @@ def main(page: ft.Page):
                         spacing=10,
                         vertical_alignment=ft.CrossAxisAlignment.CENTER,
                     ),
+                ),
+            )
+
+        def section_header(icon, title: str, meta: str, meta_col: str, collapsed: bool, on_toggle, tooltip: Optional[str] = None) -> ft.Control:
+            """One header design for every collapsible list on the Transactions tab."""
+            label = titled(icon, ft.Text(title, size=fsc(13.5), weight=ft.FontWeight.BOLD, color=p["text"], expand=True), ic_sc(15))
+            label.expand = True
+            return ft.Container(
+                **header_look(icon_color(icon, p["primary"]), p),
+                border_radius=8,
+                margin=ft.Margin(0, 6, 0, 0),
+                padding=ft.Padding(12, 9, 8, 9),
+                ink=True,
+                on_click=on_toggle,
+                tooltip=tooltip,
+                content=ft.Row(
+                    [label, ft.Text(meta, size=fsc(12.5), weight=ft.FontWeight.BOLD, color=p["text"]), toggle_mark(collapsed, p)],
+                    spacing=8,
+                    vertical_alignment=ft.CrossAxisAlignment.CENTER,
                 ),
             )
 
@@ -2371,8 +2548,11 @@ def main(page: ft.Page):
                     ordered_entries = sorted(data_mgr.entries, key=lambda x: (x.get("date", ""), x.get("id", 0)), reverse=True)
                 tx_cache["sorted_entries"][sort_option] = ordered_entries
 
+            row_no[0] = 0
             filtered: List[Dict[str, Any]] = []
             for entry in ordered_entries:
+                if state["filter_date"] and entry.get("date") != state["filter_date"]:
+                    continue
                 if state["filter_type"] != "All" and entry.get("type") != state["filter_type"]:
                     continue
                 if state["filter_necessity"] != "All" and entry.get("necessity") != state["filter_necessity"]:
@@ -2384,7 +2564,7 @@ def main(page: ft.Page):
                 filtered.append(entry)
 
             filt_total = sum(float(x.get("price", 0.0)) for x in filtered)
-            is_filtered = bool(q or state["filter_type"] != "All" or state["filter_necessity"] != "All" or state["filter_category"] != "All")
+            is_filtered = bool(q or state["filter_date"] or state["filter_type"] != "All" or state["filter_necessity"] != "All" or state["filter_category"] != "All")
             count_txt_ctrl.value = (
                 t("count_entries_filtered", shown=len(filtered), total=len(data_mgr.entries), cur=cur, amount=f"{filt_total:,.2f}")
                 if is_filtered
@@ -2403,34 +2583,14 @@ def main(page: ft.Page):
                     _rebuild_tx_list(push=True)
 
                 list_controls.append(
-                    ft.Container(
-                        bgcolor=p["surface_alt"],
-                        border=ft.Border.all(1, p["border"]),
-                        border_radius=8,
-                        padding=ft.Padding.symmetric(horizontal=12, vertical=7),
-                        ink=True,
-                        on_click=_toggle_xi,
-                        tooltip=t("tip_extra_inc_expand") if xi_collapsed else t("tip_extra_inc_minimize"),
-                        content=ft.Row(
-                            [
-                                titled(ft.Icons.PAYMENTS_OUTLINED, ft.Text(
-                                    t("trans_sec_extra_income", count=len(data_mgr.extra_incomes)),
-                                    size=fsc(12),
-                                    weight=ft.FontWeight.BOLD,
-                                    color=p["badge_day_fg"],
-                                    expand=True,
-                                ), ic_sc(15)),
-                                ft.Text(
-                                    t("trans_sec_extra_income_meta", cur=cur, amount=f"{xi_total:,.2f}"),
-                                    size=fsc(12),
-                                    weight=ft.FontWeight.BOLD,
-                                    color=p["success"],
-                                ),
-                                ft.Text(t("btn_expand_rec") if xi_collapsed else t("btn_minimize_rec"), size=fsc(11), color=p["badge_day_fg"]),
-                            ],
-                            spacing=8,
-                            vertical_alignment=ft.CrossAxisAlignment.CENTER,
-                        ),
+                    section_header(
+                        ft.Icons.PAYMENTS_OUTLINED,
+                        t("trans_sec_extra_income", count=len(data_mgr.extra_incomes)),
+                        t("trans_sec_extra_income_meta", cur=cur, amount=f"{xi_total:,.2f}"),
+                        p["success"],
+                        xi_collapsed,
+                        _toggle_xi,
+                        t("tip_extra_inc_expand") if xi_collapsed else t("tip_extra_inc_minimize"),
                     )
                 )
                 if not xi_collapsed:
@@ -2473,8 +2633,8 @@ def main(page: ft.Page):
                                             overflow=ft.TextOverflow.ELLIPSIS,
                                         ),
                                         ft.Text(f"+{fmt_money(float(xi['amount']))}", size=fsc(13), weight=ft.FontWeight.BOLD, color=p["success"]),
-                                        ft.IconButton(icon=ft.Icons.EDIT_OUTLINED, icon_size=ic_sc(16), icon_color=p["muted"], disabled=vm, on_click=_edit_xi),
-                                        ft.IconButton(icon=ft.Icons.DELETE_OUTLINE_ROUNDED, icon_size=ic_sc(16), icon_color=p["muted"], disabled=vm, on_click=_del_xi),
+                                        ft.IconButton(icon=ft.Icons.EDIT_OUTLINED, icon_size=ic_sc(16), icon_color=icon_color(ft.Icons.EDIT_OUTLINED), disabled=vm, on_click=_edit_xi),
+                                        ft.IconButton(icon=ft.Icons.DELETE_OUTLINE_ROUNDED, icon_size=ic_sc(16), icon_color=icon_color(ft.Icons.DELETE_OUTLINE_ROUNDED), disabled=vm, on_click=_del_xi),
                                     ],
                                     spacing=6,
                                     vertical_alignment=ft.CrossAxisAlignment.CENTER,
@@ -2498,34 +2658,14 @@ def main(page: ft.Page):
                     _rebuild_tx_list(push=True)
 
                 list_controls.append(
-                    ft.Container(
-                        bgcolor=p["surface_alt"],
-                        border=ft.Border.all(1, p["border"]),
-                        border_radius=8,
-                        padding=ft.Padding.symmetric(horizontal=12, vertical=7),
-                        ink=True,
-                        on_click=_toggle_rec_sec,
-                        tooltip=t("tip_rec_expand") if rec_collapsed else t("tip_rec_minimize"),
-                        content=ft.Row(
-                            [
-                                titled(ft.Icons.AUTORENEW_ROUNDED, ft.Text(
-                                    t("trans_sec_recurring", count=len(rec_entries)),
-                                    size=fsc(12),
-                                    weight=ft.FontWeight.BOLD,
-                                    color=p["badge_rec_fg"],
-                                    expand=True,
-                                ), ic_sc(15)),
-                                ft.Text(
-                                    t("trans_sec_recurring_meta", paid=paid_cnt, total=len(rec_entries), cur=cur, amount=f"{rec_sum:,.2f}"),
-                                    size=fsc(11.5),
-                                    weight=ft.FontWeight.W_600,
-                                    color=p["badge_rec_fg"],
-                                ),
-                                ft.Text(t("btn_expand_rec") if rec_collapsed else t("btn_minimize_rec"), size=fsc(11), color=p["badge_rec_fg"]),
-                            ],
-                            spacing=8,
-                            vertical_alignment=ft.CrossAxisAlignment.CENTER,
-                        ),
+                    section_header(
+                        ft.Icons.AUTORENEW_ROUNDED,
+                        t("trans_sec_recurring", count=len(rec_entries)),
+                        t("trans_sec_recurring_meta", paid=paid_cnt, total=len(rec_entries), cur=cur, amount=f"{rec_sum:,.2f}"),
+                        p["success"] if paid_cnt == len(rec_entries) else p["muted"],
+                        rec_collapsed,
+                        _toggle_rec_sec,
+                        t("tip_rec_expand") if rec_collapsed else t("tip_rec_minimize"),
                     )
                 )
                 if not rec_collapsed:
@@ -2548,8 +2688,7 @@ def main(page: ft.Page):
 
                             list_controls.append(
                                 ft.Container(
-                                    bgcolor=p["surface_alt"],
-                                    border=ft.Border.all(1, p["border"]),
+                                    **folder_look(data_mgr.folder_color("rec", g_name), p),
                                     border_radius=6,
                                     margin=ft.Margin(10, 2, 0, 0),
                                     padding=ft.Padding.symmetric(horizontal=10, vertical=5),
@@ -2558,7 +2697,7 @@ def main(page: ft.Page):
                                     tooltip=t("tip_rec_group_expand") if g_col else t("tip_rec_group_minimize"),
                                     content=ft.Row(
                                         [
-                                            ft.Icon(ft.Icons.CHEVRON_RIGHT_ROUNDED if g_col else ft.Icons.KEYBOARD_ARROW_DOWN_ROUNDED, size=ic_sc(15), color=p["muted"]),
+                                            toggle_mark(g_col, p),
                                             ft.Text(g_title, size=fsc(11.5), weight=ft.FontWeight.W_600, color=p["text"], expand=True),
                                             ft.Text(f"{g_paid}/{len(g_items)} • {fmt_money(g_sum)}", size=fsc(11), color=p["muted"]),
                                         ],
@@ -2585,28 +2724,14 @@ def main(page: ft.Page):
                     _rebuild_tx_list(push=True)
 
                 list_controls.append(
-                    ft.Container(
-                        bgcolor=p["badge_bill_bg"],
-                        border=ft.Border.all(1, p["border"]),
-                        border_radius=8,
-                        padding=ft.Padding.symmetric(horizontal=12, vertical=7),
-                        ink=True,
-                        on_click=_toggle_due_sec,
-                        tooltip=t("todo_tip_expand") if due_collapsed else t("todo_tip_minimize"),
-                        content=ft.Row(
-                            [
-                                titled(ft.Icons.CALENDAR_MONTH_OUTLINED, ft.Text(t("trans_sec_due", count=len(due_entries)), size=fsc(12), weight=ft.FontWeight.BOLD, color=p["badge_bill_fg"], expand=True), ic_sc(15)),
-                                ft.Text(
-                                    t("trans_sec_due_meta", paid=due_paid, total=len(due_entries), cur=cur, amount=f"{due_sum:,.2f}"),
-                                    size=fsc(11.5),
-                                    weight=ft.FontWeight.W_600,
-                                    color=p["badge_bill_fg"],
-                                ),
-                                ft.Icon(ft.Icons.CHEVRON_RIGHT_ROUNDED if due_collapsed else ft.Icons.KEYBOARD_ARROW_DOWN_ROUNDED, size=ic_sc(16), color=p["badge_bill_fg"]),
-                            ],
-                            spacing=8,
-                            vertical_alignment=ft.CrossAxisAlignment.CENTER,
-                        ),
+                    section_header(
+                        ft.Icons.CALENDAR_MONTH_OUTLINED,
+                        t("trans_sec_due", count=len(due_entries)),
+                        t("trans_sec_due_meta", paid=due_paid, total=len(due_entries), cur=cur, amount=f"{due_sum:,.2f}"),
+                        p["muted"],
+                        due_collapsed,
+                        _toggle_due_sec,
+                        t("todo_tip_expand") if due_collapsed else t("todo_tip_minimize"),
                     )
                 )
                 if not due_collapsed:
@@ -2615,22 +2740,27 @@ def main(page: ft.Page):
 
             # 3. Other Expenses Section (with pagination)
             if other_entries:
+                other_collapsed = bool(state.get("other_sec_collapsed"))
+
+                def _toggle_other_sec(_e):
+                    state["other_sec_collapsed"] = not bool(state.get("other_sec_collapsed"))
+                    _rebuild_tx_list(push=True)
+
                 list_controls.append(
-                    ft.Container(
-                        padding=ft.Padding(4, 6, 4, 2),
-                        content=titled(ft.Icons.RECEIPT_LONG_OUTLINED, ft.Text(
-                            t("trans_sec_other", count=len(other_entries)),
-                            size=fsc(12),
-                            weight=ft.FontWeight.BOLD,
-                            color=p["muted"],
-                        ), ic_sc(15)),
+                    section_header(
+                        ft.Icons.RECEIPT_LONG_OUTLINED,
+                        t("trans_sec_other", count=len(other_entries)),
+                        fmt_money(sum(float(e.get("price", 0.0)) for e in other_entries)),
+                        p["muted"],
+                        other_collapsed,
+                        _toggle_other_sec,
                     )
                 )
-                limit = int(state["tx_visible_limit"])
+                limit = 0 if other_collapsed else int(state["tx_visible_limit"])
                 for o_item in other_entries[:limit]:
                     list_controls.append(make_entry_row(o_item, is_rec=False))
                 rem_count = len(other_entries) - limit
-                if rem_count > 0:
+                if rem_count > 0 and not other_collapsed:
                     list_controls.append(
                         ft.Container(
                             alignment=ft.Alignment.CENTER,
@@ -2773,6 +2903,8 @@ def main(page: ft.Page):
             state["filter_necessity"] = "All"
             state["filter_category"] = "All"
             state["sort_option"] = "Newest Date"
+            state["filter_date"] = ""
+            rebuild_side(push=True)
             state["tx_visible_limit"] = TX_PAGE_SIZE
             state["search_token"] += 1
             search_tf.value = ""
@@ -2889,8 +3021,8 @@ def main(page: ft.Page):
         xi_btns: List[ft.Control] = [
             ft.FilledButton(
                 content=ft.Text(t("extra_inc_btn_save") if xi_edit else t("extra_inc_btn_add"), size=fsc(11.5), weight=ft.FontWeight.BOLD),
-                bgcolor=p["surface_alt"],
-                color=p["text"],
+                bgcolor=p["success"] if xi_edit else p["primary"],
+                color="#FFFFFF" if xi_edit else contrast_text_for_bg(p["primary"]),
                 disabled=vm,
                 height=sc(CONTROL_H),
                 style=ft.ButtonStyle(shape=ft.RoundedRectangleBorder(radius=6), padding=ft.Padding.symmetric(horizontal=12, vertical=0)),
@@ -2932,6 +3064,11 @@ def main(page: ft.Page):
         )
 
         # Populate initial grouped transactions list
+        if state.get("tx_cal_period") != data_mgr.period_start:  # another period is on screen
+            state["tx_cal_period"] = data_mgr.period_start
+            state["tx_cal_month"], state["filter_date"] = None, ""
+        if state["filter_date"] and (data_mgr.tx_side_view != "calendar" or not side_panel_fits()):
+            state["filter_date"] = ""  # never filter by a day the user cannot see
         _rebuild_tx_list(push=False)
 
         tx_list_card = make_card(
@@ -2940,7 +3077,48 @@ def main(page: ft.Page):
             content=tx_list_slot,
         )
 
-        right_col = ft.Column([filter_card, extra_inc_bar, tx_list_card], spacing=8, expand=True)
+        def panel_button(name: str, icon, label: str) -> ft.Control:
+            hidden = name in data_mgr.hidden_panels
+
+            def _toggle(_e):
+                data_mgr.toggle_panel(name)
+                render_active_tab(push=True)
+
+            return ft.Container(
+                content=ft.Row(
+                    [titled(icon, ft.Text(label, size=fsc(11.5), weight=ft.FontWeight.W_600, color=p["text"]), ic_sc(15)), toggle_mark(hidden, p, ic_sc(13))],
+                    spacing=8,
+                    tight=True,
+                ),
+                bgcolor=p["surface"],
+                border=ft.Border.all(1, p["border"]),
+                border_radius=8,
+                padding=ft.Padding(10, 5, 6, 5),
+                ink=True,
+                on_click=_toggle,
+            )
+
+        panel_bar = ft.Row(
+            [
+                panel_button("search", ft.Icons.SEARCH_ROUNDED, t("panel_search")),
+                panel_button("income", ft.Icons.PAYMENTS_OUTLINED, t("extra_inc_bar_title")),
+            ],
+            spacing=8,
+        )
+        filter_card.visible = "search" not in data_mgr.hidden_panels
+        extra_inc_bar.visible = "income" not in data_mgr.hidden_panels or xi_edit
+        state["has_side"] = side_panel_fits()
+        state["wide"] = wide_screen()
+        list_area: ft.Control = tx_list_card
+        if state["has_side"]:
+            rebuild_side(push=False)
+            if wide_screen():
+                # very wide windows: keep the list readable and give the rest to the side panel
+                tx_list_card.expand, tx_list_card.width = None, sc(LIST_MAX_W)
+            else:
+                tx_list_card.expand = 11
+            list_area = ft.Row([tx_list_card, side_card], spacing=8, expand=True, vertical_alignment=ft.CrossAxisAlignment.STRETCH)
+        right_col = ft.Column([panel_bar, filter_card, extra_inc_bar, list_area], spacing=8, expand=True)
         tx_h_splitter = make_col_splitter(left_col, "tx_left_width", 344.0, 260.0, 620.0)
         return ft.Row([left_col, tx_h_splitter, right_col], spacing=0, expand=True, vertical_alignment=ft.CrossAxisAlignment.STRETCH)
 
@@ -2959,6 +3137,7 @@ def main(page: ft.Page):
         state["rec_start"] = date.today().isoformat()
         state["rec_end"] = ""
         state["rec_comment"] = ""
+        state["rec_months"] = {"only": False, "months": set()}
 
     def confirm_delete_recurring(bill: Dict[str, Any]):
         if data_mgr.view_mode:
@@ -3106,6 +3285,11 @@ def main(page: ft.Page):
                     show_alert(t("dlg_invalid_range_title"), t("dlg_invalid_range_msg"))
                     return
 
+            choice = state["rec_months"]
+            if choice["only"] and not choice["months"]:
+                show_alert(t("rec_only_months"), t("rec_months_none"))
+                return
+
             grp = (state["rec_new_group"] or "").strip() or (state["rec_group"] or "").strip()
             if grp and grp not in data_mgr.recurring_groups:
                 data_mgr.add_recurring_group(grp)
@@ -3118,6 +3302,7 @@ def main(page: ft.Page):
                 "group": grp,
                 "start_date": sd,
                 "end_date": ed,
+                "months": sorted(choice["months"]) if choice["only"] else [],
                 "comment": (state["rec_comment"] or "").strip(),
             }
             if state["editing_rec_id"] is not None:
@@ -3148,6 +3333,7 @@ def main(page: ft.Page):
             ft.Row([rec_nec_dd, rec_grp_dd], spacing=8),
             rec_new_grp_tf,
             ft.Row([rec_start_h.control, rec_end_h.control], spacing=8),
+            months_picker(state["rec_months"], SHORT_MONTHS.get(lang, SHORT_MONTHS["en"]), t("rec_only_months"), p, fsc(11.5), disabled=vm),
             rec_cmt_tf,
             ft.FilledButton(
                 content=ft.Text(t("btn_save_rec") if is_edit else t("btn_add_rec"), size=fsc(12.5), weight=ft.FontWeight.BOLD),
@@ -3218,8 +3404,7 @@ def main(page: ft.Page):
                     )
                     rec_rows.append(
                         ft.Container(
-                            bgcolor=p["surface_alt"],
-                            border=ft.Border.all(1, p["border"]),
+                            **folder_look(data_mgr.folder_color("rec", g_name), p),
                             border_radius=6,
                             padding=ft.Padding.symmetric(horizontal=10, vertical=6),
                             content=ft.Row(
@@ -3242,7 +3427,7 @@ def main(page: ft.Page):
                     st_bg = p["badge_day_bg"] if st_kind == "active" else (p["badge_want_bg"] if st_kind == "upcoming" else p["badge_need_bg"])
                     st_fg = p["badge_day_fg"] if st_kind == "active" else (p["badge_want_fg"] if st_kind == "upcoming" else p["badge_need_fg"])
                     cat = b.get("category", "Other")
-                    cat_col = CATEGORY_COLORS.get(cat, "#64748B")
+                    cat_col = readable(CATEGORY_COLORS.get(cat, "#64748B"))
                     end_lbl = b.get("end_date") or t("rec_ongoing_word")
 
                     def _edit_bill(_e, item=b):
@@ -3258,6 +3443,8 @@ def main(page: ft.Page):
                         state["rec_start"] = str(item.get("start_date", date.today().isoformat()))
                         state["rec_end"] = str(item.get("end_date", ""))
                         state["rec_comment"] = str(item.get("comment", ""))
+                        picked = set(item.get("months") or [])
+                        state["rec_months"] = {"only": bool(picked), "months": picked}
                         render_active_tab(push=True)
 
                     rec_rows.append(
@@ -3297,8 +3484,8 @@ def main(page: ft.Page):
                                         expand=True,
                                     ),
                                     ft.Text(f"{fmt_money(float(b.get('price', 0.0)))}{t('per_month_suffix')}", size=fsc(13.5), weight=ft.FontWeight.BOLD, color=p["rec_accent"]),
-                                    ft.IconButton(icon=ft.Icons.EDIT_OUTLINED, icon_size=ic_sc(16), icon_color=p["muted"], disabled=vm, on_click=_edit_bill),
-                                    ft.IconButton(icon=ft.Icons.DELETE_OUTLINE_ROUNDED, icon_size=ic_sc(16), icon_color=p["muted"], disabled=vm, on_click=lambda _e, item=b: confirm_delete_recurring(item)),
+                                    ft.IconButton(icon=ft.Icons.EDIT_OUTLINED, icon_size=ic_sc(16), icon_color=icon_color(ft.Icons.EDIT_OUTLINED), disabled=vm, on_click=_edit_bill),
+                                    ft.IconButton(icon=ft.Icons.DELETE_OUTLINE_ROUNDED, icon_size=ic_sc(16), icon_color=icon_color(ft.Icons.DELETE_OUTLINE_ROUNDED), disabled=vm, on_click=lambda _e, item=b: confirm_delete_recurring(item)),
                                 ],
                                 spacing=8,
                                 vertical_alignment=ft.CrossAxisAlignment.CENTER,
@@ -3711,7 +3898,7 @@ def main(page: ft.Page):
                         style=ft.ButtonStyle(shape=ft.RoundedRectangleBorder(radius=6), padding=ft.Padding.symmetric(horizontal=9, vertical=0)),
                         on_click=_on_w_buy,
                     ),
-                    ft.IconButton(icon=ft.Icons.DELETE_OUTLINE_ROUNDED, icon_size=ic_sc(16), icon_color=p["muted"], disabled=vm, on_click=_on_w_del),
+                    ft.IconButton(icon=ft.Icons.DELETE_OUTLINE_ROUNDED, icon_size=ic_sc(16), icon_color=icon_color(ft.Icons.DELETE_OUTLINE_ROUNDED), disabled=vm, on_click=_on_w_del),
                 ]
                 wish_rows.append(
                     ft.Container(
@@ -3776,7 +3963,7 @@ def main(page: ft.Page):
                                 make_pill(tr_category(lang, r_item.get("category", "Other")), p["badge_need_bg"], p["badge_need_fg"], font_size=10),
                                 ft.Text(str(r_item.get("date", "")), size=fsc(10.5), color=p["muted"]),
                                 ft.Text(f"+{fmt_money(float(r_item.get('price', 0.0)))}", size=fsc(13), weight=ft.FontWeight.BOLD, color=p["success"]),
-                                ft.IconButton(icon=ft.Icons.DELETE_OUTLINE_ROUNDED, icon_size=ic_sc(15), icon_color=p["muted"], disabled=vm, on_click=_del_res),
+                                ft.IconButton(icon=ft.Icons.DELETE_OUTLINE_ROUNDED, icon_size=ic_sc(15), icon_color=icon_color(ft.Icons.DELETE_OUTLINE_ROUNDED), disabled=vm, on_click=_del_res),
                             ],
                             spacing=6,
                             vertical_alignment=ft.CrossAxisAlignment.CENTER,
@@ -4232,7 +4419,7 @@ def main(page: ft.Page):
                                     weight=ft.FontWeight.BOLD,
                                     color=p["danger"] if is_w else p["success"],
                                 ),
-                                ft.IconButton(icon=ft.Icons.DELETE_OUTLINE_ROUNDED, icon_size=ic_sc(15), icon_color=p["muted"], disabled=vm, on_click=_del_sav),
+                                ft.IconButton(icon=ft.Icons.DELETE_OUTLINE_ROUNDED, icon_size=ic_sc(15), icon_color=icon_color(ft.Icons.DELETE_OUTLINE_ROUNDED), disabled=vm, on_click=_del_sav),
                             ],
                             spacing=5,
                             vertical_alignment=ft.CrossAxisAlignment.CENTER,
@@ -4560,7 +4747,7 @@ def main(page: ft.Page):
             rows: List[ft.Control] = []
             for cat, amt in sorted_cats:
                 pct = (amt / total_spent * 100.0) if total_spent > 0 else 0.0
-                cc = CATEGORY_COLORS.get(cat, "#64748B")
+                cc = readable(CATEGORY_COLORS.get(cat, "#64748B"))
                 extra = f" • {fmt_money(amt / per_mo_denom, 0)}/mo" if per_mo_denom else ""
                 rows.append(
                     ft.Column(
@@ -4592,7 +4779,7 @@ def main(page: ft.Page):
             # Chart 1: Spending by Category (Donut + Bars)
             if cat_totals and tot_spent > 0:
                 donut_items = [
-                    (cat, amt, CATEGORY_COLORS.get(cat, "#64748B"))
+                    (cat, amt, readable(CATEGORY_COLORS.get(cat, "#64748B")))
                     for cat, amt in sorted(cat_totals.items(), key=lambda kv: kv[1], reverse=True)
                 ]
                 cat_body: ft.Control = ft.Row(
@@ -4676,14 +4863,6 @@ def main(page: ft.Page):
             charts_col = ft.Column([cat_card, bal_card, nwr_card], spacing=10, scroll=ft.ScrollMode.AUTO, expand=True)
 
             # 6 Monthly Smart Insights
-            daily = s["daily_stats"]
-            if s["effective_income"] <= 0:
-                ins1 = (t("ins_daily_unset"), p["muted"])
-            elif daily["remaining"] < 0:
-                ins1 = (t("ins_daily_over", cur=cur, over=f"{abs(daily['remaining']):,.2f}"), p["danger"])
-            else:
-                ins1 = (t("ins_daily_ok", cur=cur, daily=f"{daily['daily_budget']:,.2f}", days=daily["days_left"]), p["success"])
-
             if cat_totals and tot_spent > 0:
                 tc, ta = max(cat_totals.items(), key=lambda kv: kv[1])
                 ins2 = (f"{tr_category(lang, tc)}: {fmt_money(ta)} ({ta / tot_spent * 100:.0f}%)", p["primary"])
@@ -4716,7 +4895,6 @@ def main(page: ft.Page):
 
             insights_header_txt = t("insights_header")
             insight_cards = [
-                _insight_card(t("ins_daily_title"), ins1[0], ins1[1]),
                 _insight_card(t("ins_top_cat_title"), ins2[0], ins2[1]),
                 _insight_card(t("ins_ratio_title"), ins3[0], ins3[1]),
                 _insight_card(t("ins_top_want_title"), ins4[0], ins4[1]),
@@ -4837,7 +5015,7 @@ def main(page: ft.Page):
             # Year Chart 2: Spending by Category
             cat_totals = yr_data["category_totals"]
             if cat_totals and tot_spent > 0:
-                donut_items = [(c, a, CATEGORY_COLORS.get(c, "#64748B")) for c, a in sorted(cat_totals.items(), key=lambda kv: kv[1], reverse=True)]
+                donut_items = [(c, a, readable(CATEGORY_COLORS.get(c, "#64748B"))) for c, a in sorted(cat_totals.items(), key=lambda kv: kv[1], reverse=True)]
                 yr_cat_body: ft.Control = ft.Row(
                     [
                         build_donut_chart(donut_items, fmt_money(tot_spent, 0), t("chart_total_spent"), p, scale=data_mgr.ui_scale),
@@ -4963,16 +5141,15 @@ def main(page: ft.Page):
             value=str(editing_obj.get("category", CATEGORIES[0])) if editing_obj else CATEGORIES[0],
             expand=True,
         )
-        type_dd = make_dropdown(
-            options=[ft.DropdownOption(key=et, text=tr_type(lang, et)) for et in EXPENSE_TYPES],
-            value=str(editing_obj.get("type", EXPENSE_TYPES[0])) if editing_obj else EXPENSE_TYPES[0],
-            expand=True,
-        )
         nec_dd = make_dropdown(
             options=[ft.DropdownOption(key=n, text=tr_necessity(lang, n)) for n in NECESSITY_LEVELS],
             value=str(editing_obj.get("necessity", "Unnecessary")) if editing_obj else "Unnecessary",
             expand=True,
         )
+
+        def _pick_emoji(emoji: str):
+            lbl_tf.value = with_emoji(lbl_tf.value or desc_tf.value or "", emoji)
+            lbl_tf.update()
 
         def _reopen(eid: Optional[int] = None, mutated: bool = False):
             page.pop_dialog()
@@ -4988,7 +5165,7 @@ def main(page: ft.Page):
                 show_alert(t("dlg_missing_info_title"), t("dlg_missing_preset_info"))
                 return
             lbl = lbl or dsc
-            dsc = dsc or lbl
+            dsc = dsc or strip_emoji(lbl) or lbl
             raw_p = (price_tf.value or "").strip().replace(",", ".")
             try:
                 pv = round(parse_amount(raw_p), 2) if raw_p else 0.0
@@ -5002,7 +5179,7 @@ def main(page: ft.Page):
                 "description": dsc,
                 "price": pv,
                 "category": cat_dd.value or CATEGORIES[0],
-                "type": type_dd.value or EXPENSE_TYPES[0],
+                "type": EXPENSE_TYPES[0],
                 "necessity": nec_dd.value or "Unnecessary",
             }
             if editing_obj:
@@ -5050,8 +5227,8 @@ def main(page: ft.Page):
                                     spacing=2,
                                     expand=True,
                                 ),
-                                ft.IconButton(icon=ft.Icons.EDIT_OUTLINED, icon_size=ic_sc(16), icon_color=p["muted"], on_click=lambda _e, pid=pr["id"]: _reopen(pid)),
-                                ft.IconButton(icon=ft.Icons.DELETE_OUTLINE_ROUNDED, icon_size=ic_sc(16), icon_color=p["muted"], on_click=lambda _e, pid=pr["id"]: (data_mgr.delete_preset(pid), _reopen(None, mutated=True))),
+                                ft.IconButton(icon=ft.Icons.EDIT_OUTLINED, icon_size=ic_sc(16), icon_color=icon_color(ft.Icons.EDIT_OUTLINED), on_click=lambda _e, pid=pr["id"]: _reopen(pid)),
+                                ft.IconButton(icon=ft.Icons.DELETE_OUTLINE_ROUNDED, icon_size=ic_sc(16), icon_color=icon_color(ft.Icons.DELETE_OUTLINE_ROUNDED), on_click=lambda _e, pid=pr["id"]: (data_mgr.delete_preset(pid), _reopen(None, mutated=True))),
                             ],
                             spacing=4,
                             vertical_alignment=ft.CrossAxisAlignment.CENTER,
@@ -5075,9 +5252,10 @@ def main(page: ft.Page):
                             color=p["primary"] if editing_obj else p["text"],
                         ),
                         lbl_tf,
+                        emoji_picker(_pick_emoji, p, fsc(15)),
                         desc_tf,
                         ft.Row([price_tf, cat_dd], spacing=8),
-                        ft.Row([type_dd, nec_dd], spacing=8),
+                        ft.Row([nec_dd], spacing=8),
                         ft.Row(
                             [
                                 ft.FilledButton(
@@ -5132,6 +5310,8 @@ def main(page: ft.Page):
                 render_active_tab(push=True)
             open_recurring_groups_dialog(rename_target=rt)
 
+        picked = [data_mgr.folder_color("rec", rename_target) if rename_target else ""]
+
         def _save_grp(_e):
             nm = (name_tf.value or "").strip()
             if not nm:
@@ -5145,6 +5325,9 @@ def main(page: ft.Page):
                 if data_mgr.add_recurring_group(nm):
                     show_toast(t("toast_rg_added", name=nm), kind="ok")
                     changed = True
+            if changed or nm == rename_target:
+                data_mgr.set_folder_color("rec", nm, picked[0])
+                changed = True
             _reopen(None, mutated=changed)
 
         rows: List[ft.Control] = []
@@ -5156,15 +5339,14 @@ def main(page: ft.Page):
                 cnt_lbl = t("rg_bills_count_1") if cnt == 1 else t("rg_bills_count", count=cnt)
                 rows.append(
                     ft.Container(
-                        bgcolor=p["surface_alt"],
-                        border=ft.Border.all(1, p["primary"] if g == rename_target else p["border"]),
+                        **folder_look(data_mgr.folder_color("rec", g), p),
                         border_radius=6,
                         padding=ft.Padding(10, 7, 6, 7),
                         content=ft.Row(
                             [
                                 ft.Text(g, size=fsc(12.5), weight=ft.FontWeight.W_600, color=p["text"], expand=True),
                                 make_pill(cnt_lbl, p["badge_rec_bg"], p["badge_rec_fg"], font_size=10),
-                                ft.IconButton(icon=ft.Icons.EDIT_OUTLINED, icon_size=ic_sc(16), icon_color=p["muted"], on_click=lambda _e, nm=g: _reopen(nm)),
+                                ft.IconButton(icon=ft.Icons.EDIT_OUTLINED, icon_size=ic_sc(16), icon_color=icon_color(ft.Icons.EDIT_OUTLINED), on_click=lambda _e, nm=g: _reopen(nm)),
                                 ft.IconButton(
                                     icon=ft.Icons.DELETE_OUTLINE_ROUNDED,
                                     icon_size=ic_sc(16),
@@ -5205,6 +5387,7 @@ def main(page: ft.Page):
                             ],
                             spacing=6,
                         ),
+                        color_picker(picked[0], lambda c: picked.__setitem__(0, c), p),
                         ft.Divider(height=1, color=p["border"]),
                         ft.ListView(controls=rows, spacing=6, expand=True),
                     ],
@@ -5722,6 +5905,8 @@ def main(page: ft.Page):
         state["todo_note"] = ""
         state["todo_amount"] = ""
         state["todo_due"] = due
+        state["todo_folder"] = ""
+        state["todo_new_folder"] = ""
 
     def _parse_todo_amount(raw: str) -> float:
         raw = (raw or "").replace(",", ".").strip()
@@ -5738,6 +5923,8 @@ def main(page: ft.Page):
         amt = float(task.get("amount", 0.0) or 0.0)
         state["todo_amount"] = f"{amt:.2f}" if amt > 0 else ""
         state["todo_due"] = str(task.get("due_date") or "")
+        state["todo_folder"] = str(task.get("folder") or "")
+        state["todo_new_folder"] = ""
         # Editing always happens on the List tab (the form lives there).
         tab_slots[IDX_TODO].content = None
         tab_versions[IDX_TODO] = -1
@@ -5837,8 +6024,8 @@ def main(page: ft.Page):
         if amount > 0:
             right.append(ft.Text(fmt_money(amount), size=fsc(13.5), weight=ft.FontWeight.BOLD, color=p["muted"] if done else p["text"]))
         right.extend([
-            ft.IconButton(icon=ft.Icons.EDIT_OUTLINED, icon_size=ic_sc(16), icon_color=p["muted"], disabled=vm, on_click=lambda _e, tk=task: load_todo_for_edit(tk)),
-            ft.IconButton(icon=ft.Icons.DELETE_OUTLINE_ROUNDED, icon_size=ic_sc(16), icon_color=p["muted"], disabled=vm, on_click=lambda _e, tk=task: confirm_delete_todo(tk)),
+            ft.IconButton(icon=ft.Icons.EDIT_OUTLINED, icon_size=ic_sc(16), icon_color=icon_color(ft.Icons.EDIT_OUTLINED), disabled=vm, on_click=lambda _e, tk=task: load_todo_for_edit(tk)),
+            ft.IconButton(icon=ft.Icons.DELETE_OUTLINE_ROUNDED, icon_size=ic_sc(16), icon_color=icon_color(ft.Icons.DELETE_OUTLINE_ROUNDED), disabled=vm, on_click=lambda _e, tk=task: confirm_delete_todo(tk)),
         ])
         return ft.Container(
             bgcolor=p["surface_alt"],
@@ -5894,6 +6081,21 @@ def main(page: ft.Page):
             on_change_cb=lambda v: state.__setitem__("todo_due", v or ""),
         )
         hint_txt = ft.Text(t("todo_hint_money"), size=fsc(10.5), color=p["muted"])
+        folder_dd = make_dropdown(
+            options=[ft.DropdownOption(key="-", text=t("todo_no_folder"))]
+            + [ft.DropdownOption(key=f, text=f) for f in data_mgr.todo_folders],
+            value=state["todo_folder"] if state["todo_folder"] in data_mgr.todo_folders else "-",
+            label=t("todo_lbl_folder"),
+            disabled=vm,
+            expand=True,
+            on_select=lambda e: state.__setitem__("todo_folder", "" if e.control.value == "-" else e.control.value or ""),
+        )
+        new_folder_tf = make_textfield(
+            value=state["todo_new_folder"],
+            hint_text=t("todo_ph_new_folder"),
+            disabled=vm,
+            on_change=lambda e: state.__setitem__("todo_new_folder", e.control.value or ""),
+        )
 
         def _refresh_money(push: bool):
             try:
@@ -5933,7 +6135,8 @@ def main(page: ft.Page):
             if due and not validate_iso_date(due):
                 show_alert(t("todo_add_header"), t("todo_err_due"))
                 return
-            payload = {"title": title, "note": state["todo_note"], "amount": amount, "due_date": due}
+            folder = (state["todo_new_folder"] or "").strip() or state["todo_folder"]
+            payload = {"title": title, "note": state["todo_note"], "amount": amount, "due_date": due, "folder": folder}
             try:
                 if state["editing_todo_id"] is not None:
                     data_mgr.update_todo(state["editing_todo_id"], payload)
@@ -5957,6 +6160,8 @@ def main(page: ft.Page):
             amount_tf,
             due_h.control,
             hint_txt,
+            ft.Row([folder_dd]),
+            new_folder_tf,
             note_tf,
             ft.FilledButton(
                 content=ft.Text(t("todo_btn_save") if is_edit else t("todo_btn_add"), size=fsc(12.5), weight=ft.FontWeight.BOLD),
@@ -6004,15 +6209,75 @@ def main(page: ft.Page):
                 padding=ft.Padding.symmetric(horizontal=6, vertical=4),
                 content=ft.Row(
                     [
-                        ft.Icon(ft.Icons.CHEVRON_RIGHT_ROUNDED if collapsed else ft.Icons.KEYBOARD_ARROW_DOWN_ROUNDED, size=ic_sc(18), color=p["muted"]),
+                        toggle_mark(collapsed, p),
                         ft.Text(label, size=fsc(12), weight=ft.FontWeight.BOLD, color=p["muted"]),
                     ],
                     spacing=4,
                 ),
             )
 
+        def rename_folder(name: str):
+            name_tf = make_textfield(value=name, hint_text=t("todo_ph_new_folder"))
+
+            picked = [data_mgr.folder_color("todo", name)]
+
+            def _save(_e):
+                new_name = (name_tf.value or "").strip()
+                if not data_mgr.rename_todo_folder(name, new_name):
+                    return
+                data_mgr.set_folder_color("todo", new_name, picked[0])
+                page.pop_dialog()
+                render_data_change()
+
+            page.show_dialog(
+                ft.AlertDialog(
+                    modal=True,
+                    bgcolor=p["surface"],
+                    title=ft.Text(t("todo_lbl_folder"), size=fsc(15), color=p["text"]),
+                    content=ft.Container(width=320, content=ft.Column([name_tf, color_picker(picked[0], lambda c: picked.__setitem__(0, c), p)], spacing=12, tight=True)),
+                    actions=[
+                        ft.TextButton(content=ft.Text(t("cal_cancel")), on_click=lambda _e: page.pop_dialog()),
+                        ft.FilledButton(content=ft.Text(t("todo_btn_save")), bgcolor=p["primary"], color=contrast_text_for_bg(p["primary"]), on_click=_save),
+                    ],
+                )
+            )
+
+        def folder_header(name: str, tasks: List[Dict[str, Any]]) -> ft.Control:
+            # Same design as a recurring-bill folder: +/- , name (count), total.
+            collapsed = name in data_mgr.collapsed_todo_folders
+            total = sum(float(x.get("amount", 0.0) or 0.0) for x in tasks)
+
+            def _toggle(_e):
+                data_mgr.toggle_todo_folder_collapsed(name)
+                render_data_change()
+
+            def _delete(_e):
+                data_mgr.delete_todo_folder(name)
+                render_data_change()
+
+            items: List[ft.Control] = [
+                toggle_mark(collapsed, p),
+                ft.Text(f"{name or t('todo_no_folder')} ({len(tasks)})", size=fsc(12), weight=ft.FontWeight.W_600, color=p["text"], expand=True),
+            ]
+            if total > 0:
+                items.append(ft.Text(fmt_money(total), size=fsc(11), color=p["muted"]))
+            if name:
+                items += [
+                    ft.IconButton(icon=ft.Icons.EDIT_OUTLINED, icon_size=ic_sc(15), icon_color=icon_color(ft.Icons.EDIT_OUTLINED), disabled=vm, on_click=lambda _e: rename_folder(name)),
+                    ft.IconButton(icon=ft.Icons.DELETE_OUTLINE_ROUNDED, icon_size=ic_sc(15), icon_color=icon_color(ft.Icons.DELETE_OUTLINE_ROUNDED), tooltip=t("todo_tip_del_folder"), disabled=vm, on_click=_delete),
+                ]
+            return ft.Container(
+                **folder_look(data_mgr.folder_color("todo", name), p),
+                border_radius=6,
+                padding=ft.Padding(10, 3, 8, 3),
+                height=sc(36),
+                ink=True,
+                on_click=_toggle,
+                content=ft.Row(items, spacing=4, vertical_alignment=ft.CrossAxisAlignment.CENTER),
+            )
+
         rows: List[ft.Control] = []
-        if not data_mgr.todo_tasks:
+        if not data_mgr.todo_tasks and not data_mgr.todo_folders:
             rows.append(
                 ft.Container(
                     padding=40,
@@ -6023,7 +6288,13 @@ def main(page: ft.Page):
         else:
             rows.append(section_header(t("todo_open_hdr", count=len(open_tasks)), "todo_open_collapsed"))
             if not state.get("todo_open_collapsed"):
-                rows.extend(build_todo_row(tk) for tk in open_tasks)
+                if data_mgr.todo_folders:
+                    for name, items in data_mgr.todo_folder_buckets(open_tasks):
+                        rows.append(folder_header(name, items))
+                        if name not in data_mgr.collapsed_todo_folders:
+                            rows.extend(build_todo_row(tk) for tk in items)
+                else:
+                    rows.extend(build_todo_row(tk) for tk in open_tasks)
             if done_tasks:
                 rows.append(section_header(t("todo_done_hdr", count=len(done_tasks)), "todo_done_collapsed"))
                 if not state.get("todo_done_collapsed"):
@@ -6073,13 +6344,15 @@ def main(page: ft.Page):
             overdue = data_mgr.is_todo_overdue(task, today)
             col = p["success"] if done else (p["danger"] if overdue else (p["warning"] if float(task.get("amount", 0) or 0) > 0 else p["primary"]))
             return ft.Container(
-                bgcolor=with_alpha(col, 0.16),
+                bgcolor=with_alpha(col, 0.22),
+                border=ft.Border.only(left=ft.BorderSide(3, col)),
                 border_radius=4,
                 padding=ft.Padding.symmetric(horizontal=4, vertical=1),
                 content=ft.Text(
                     str(task.get("title", "")),
-                    size=fsc(10),
-                    color=col,
+                    size=fsc(11),
+                    weight=ft.FontWeight.W_600,
+                    color=p["text"],
                     max_lines=1,
                     overflow=ft.TextOverflow.ELLIPSIS,
                     style=ft.TextStyle(decoration=ft.TextDecoration.LINE_THROUGH) if done else None,
@@ -6098,8 +6371,8 @@ def main(page: ft.Page):
                 ft.Container(
                     content=ft.Text(
                         str(d.day),
-                        size=fsc(11.5),
-                        weight=ft.FontWeight.BOLD if is_today else ft.FontWeight.W_500,
+                        size=fsc(13),
+                        weight=ft.FontWeight.BOLD,
                         color=contrast_text_for_bg(p["primary"]) if is_today else p["text"],
                     ),
                     bgcolor=p["primary"] if is_today else None,
@@ -6109,7 +6382,7 @@ def main(page: ft.Page):
             ]
             body.extend(chip(tk) for tk in shown)
             if len(tasks) > len(shown):
-                body.append(ft.Text(t("todo_cal_more", n=len(tasks) - len(shown)), size=fsc(9.5), color=p["muted"]))
+                body.append(ft.Text(t("todo_cal_more", n=len(tasks) - len(shown)), size=fsc(10.5), color=p["text"]))
             return ft.Container(
                 expand=True,
                 height=sc(92),
@@ -6126,7 +6399,7 @@ def main(page: ft.Page):
         wd = SHORT_WEEKDAYS.get(lang, SHORT_WEEKDAYS["en"])
         grid: List[ft.Control] = [
             ft.Row(
-                [ft.Container(expand=True, alignment=ft.Alignment.CENTER, content=ft.Text(w, size=fsc(11), weight=ft.FontWeight.BOLD, color=p["muted"])) for w in wd],
+                [ft.Container(expand=True, alignment=ft.Alignment.CENTER, content=ft.Text(w, size=fsc(12.5), weight=ft.FontWeight.BOLD, color=p["text"])) for w in wd],
                 spacing=4,
             )
         ]
@@ -6145,7 +6418,7 @@ def main(page: ft.Page):
         cal_card = make_card(
             padding=12,
             expand=True,
-            content=ft.Column([nav, ft.Column(grid, spacing=4, scroll=ft.ScrollMode.AUTO, expand=True), ft.Text(t("todo_cal_hint"), size=fsc(10.5), color=p["muted"])], spacing=8, expand=True),
+            content=ft.Column([nav, ft.Column(grid, spacing=4, scroll=ft.ScrollMode.AUTO, expand=True), ft.Text(t("todo_cal_hint"), size=fsc(11.5), color=p["text"])], spacing=8, expand=True),
         )
 
         # --- selected day panel ---
@@ -6296,7 +6569,7 @@ def main(page: ft.Page):
     page.on_keyboard_event = on_keyboard_event
 
     def on_window_resize(_e):
-        if state["active_tab"] in (0, 2) and is_narrow() != state.get("narrow"):
+        if state["active_tab"] in (0, 2) and (is_narrow() != state.get("narrow") or (state["active_tab"] == 0 and (side_panel_fits() != state["has_side"] or wide_screen() != state.get("wide")))):
             render_active_tab(push=True)
 
     page.on_resize = on_window_resize

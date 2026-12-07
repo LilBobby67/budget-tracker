@@ -7,6 +7,7 @@ from typing import Callable, Dict, Optional
 
 import flet as ft
 
+from budget_data_manager import contrast_text_for_bg
 from charts import blend_hex_colors, with_alpha
 from translations import tr
 
@@ -32,13 +33,115 @@ def tr_plain(lang: str, key: str, /, **kwargs) -> str:
     return full.strip(" ")
 
 
-def titled(icon: str, text: ft.Text, size: float = 16) -> ft.Row:
+# Icon colour by what it depicts.
+_GREEN, _RED, _AMBER, _BLUE, _VIOLET, _TEAL, _PINK, _ORANGE = (
+    "#10B981", "#E5484D", "#F59E0B", "#3B82F6", "#8B5CF6", "#14B8A6", "#EC4899", "#F97316")
+_ICON_FAMILIES = {
+    "PAYMENTS": _GREEN, "ATTACH_MONEY": _GREEN, "ACCOUNT_BALANCE_WALLET": _GREEN, "ADD_CARD": _GREEN,
+    "CHECK": _GREEN, "TRENDING_UP": _GREEN, "ARROW_UPWARD": _GREEN,
+    "SAVINGS": _TEAL, "SHIELD": _TEAL, "SYNC": _TEAL, "SAVE": _TEAL,
+    "DELETE": _RED, "WARNING": _RED, "ARROW_DOWNWARD": _RED,
+    "BOLT": _AMBER, "LIGHTBULB": _AMBER, "STAR": _AMBER, "HOURGLASS": _AMBER, "TIMER": _AMBER,
+    "FOLDER": _AMBER, "EMOJI_EVENTS": _AMBER,
+    "RECEIPT": _BLUE, "CALENDAR": _BLUE, "TODAY": _BLUE, "SEARCH": _BLUE, "EDIT": _BLUE, "VISIBILITY": _BLUE,
+    "INSERT_CHART": _VIOLET, "INSIGHTS": _VIOLET, "PIE_CHART": _VIOLET, "DONUT": _VIOLET,
+    "AUTORENEW": _VIOLET, "REPEAT": _VIOLET, "EVENT_REPEAT": _VIOLET,
+    "SHOPPING": _ORANGE, "FLAG": _PINK, "CHECKLIST": _PINK,
+}
+
+
+MIN_ICON_CONTRAST = 3.0  # WCAG minimum for graphics
+_backgrounds: list = []  # page/box colours of the theme on screen, set by refine_palette
+
+
+def _luminance(color: str) -> float:
+    channels = []
+    for i in (0, 2, 4):
+        c = int(color.lstrip("#")[i : i + 2], 16) / 255
+        channels.append(c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4)
+    return 0.2126 * channels[0] + 0.7152 * channels[1] + 0.0722 * channels[2]
+
+
+def contrast_ratio(a: str, b: str) -> float:
+    hi, lo = sorted((_luminance(a), _luminance(b)), reverse=True)
+    return (hi + 0.05) / (lo + 0.05)
+
+
+def readable(color: str, backgrounds: Optional[list] = None) -> str:
+    """``color`` darkened or lightened until it stands out on every background of the theme."""
+    grounds = _backgrounds if backgrounds is None else backgrounds
+    if not grounds or not (isinstance(color, str) and color.startswith("#") and len(color) == 7):
+        return color
+    target = "#000000" if _luminance(grounds[0]) > 0.18 else "#FFFFFF"
+    for step in range(0, 21):
+        candidate = blend_hex_colors(color, target, step / 20)
+        if min(contrast_ratio(candidate, g) for g in grounds) >= MIN_ICON_CONTRAST:
+            return candidate
+    return target
+
+
+def icon_color(icon, fallback: Optional[str] = None) -> Optional[str]:
+    name = getattr(icon, "name", str(icon))
+    for prefix in sorted(_ICON_FAMILIES, key=len, reverse=True):
+        if name.startswith(prefix):
+            return readable(_ICON_FAMILIES[prefix])
+    return readable(fallback) if fallback else fallback
+
+
+def colored_icon(icon, size: float = 27) -> ft.Icon:
+    return ft.Icon(icon, size=size, color=icon_color(icon))
+
+
+def toggle_mark(collapsed: bool, p: Dict[str, str], size: float = 14) -> ft.Container:
+    """The + / - control of every collapsible list."""
+    return ft.Container(
+        content=ft.Icon(ft.Icons.ADD_ROUNDED if collapsed else ft.Icons.REMOVE_ROUNDED, size=size, color=p["text"]),
+        border=ft.Border.all(1, p["border"]),
+        border_radius=6,
+        bgcolor=p["surface"],
+        padding=2,
+    )
+
+
+PRESET_EMOJIS = [
+    "🎮", "🕹️", "☕", "🍔", "🍕", "🥗", "🛒", "🍺", "🥤", "🍫", "⛽", "🚗", "🚌", "🚕", "✈️",
+    "🎬", "🎵", "📺", "📚", "🎁", "👕", "👟", "💄", "💊", "🏋️", "🐶", "🏠", "💡", "📱", "💻",
+]
+
+
+def with_emoji(label: str, emoji: str) -> str:
+    """Label with ``emoji`` in front, replacing a leading emoji. Empty ``emoji`` removes it."""
+    rest = label.strip()
+    match = _EMOJI.match(rest)
+    if match:
+        rest = rest[match.end():].strip()
+    return f"{emoji} {rest}".strip()
+
+
+def emoji_picker(on_pick: Callable[[str], None], p: Dict[str, str], size: float = 16) -> ft.Row:
+    """Wrapping row of emoji buttons plus a 'none' button."""
+    def cell(content: ft.Control, value: str) -> ft.Container:
+        return ft.Container(content=content, padding=4, border_radius=6, ink=True, on_click=lambda _e: on_pick(value))
+
+    items = [cell(ft.Icon(ft.Icons.BLOCK_ROUNDED, size=size, color=p["muted"]), "")]
+    items += [cell(ft.Text(e, size=size), e) for e in PRESET_EMOJIS]
+    return ft.Row(items, wrap=True, spacing=2, run_spacing=2)
+
+
+def _title_icon_color(icon, text_color: Optional[str]) -> Optional[str]:
+    # Labels on filled buttons (no colour, or white) keep a matching icon so it stays readable.
+    if text_color is None or str(text_color).upper() == "#FFFFFF":
+        return text_color
+    return icon_color(icon, text_color)
+
+
+def titled(icon: str, text: ft.Text, size: float = 19) -> ft.Row:
     """Put a small outline icon in front of a heading or button label."""
     expand, text.expand = text.expand, None
     if expand:
         text.expand = True
     return ft.Row(
-        [ft.Icon(icon, size=size, color=text.color), text],
+        [ft.Icon(icon, size=size, color=_title_icon_color(icon, text.color)), text],
         spacing=6,
         expand=expand,
         tight=not expand,
@@ -46,11 +149,131 @@ def titled(icon: str, text: ft.Text, size: float = 16) -> ft.Row:
     )
 
 
+def tag(label: str, hue: str, p: Dict[str, str], size: float) -> ft.Container:
+    """Small, faintly tinted label."""
+    return ft.Container(
+        content=ft.Text(label, size=size, weight=ft.FontWeight.W_500, color=blend_hex_colors(p["text"], hue, 0.6)),
+        bgcolor=with_alpha(hue, 0.12),
+        border_radius=6,
+        padding=ft.Padding.symmetric(horizontal=7, vertical=1),
+    )
+
+
+FOLDER_COLORS = ["#E5484D", "#F97316", "#F59E0B", "#10B981", "#14B8A6", "#3B82F6", "#8B5CF6", "#EC4899"]
+
+
+def folder_look(color: str, p: Dict[str, str]) -> Dict[str, object]:
+    """Container colours of a folder header: faint tint and a stripe, or the plain look without a colour."""
+    if not color:
+        return {"bgcolor": p["surface_alt"], "border": ft.Border.all(1, p["border"])}
+    edge = ft.BorderSide(1, with_alpha(color, 0.55))
+    return {
+        "bgcolor": blend_hex_colors(p["surface_alt"], color, 0.16),
+        "border": ft.Border(left=ft.BorderSide(5, color), top=edge, right=edge, bottom=edge),
+    }
+
+
+def header_look(hue: str, p: Dict[str, str]) -> Dict[str, object]:
+    """Main section headers: a clearly tinted band with a thick stripe, unlike the rows and folders below."""
+    edge = ft.BorderSide(1, with_alpha(hue, 0.7))
+    return {
+        "bgcolor": blend_hex_colors(p["surface"], hue, 0.24),
+        "border": ft.Border(left=ft.BorderSide(6, hue), top=edge, right=edge, bottom=edge),
+    }
+
+
+def months_picker(choice: Dict, labels, title: str, p: Dict[str, str], size: float = 12, disabled: bool = False) -> ft.Column:
+    """'Only certain months?' switch plus a 12-month toggle grid.
+
+    `choice` is {"only": bool, "months": set of 1-12}; it is updated in place.
+    """
+    grid = ft.Column([], spacing=6, visible=bool(choice["only"]))
+
+    def paint(box: ft.Container, month: int) -> None:
+        on = month in choice["months"]
+        box.bgcolor = p["primary"] if on else p["surface_alt"]
+        box.border = ft.Border.all(1, p["primary"] if on else p["border"])
+        box.content.color = contrast_text_for_bg(p["primary"]) if on else p["text"]
+
+    def toggle(e, month: int) -> None:
+        choice["months"].symmetric_difference_update({month})
+        paint(e.control, month)
+        e.control.update()
+
+    for first in (1, 5, 9):
+        row = []
+        for month in range(first, first + 4):
+            box = ft.Container(
+                content=ft.Text(labels[month - 1], size=size, weight=ft.FontWeight.BOLD),
+                expand=True,
+                height=size * 2.8,
+                border_radius=6,
+                alignment=ft.Alignment.CENTER,
+                ink=not disabled,
+                on_click=None if disabled else (lambda e, m=month: toggle(e, m)),
+            )
+            paint(box, month)
+            row.append(box)
+        grid.controls.append(ft.Row(row, spacing=6))
+
+    def switched(e) -> None:
+        choice["only"] = bool(e.control.value)
+        grid.visible = choice["only"]
+        grid.update()
+
+    return ft.Column(
+        [ft.Switch(label=title, label_text_style=ft.TextStyle(color=p["text"]), value=bool(choice["only"]), disabled=disabled, on_change=switched), grid],
+        spacing=6,
+        horizontal_alignment=ft.CrossAxisAlignment.STRETCH,
+    )
+
+
+def color_picker(current: str, on_pick: Callable[[str], None], p: Dict[str, str], size: float = 24) -> ft.Row:
+    """Swatches plus a 'no colour' choice; the selected one is ringed."""
+    row = ft.Row(wrap=True, spacing=6, run_spacing=6)
+
+    def draw(selected: str):
+        def swatch(value: str) -> ft.Container:
+            return ft.Container(
+                width=size,
+                height=size,
+                border_radius=size / 2,
+                bgcolor=value or None,
+                border=ft.Border.all(3 if value == selected else 1, p["text"] if value == selected else p["border"]),
+                content=None if value else ft.Icon(ft.Icons.BLOCK_ROUNDED, size=size * 0.6, color=p["muted"]),
+                alignment=ft.Alignment.CENTER,
+                ink=True,
+                on_click=lambda _e: choose(value),
+            )
+
+        row.controls = [swatch(v) for v in ["", *FOLDER_COLORS]]
+
+    def choose(value: str):
+        draw(value)
+        try:
+            row.update()
+        except Exception:
+            pass
+        on_pick(value)
+
+    draw(current)
+    return row
+
+
 def refine_palette(p: Dict[str, str]) -> Dict[str, str]:
     """Same theme colours, applied with restraint: hairline borders and neutral surfaces."""
     p = dict(p)
+    # Pull the page background and the boxes on it further apart.
+    r, g, b = (int(p["bg"].lstrip("#")[i : i + 2], 16) for i in (0, 2, 4))
+    if 0.299 * r + 0.587 * g + 0.114 * b < 128:  # dark theme
+        p["bg"] = blend_hex_colors(p["bg"], "#000000", 0.45)
+        p["surface"] = blend_hex_colors(p["surface"], "#FFFFFF", 0.04)
+    else:
+        p["bg"] = blend_hex_colors(p["bg"], "#0F172A", 0.10)
+        p["surface"] = blend_hex_colors(p["surface"], "#FFFFFF", 0.55)
     surface, alt, muted, text = p["surface"], p["surface_alt"], p["muted"], p["text"]
-    hairline = blend_hex_colors(surface, p["border"], 0.55)
+    _backgrounds[:] = [surface, p["bg"], alt]
+    hairline = blend_hex_colors(surface, p["border"], 0.8)
     p.update(
         border=hairline,
         entry_border=blend_hex_colors(surface, p["entry_border"], 0.6),
@@ -66,9 +289,14 @@ def refine_palette(p: Dict[str, str]) -> Dict[str, str]:
         btn_unpaid_bg="transparent",
         btn_unpaid_fg=muted,
     )
-    for name in ("badge_rec", "badge_bill", "badge_day", "badge_need", "chip_want", "chip_need"):
+    # Tags keep their own hue, as a faint tint.
+    tints = {"badge_rec": "#8B5CF6", "badge_bill": "#3B82F6", "badge_day": "#10B981",
+             "badge_need": "#10B981", "badge_want": "#F59E0B"}
+    for name, hue in tints.items():
+        p[name + "_bg"] = blend_hex_colors(surface, hue, 0.13)
+        p[name + "_fg"] = blend_hex_colors(text, hue, 0.6)
+    for name in ("chip_want", "chip_need"):
         p[name + "_bg"] = alt
-        p[name + "_fg"] = muted
     p["chip_want_fg"] = p["chip_need_fg"] = text
     p["chip_want_border"] = p["chip_need_border"] = hairline
     return p
@@ -84,8 +312,10 @@ def nav_tab(
             ft.Text(label, size=size, weight=ft.FontWeight.W_600 if active else ft.FontWeight.W_500, color=color),
             icon_size,
         ),
-        border=ft.Border.only(bottom=ft.BorderSide(2, p["primary"] if active else with_alpha(p["primary"], 0.0))),
-        padding=ft.Padding(10, 9, 10, 8),
+        bgcolor=blend_hex_colors(p["surface"], p["primary"], 0.20 if active else 0.05),
+        border=ft.Border.all(2 if active else 1, p["primary"] if active else p["border"]),
+        border_radius=8,
+        padding=ft.Padding(11, 7, 12, 7) if active else ft.Padding(12, 8, 13, 8),
         ink=True,
         on_click=on_click,
     )
