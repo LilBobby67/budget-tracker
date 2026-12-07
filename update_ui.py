@@ -8,6 +8,8 @@ from typing import Callable, Dict, Optional
 
 import flet as ft
 
+from ui_kit import heading
+
 import updater
 from app_version import APP_VERSION
 
@@ -67,7 +69,7 @@ def build_update_section(
             ft.AlertDialog(
                 modal=True,
                 bgcolor=p.get("surface"),
-                title=ft.Text(t("upd_confirm_title"), size=fs(15), weight=ft.FontWeight.BOLD, color=p["text"]),
+                title=heading(ft.Icons.SYSTEM_UPDATE_ROUNDED, ft.Text(t("upd_confirm_title"), size=fs(15), weight=ft.FontWeight.BOLD, color=p["text"])),
                 content=ft.Text(t("upd_confirm_body"), size=fs(13), color=p["text"]),
                 actions=[
                     ft.TextButton(content=ft.Text(t("cal_cancel"), size=fs(12)), on_click=lambda _ev: page.pop_dialog()),

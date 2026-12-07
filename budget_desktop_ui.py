@@ -31,7 +31,11 @@ from charts import (
     with_alpha,
 )
 from update_ui import build_update_section, notify_if_update
+from purchases_ui import build_purchases_card
 from ui_kit import (
+    popup_themes,
+    style_popups,
+    heading,
     months_picker,
     color_picker, emoji_picker, folder_look, header_look, icon_color, nav_tab, readable, refine_palette, strip_emoji, tag, titled,
     toggle_mark, tr_plain, with_emoji,
@@ -382,6 +386,8 @@ def main(page: ft.Page):
 
             threading.Thread(target=_retry_worker, daemon=True).start()
 
+    style_popups(page, lambda: pal())
+
     def apply_page_theme():
         p = pal()
         if data_mgr.theme_mode == "Dark":
@@ -422,15 +428,14 @@ def main(page: ft.Page):
                 interactive=True,
             )
 
-        def _button_themes() -> Dict[str, Any]:
-            style = ft.ButtonStyle(shape=ft.RoundedRectangleBorder(radius=6), visual_density=ft.VisualDensity.COMFORTABLE)
-            return {
-                "filled_button_theme": ft.FilledButtonTheme(style=style),
-                "outlined_button_theme": ft.OutlinedButtonTheme(style=style),
-                "text_button_theme": ft.TextButtonTheme(style=style),
-                "visual_density": ft.VisualDensity.STANDARD,
-                "dialog_theme": ft.DialogTheme(shape=ft.RoundedRectangleBorder(radius=10)),
-            }
+        def _popup_themes(tp: Dict[str, str]) -> Dict[str, Any]:
+            themes = popup_themes(tp)
+            style = ft.ButtonStyle(shape=ft.RoundedRectangleBorder(radius=8), visual_density=ft.VisualDensity.COMFORTABLE)
+            themes["filled_button_theme"] = ft.FilledButtonTheme(style=style)
+            themes["outlined_button_theme"] = ft.OutlinedButtonTheme(style=style)
+            themes["text_button_theme"] = ft.TextButtonTheme(style=style)
+            themes["visual_density"] = ft.VisualDensity.STANDARD
+            return themes
 
         page.theme = ft.Theme(
             color_scheme_seed=light_pal["primary"],
@@ -440,7 +445,7 @@ def main(page: ft.Page):
             font_family=desktop_font,
             scrollbar_theme=_build_scrollbar_theme(light_pal, False),
             use_material3=True,
-            **_button_themes(),
+            **_popup_themes(light_pal),
         )
         page.dark_theme = ft.Theme(
             color_scheme_seed=dark_pal["primary"],
@@ -450,7 +455,7 @@ def main(page: ft.Page):
             font_family=desktop_font,
             scrollbar_theme=_build_scrollbar_theme(dark_pal, True),
             use_material3=True,
-            **_button_themes(),
+            **_popup_themes(dark_pal),
         )
         page.bgcolor = p["bg"]
         page.title = t("app_title")
@@ -520,7 +525,7 @@ def main(page: ft.Page):
         dlg = ft.AlertDialog(
             modal=True,
             bgcolor=p["surface"],
-            title=ft.Text(title, size=fsc(15), weight=ft.FontWeight.BOLD, color=p["text"]),
+            title=heading(ft.Icons.INFO_OUTLINE_ROUNDED, ft.Text(title, size=fsc(15), weight=ft.FontWeight.BOLD, color=p["text"])),
             content=ft.Text(message, size=fsc(13), color=p["text"]),
             actions=[
                 ft.FilledButton(
@@ -1134,7 +1139,7 @@ def main(page: ft.Page):
         dlg = ft.AlertDialog(
             modal=True,
             bgcolor=p["surface"],
-            title=ft.Text(t("dlg_early_confirm_title"), size=fsc(15), weight=ft.FontWeight.BOLD, color=p["text"]),
+            title=heading(ft.Icons.PAYMENTS_OUTLINED, ft.Text(t("dlg_early_confirm_title"), size=fsc(15), weight=ft.FontWeight.BOLD, color=p["text"])),
             content=ft.Container(
                 content=ft.Text(body, size=fsc(13), color=p["text"]),
                 width=440,
@@ -1766,7 +1771,7 @@ def main(page: ft.Page):
         dlg = ft.AlertDialog(
             modal=True,
             bgcolor=p["surface"],
-            title=ft.Text(t("dlg_daily_over_title"), size=fsc(15), weight=ft.FontWeight.BOLD, color=p["warning"]),
+            title=heading(ft.Icons.WARNING_AMBER_ROUNDED, ft.Text(t("dlg_daily_over_title"), size=fsc(15), weight=ft.FontWeight.BOLD, color=p["warning"])),
             content=ft.Container(content=ft.Text(msg, size=fsc(13), color=p["text"]), width=440),
             actions=[
                 ft.TextButton(content=ft.Text(t("cal_cancel"), size=fsc(12)), on_click=lambda _e: page.pop_dialog()),
@@ -1851,7 +1856,7 @@ def main(page: ft.Page):
         dlg = ft.AlertDialog(
             modal=True,
             bgcolor=p["surface"],
-            title=ft.Text(t("mc_title"), size=fsc(15), weight=ft.FontWeight.BOLD, color=p["text"]),
+            title=heading(ft.Icons.SELF_IMPROVEMENT_ROUNDED, ft.Text(t("mc_title"), size=fsc(15), weight=ft.FontWeight.BOLD, color=p["text"])),
             content=ft.Container(width=470, content=ft.Column(details, spacing=10, tight=True, horizontal_alignment=ft.CrossAxisAlignment.STRETCH)),
             actions=[
                 ft.FilledButton(
@@ -1894,7 +1899,7 @@ def main(page: ft.Page):
         dlg = ft.AlertDialog(
             modal=True,
             bgcolor=p["surface"],
-            title=ft.Text(t("dlg_del_confirm_title"), size=fsc(15), weight=ft.FontWeight.BOLD, color=p["text"]),
+            title=heading(ft.Icons.DELETE_OUTLINE_ROUNDED, ft.Text(t("dlg_del_confirm_title"), size=fsc(15), weight=ft.FontWeight.BOLD, color=p["text"])),
             content=ft.Text(t("dlg_del_entry_msg", desc=desc, cur=data_mgr.currency, price=f"{price:,.2f}"), size=fsc(13), color=p["text"]),
             actions=[
                 ft.TextButton(content=ft.Text(t("cal_cancel"), size=fsc(12)), on_click=lambda _e: page.pop_dialog()),
@@ -2318,27 +2323,24 @@ def main(page: ft.Page):
             whole = sum(v for _, v in totals)
             if whole <= 0:
                 return [ft.Text(t("empty_trans_none"), size=fsc(12), color=p["muted"])]
-            out: List[ft.Control] = [ft.Text(fmt_money(whole), size=fsc(19), weight=ft.FontWeight.W_600, color=p["text"])]
-            for cat, amount in totals:
-                colour = readable(CATEGORY_COLORS.get(cat, "#64748B"))
-                share = max(0.0, min(1.0, amount / whole))
-                out.append(
-                    ft.Column(
+            slices = [(cat, amount, readable(CATEGORY_COLORS.get(cat, "#64748B"))) for cat, amount in totals]
+            donut = build_donut_chart(slices, fmt_money(whole, 0), t("chart_total_spent"), p, scale=data_mgr.ui_scale, size=230.0)
+            out: List[ft.Control] = [ft.Row([donut], alignment=ft.MainAxisAlignment.CENTER)]
+            legend: List[ft.Control] = []
+            for cat, amount, colour in slices:
+                legend.append(
+                    ft.Row(
                         [
-                            ft.Row(
-                                [
-                                    ft.Icon(CATEGORY_ICONS.get(cat, ft.Icons.CATEGORY_ROUNDED), size=ic_sc(15), color=colour),
-                                    ft.Text(tr_category(lang, cat), size=fsc(12), color=p["text"], expand=True),
-                                    ft.Text(f"{fmt_money(amount)}  ·  {share * 100:.0f}%", size=fsc(11.5), weight=ft.FontWeight.W_600, color=p["text"]),
-                                ],
-                                spacing=6,
-                            ),
-                            ft.ProgressBar(value=share, color=colour, bgcolor=p["progress_track"], height=5, border_radius=3),
+                            ft.Icon(CATEGORY_ICONS.get(cat, ft.Icons.CATEGORY_ROUNDED), size=ic_sc(15), color=colour),
+                            ft.Text(tr_category(lang, cat), size=fsc(12), color=p["text"], expand=True),
+                            ft.Text(f"{fmt_money(amount)}  ·  {amount / whole * 100:.0f}%", size=fsc(11.5), weight=ft.FontWeight.W_600, color=p["text"]),
                         ],
-                        spacing=3,
-                        tight=True,
+                        spacing=6,
                     )
                 )
+            # Kept narrow so names and amounts stay close on wide screens
+            column = ft.Column(legend, spacing=9, tight=True)
+            out.append(ft.Row([ft.Container(content=column, width=sc(380))], alignment=ft.MainAxisAlignment.CENTER))
             return out
 
         def rebuild_side(push: bool = False):
@@ -3164,7 +3166,7 @@ def main(page: ft.Page):
         dlg = ft.AlertDialog(
             modal=True,
             bgcolor=p["surface"],
-            title=ft.Text(t("dlg_del_rec_title"), size=fsc(15), weight=ft.FontWeight.BOLD, color=p["text"]),
+            title=heading(ft.Icons.DELETE_OUTLINE_ROUNDED, ft.Text(t("dlg_del_rec_title"), size=fsc(15), weight=ft.FontWeight.BOLD, color=p["text"])),
             content=ft.Container(
                 width=420,
                 content=ft.Column(
@@ -3830,7 +3832,7 @@ def main(page: ft.Page):
                         dlg = ft.AlertDialog(
                             modal=True,
                             bgcolor=p["surface"],
-                            title=ft.Text(t("dlg_cooldown_not_done_title"), size=fsc(15), weight=ft.FontWeight.BOLD, color=p["warning"]),
+                            title=heading(ft.Icons.HOURGLASS_EMPTY_ROUNDED, ft.Text(t("dlg_cooldown_not_done_title"), size=fsc(15), weight=ft.FontWeight.BOLD, color=p["warning"])),
                             content=ft.Container(
                                 width=420,
                                 content=ft.Text(
@@ -4127,8 +4129,10 @@ def main(page: ft.Page):
                     "#0EA5E9",
                 ),
             ],
-            spacing=8,
+            spacing=10,
         )
+        # The first box spans the same width as the form column under it
+        kpi_strip.controls[0].expand, kpi_strip.controls[0].width = None, sc(390)
 
         # --- LEFT COLUMN: Deposit/Withdraw Form + Goal + History ---
         is_wd = state["sav_mode"] == "withdraw"
@@ -4296,84 +4300,6 @@ def main(page: ft.Page):
             ),
         )
 
-        # Savings Goal Card
-        goal_tf = make_textfield(
-            value=f"{sav['goal']:.0f}" if sav["goal"] > 0 else "",
-            hint_text=t("sav_goal_ph"),
-            disabled=vm,
-            expand=True,
-        )
-
-        def on_set_goal(_e=None):
-            if vm:
-                return
-            try:
-                g = round(parse_amount((goal_tf.value or "0").replace(",", ".").strip()), 2)
-                if g < 0:
-                    raise ValueError
-            except ValueError:
-                show_alert(t("dlg_invalid_amount_title"), t("sav_err_invalid_goal"))
-                return
-            data_mgr.set_savings_goal(g)
-            render_data_change()
-            show_toast(t("sav_toast_goal_set", cur=cur, goal=f"{g:,.0f}") if g > 0 else t("sav_toast_goal_cleared"), kind="ok")
-
-        def on_clear_goal(_e=None):
-            if vm:
-                return
-            data_mgr.set_savings_goal(0.0)
-            render_data_change()
-            show_toast(t("sav_toast_goal_cleared"), kind="info")
-
-        if sav["goal"] > 0:
-            if sav["total_balance"] >= sav["goal"]:
-                g_txt = t("sav_goal_reached", cur=cur, total=f"{sav['total_balance']:,.0f}", goal=f"{sav['goal']:,.0f}")
-                g_col = p["success"]
-            elif sav["goal_eta_months"] is not None:
-                g_txt = t("sav_goal_eta", pct=f"{sav['goal_pct']:.0f}", cur=cur, goal=f"{sav['goal']:,.0f}", months=sav["goal_eta_months"])
-                g_col = p["primary"]
-            else:
-                g_txt = t("sav_goal_progress_no_eta", pct=f"{sav['goal_pct']:.0f}", cur=cur, goal=f"{sav['goal']:,.0f}", left=f"{max(0.0, sav['goal'] - sav['total_balance']):,.0f}")
-                g_col = p["primary"]
-        else:
-            g_txt = t("sav_goal_unset")
-            g_col = p["muted"]
-
-        goal_card = make_card(
-            padding=12,
-            content=ft.Column(
-                [
-                    titled(ft.Icons.FLAG_OUTLINED, ft.Text(t("sav_goal_title"), size=fsc(12.5), weight=ft.FontWeight.BOLD, color=p["text"]), ic_sc(15)),
-                    ft.ProgressBar(value=sav["goal_pct"] / 100.0 if sav["goal"] > 0 else 0.0, color=g_col, bgcolor=p["progress_track"], height=7, border_radius=4),
-                    ft.Text(g_txt, size=fsc(11), color=g_col),
-                    ft.Row(
-                        [
-                            goal_tf,
-                            ft.FilledButton(
-                                content=ft.Text(t("sav_goal_set_btn"), size=fsc(11), weight=ft.FontWeight.BOLD),
-                                bgcolor=p["primary"],
-                                color=contrast_text_for_bg(p["primary"]),
-                                disabled=vm,
-                                height=sc(CONTROL_H),
-                                style=ft.ButtonStyle(shape=ft.RoundedRectangleBorder(radius=6), padding=ft.Padding.symmetric(horizontal=10, vertical=0)),
-                                on_click=on_set_goal,
-                            ),
-                            ft.OutlinedButton(
-                                content=ft.Text(t("sav_goal_clear_btn"), size=fsc(11), color=p["muted"]),
-                                disabled=vm or sav["goal"] <= 0,
-                                height=sc(CONTROL_H),
-                                style=ft.ButtonStyle(shape=ft.RoundedRectangleBorder(radius=6), padding=ft.Padding.symmetric(horizontal=8, vertical=0)),
-                                on_click=on_clear_goal,
-                            ),
-                        ],
-                        spacing=5,
-                    ),
-                ],
-                spacing=6,
-                tight=True,
-            ),
-        )
-
         # Savings History Card
         hist_rows: List[ft.Control] = []
         if not data_mgr.savings_entries:
@@ -4445,7 +4371,7 @@ def main(page: ft.Page):
             ),
         )
 
-        left_col = ft.Container(width=sc(390), content=ft.Column([sav_form_card, goal_card, hist_card], spacing=9, expand=True))
+        left_col = ft.Container(width=sc(390), content=ft.Column([sav_form_card, hist_card], spacing=9, expand=True))
 
         # --- RIGHT COLUMN: Interactive Growth Simulator (isolated updates) + Monthly Bar Chart ---
         monthly_base_init = sav["avg_monthly"] if state["sav_custom_monthly"] is None else float(state["sav_custom_monthly"])
@@ -4630,6 +4556,7 @@ def main(page: ft.Page):
 
         right_col = ft.Column(
             [
+                build_purchases_card(page, data_mgr, p, t, fmt_money, make_date_field, render_data_change, size=fsc, card_width=sc(380)),
                 make_card(
                     padding=13,
                     content=ft.Column(
@@ -5239,7 +5166,7 @@ def main(page: ft.Page):
         dlg = ft.AlertDialog(
             modal=True,
             bgcolor=p["surface"],
-            title=ft.Text(t("pm_title"), size=fsc(15.5), weight=ft.FontWeight.BOLD, color=p["text"]),
+            title=heading(ft.Icons.STAR_OUTLINE_ROUNDED, ft.Text(t("pm_title"), size=fsc(15.5), weight=ft.FontWeight.BOLD, color=p["text"])),
             content=ft.Container(
                 width=540,
                 height=520,
@@ -5363,7 +5290,7 @@ def main(page: ft.Page):
         dlg = ft.AlertDialog(
             modal=True,
             bgcolor=p["surface"],
-            title=ft.Text(t("rg_title"), size=fsc(15.5), weight=ft.FontWeight.BOLD, color=p["text"]),
+            title=heading(ft.Icons.FOLDER_OUTLINED, ft.Text(t("rg_title"), size=fsc(15.5), weight=ft.FontWeight.BOLD, color=p["text"])),
             content=ft.Container(
                 width=460,
                 height=380,
@@ -5964,7 +5891,7 @@ def main(page: ft.Page):
             ft.AlertDialog(
                 modal=True,
                 bgcolor=p["surface"],
-                title=ft.Text(t("todo_del_title"), size=fsc(15), weight=ft.FontWeight.BOLD, color=p["text"]),
+                title=heading(ft.Icons.DELETE_OUTLINE_ROUNDED, ft.Text(t("todo_del_title"), size=fsc(15), weight=ft.FontWeight.BOLD, color=p["text"])),
                 content=ft.Container(
                     width=380,
                     content=ft.Text(
@@ -6233,7 +6160,7 @@ def main(page: ft.Page):
                 ft.AlertDialog(
                     modal=True,
                     bgcolor=p["surface"],
-                    title=ft.Text(t("todo_lbl_folder"), size=fsc(15), color=p["text"]),
+                    title=heading(ft.Icons.FOLDER_OUTLINED, ft.Text(t("todo_lbl_folder"), size=fsc(15), color=p["text"])),
                     content=ft.Container(width=320, content=ft.Column([name_tf, color_picker(picked[0], lambda c: picked.__setitem__(0, c), p)], spacing=12, tight=True)),
                     actions=[
                         ft.TextButton(content=ft.Text(t("cal_cancel")), on_click=lambda _e: page.pop_dialog()),

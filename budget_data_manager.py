@@ -13,6 +13,7 @@ import uuid
 from datetime import date, datetime, timedelta
 from functools import lru_cache
 import json
+import math
 import os
 import re
 import shutil
@@ -1336,6 +1337,20 @@ def compute_balance_curve(
         "low_date": dates[low_i],
     }
 
+def savings_set_aside(savings_entries: List[Dict[str, Any]], period_key: str) -> float:
+    """Money this period's balance moved into savings (negative when more came back out).
+
+    Only entries flagged `from_balance` count, so the starting savings and history recorded
+    before this rule leave balances as they were.
+    """
+    total = 0.0
+    for item in savings_entries or []:
+        if item.get("from_balance") and item.get("period_key") == period_key:
+            amount = float(item.get("amount", 0.0) or 0.0)
+            total += -amount if item.get("type") == "withdraw" else amount
+    return round(total, 2)
+
+
 def period_carryover(data: Dict[str, Any]) -> float:
     try:
         return round(max(0.0, float(data.get("carryover", 0.0) or 0.0)), 2)
@@ -1732,6 +1747,7 @@ class BudgetDataManager:
         self.recurring_bills: List[Dict[str, Any]] = []
         self.todo_tasks: List[Dict[str, Any]] = []
         self.savings_entries: List[Dict[str, Any]] = []
+        self.purchases: List[Dict[str, Any]] = []
         self.savings_goal: float = 0.0
         self.savings_apy: float = 4.0
         self.savings_proj_years: int = 5
@@ -2224,6 +2240,7 @@ class BudgetDataManager:
         if live_rollover and not self.view_mode and self.current_month == old_month:
             old_spent = sum(float(e.get("price", 0.0) or 0.0) for e in self.entries)
             old_extra = sum_extra_incomes(self.extra_incomes)
+            old_spent += savings_set_aside(self.savings_entries, old_month)
             carryover = round(max(0.0, float(self.salary) + self.carryover + old_extra - old_spent), 2)
             if old_end_date is not None:
                 self.period_end = old_end_date
@@ -2244,6 +2261,7 @@ class BudgetDataManager:
                     if isinstance(old_entries, list)
                     else 0.0
                 )
+                old_spent += savings_set_aside(self.savings_entries, old_month)
                 carryover = round(max(0.0, old_sal + old_carryover + old_extra - old_spent), 2)
                 if old_end_date is not None:
                     old_data["period_end"] = old_end_date.isoformat()
@@ -2384,6 +2402,7 @@ class BudgetDataManager:
             "folder_colors",
             "presets",
             "wishlist",
+            "purchases",
             "recurring_bills",
             "todo_tasks",
             "sidebar_card_order",
@@ -2460,6 +2479,11 @@ class BudgetDataManager:
                         [t for t in cfg["todo_tasks"] if isinstance(t, dict)]
                         if isinstance(cfg.get("todo_tasks"), list) else []
                     )
+                    raw_purchases = cfg.get("purchases", [])
+                    self.purchases = [
+                        x for x in (raw_purchases if isinstance(raw_purchases, list) else [])
+                        if isinstance(x, dict) and x.get("id") is not None and x.get("name")
+                    ]
                     self.savings_entries = (
                         cfg.get("savings_entries", []) if isinstance(cfg.get("savings_entries"), list) else []
                     )
@@ -2531,6 +2555,7 @@ class BudgetDataManager:
         self.recurring_bills = []
         self.todo_tasks = []
         self.savings_entries = []
+        self.purchases = []
         self.savings_goal = 0.0
         self.savings_apy = 4.0
         self.savings_proj_years = 5
@@ -2628,6 +2653,8 @@ class BudgetDataManager:
                 "note": str(item.get("note", "") or "").strip(),
                 "period_key": str(item.get("period_key", "") or "").strip(),
                 **({"is_initial": True} if item.get("is_initial") else {}),
+                **({"from_balance": True} if item.get("from_balance") else {}),
+                **({"purchase_id": item["purchase_id"]} if isinstance(item.get("purchase_id"), int) else {}),
                 **({"currency": item["currency"]} if item.get("currency") else {}),
             })
         self.savings_entries = clean_savings
@@ -2663,6 +2690,7 @@ class BudgetDataManager:
             "recurring_bills": self.recurring_bills,
             "todo_tasks": self.todo_tasks,
             "savings_entries": self.savings_entries,
+            "purchases": self.purchases,
             "savings_goal": self.savings_goal,
             "savings_apy": self.savings_apy,
             "savings_proj_years": self.savings_proj_years,
@@ -3151,7 +3179,7 @@ class BudgetDataManager:
         if same_day_initial:
             close_end = cur_start
             moved_count = 0
-            carryover = round(max(0.0, float(self.salary) + self.carryover), 2)
+            carryover = round(max(0.0, float(self.salary) + self.carryover - savings_set_aside(self.savings_entries, self.current_month)), 2)
             new_salary = round(self.default_salary, 2)
         else:
             close_end = early_dt - timedelta(days=1)
@@ -3170,6 +3198,7 @@ class BudgetDataManager:
                     moved_count += 1
                 else:
                     stay_extra += max(0.0, float(xi.get("amount", 0.0) or 0.0))
+            stay_spent += savings_set_aside(self.savings_entries, self.current_month)
             carryover = round(max(0.0, float(self.salary) + self.carryover + stay_extra - stay_spent), 2)
             new_salary = round(self.default_salary, 2)
 
@@ -3353,7 +3382,7 @@ class BudgetDataManager:
         """True once any amount exists that a currency change would silently relabel."""
         if any((self.salary, self.default_salary, self.carryover, self.want_limit, self.savings_goal)):
             return True
-        if self.entries or self.extra_incomes or self.resisted or self.savings_entries:
+        if self.entries or self.extra_incomes or self.resisted or self.savings_entries or self.purchases:
             return True
         if self.recurring_bills or self.wishlist or any(t.get("amount") for t in self.todo_tasks):
             return True
@@ -4421,11 +4450,15 @@ class BudgetDataManager:
         return compute_balance_curve(
             self.period_start,
             self.period_end,
-            float(self.salary) + float(self.carryover),
+            float(self.salary) + float(self.carryover) - self.get_set_aside(),
             self.entries,
             self.extra_incomes,
             today,
         )
+
+    def get_set_aside(self) -> float:
+        """What the displayed period has moved from its balance into savings."""
+        return savings_set_aside(self.savings_entries, self.active_display_month if self.view_mode else self.current_month)
 
     def calculate_daily_budget(self, exclude_entry_id: Optional[int] = None) -> Dict[str, Any]:
         """Exact daily budget calculation matching budget_app.py:_calculate_daily_budget."""
@@ -4455,7 +4488,7 @@ class BudgetDataManager:
 
         total_committed = bills_total + other_total
         eff_income = self.get_effective_income()
-        remaining = eff_income - total_committed
+        remaining = eff_income - total_committed - self.get_set_aside()
 
         if self.view_mode:
             days_left = max(1, (self.period_end - self.period_start).days + 1)
@@ -4494,6 +4527,8 @@ class BudgetDataManager:
         date_str: str = "",
         note: str = "",
         source: str = "General",
+        from_balance: bool = True,
+        purchase_id: Optional[int] = None,
     ) -> Dict[str, Any]:
         amt = _money(amount)
         if amt <= 0:
@@ -4519,9 +4554,139 @@ class BudgetDataManager:
             "period_key": self.current_month,
             "currency": self.currency,
         }
+        if from_balance:
+            item["from_balance"] = True
+        if purchase_id is not None:
+            item["purchase_id"] = purchase_id
         self.savings_entries.append(item)
         self.save_config()
         return item
+
+    # --- Planned purchases: money set aside for them is part of total savings ---
+
+    def purchase_plan(self, item: Dict[str, Any], today: Optional[date] = None) -> Dict[str, Any]:
+        """What is still missing and how much that is per payday left before the due date."""
+        today = today or date.today()
+        remaining = max(0.0, round(float(item.get("price", 0.0)) - float(item.get("saved", 0.0)), 2))
+        due = parse_iso_date(item.get("due_date", ""))
+        paydays = 0
+        if due is not None:
+            year, month = today.year, today.month
+            while (year, month) <= (due.year, due.month):
+                payday = date(year, month, min(max(1, self.salary_day), calendar.monthrange(year, month)[1]))
+                if today < payday <= due:
+                    paydays += 1
+                year, month = (year + 1, 1) if month == 12 else (year, month + 1)
+        months = max(1, paydays)
+        # The monthly amount is fixed from what was missing when this period began
+        added = float(item.get("added", {}).get(self.current_month, 0.0))
+        per_month = math.ceil((remaining + added) / months * 100 - 1e-6) / 100
+        due_now = max(0.0, round(per_month - added, 2)) if remaining > 0 else 0.0
+        if added > per_month + 0.005:  # paid ahead: spread what is left over the later paydays
+            per_month = math.ceil(remaining / max(1, months - 1) * 100 - 1e-6) / 100
+        elif 0 < added < per_month - 0.005:  # a smaller deposit: show what later months will need
+            per_month = math.ceil(remaining / max(1, months - 1) * 100 - 1e-6) / 100
+        return {
+            "remaining": remaining,
+            "months": months,
+            "per_month": per_month if remaining > 0 else 0.0,
+            "due_now": min(due_now, remaining),
+            "month_done": remaining > 0 and added > 0 and due_now <= 0,
+            "overdue": due is not None and due < today and remaining > 0,
+        }
+
+    def preview_deposit(self, item: Dict[str, Any], amount: float) -> Dict[str, Any]:
+        """For a deposit below this month's amount: what is still missing now, and the later monthly
+        amount if it is left at that (`later_months` is 0 when this is the last month)."""
+        plan = self.purchase_plan(item)
+        later_months = plan["months"] - 1
+        left = max(0.0, round(plan["remaining"] - amount, 2))
+        return {
+            "short": max(0.0, round(plan["due_now"] - amount, 2)),
+            "later_months": later_months,
+            "later_per_month": math.ceil(left / max(1, later_months) * 100 - 1e-6) / 100,
+        }
+
+    def _purchase(self, purchase_id: int) -> Optional[Dict[str, Any]]:
+        return next((x for x in self.purchases if x.get("id") == purchase_id), None)
+
+    @_transaction("continue")
+    def add_purchase(
+        self, name: str, price: float, due_date: str, set_aside: float = 0.0, emoji: str = ""
+    ) -> Dict[str, Any]:
+        have = _money(set_aside)
+        claimed = sum(float(x.get("saved", 0.0)) for x in self.purchases if not x.get("done"))
+        shortfall = round(have - max(0.0, self.get_savings_balance() - claimed), 2)
+        item = {
+            "id": next_id(self.purchases),
+            "name": name.strip(),
+            "emoji": emoji,
+            "price": _money(price),
+            "due_date": due_date,
+            "saved": have,
+            "done": False,
+        }
+        if shortfall > 0:  # money that savings does not hold yet
+            self.add_savings_entry("deposit", shortfall, note=item["name"], purchase_id=item["id"])
+        self.purchases.append(item)
+        self.save_config()
+        return item
+
+    @_transaction("continue")
+    def update_purchase(self, purchase_id: int, name: str, price: float, due_date: str, emoji: str = ""):
+        item = self._purchase(purchase_id)
+        if item:
+            item.update(name=name.strip(), emoji=emoji, price=_money(price), due_date=due_date)
+            self.save_config()
+
+    @_transaction("continue")
+    def fund_purchase(self, purchase_id: int, amount: float):
+        item = self._purchase(purchase_id)
+        if item:
+            self.add_savings_entry("deposit", amount, note=item["name"], purchase_id=purchase_id)
+            item = self._purchase(purchase_id)
+            item["saved"] = round(float(item.get("saved", 0.0)) + _money(amount), 2)
+            added = item.setdefault("added", {})
+            added[self.current_month] = round(added.get(self.current_month, 0.0) + _money(amount), 2)
+            self.save_config()
+
+    def purchase_payment(self, item: Dict[str, Any]) -> Dict[str, float]:
+        """Figures for buying it now: what is missing, and the least this month's budget must cover."""
+        price = _money(item.get("price", 0.0))
+        saved = float(item.get("saved", 0.0))
+        balance = self.get_savings_balance()
+        claimed = sum(float(x.get("saved", 0.0)) for x in self.purchases if not x.get("done") and x is not item)
+        return {
+            "price": price,
+            "missing": max(0.0, round(price - saved, 2)),
+            "savings": balance,
+            "others": round(claimed, 2),
+            "min_from_budget": max(0.0, round(price - balance, 2)),
+        }
+
+    @_transaction("continue")
+    def complete_purchase(self, purchase_id: int, from_budget: float = 0.0):
+        """The item was bought. The price comes out of savings, apart from `from_budget`, which this
+        month's remaining balance covers. Neither part is counted as spending."""
+        item = self._purchase(purchase_id)
+        if not item or item.get("done"):
+            return
+        price = _money(item.get("price", 0.0))
+        extra = min(_money(from_budget), price)
+        if self.get_savings_balance() + extra < price - 0.005:
+            raise ValueError("Insufficient savings balance")
+        if extra > 0:  # passes through savings, so it lowers the remaining balance
+            self.add_savings_entry("deposit", extra, note=item["name"])
+        # The money pays for the item, so it does not return to the spendable balance
+        self.add_savings_entry("withdraw", price, note=self._purchase(purchase_id)["name"], from_balance=False)
+        self._purchase(purchase_id)["done"] = True
+        self.save_config()
+
+    @_transaction("continue")
+    def delete_purchase(self, purchase_id: int):
+        """Forget the plan; any money set aside stays in savings."""
+        self.purchases = [x for x in self.purchases if x.get("id") != purchase_id]
+        self.save_config()
 
     @_transaction("continue")
     def delete_savings_entry(self, entry_id: int) -> Optional[Dict[str, Any]]:
@@ -4534,6 +4699,14 @@ class BudgetDataManager:
                 remaining.append(item)
         if removed is not None:
             self.savings_entries = remaining
+            plan = self._purchase(removed.get("purchase_id"))
+            if plan and not plan.get("done") and removed.get("type") == "deposit":
+                amount = float(removed.get("amount", 0.0))
+                plan["saved"] = round(max(0.0, float(plan.get("saved", 0.0)) - amount), 2)
+                key = removed.get("period_key", "")
+                added = plan.get("added", {})
+                if key in added:
+                    added[key] = round(max(0.0, added[key] - amount), 2)
             self.save_config()
         return removed
 
@@ -4588,7 +4761,7 @@ class BudgetDataManager:
         return compute_savings_stats(
             self.savings_entries,
             monthly_essential_cost=self._estimate_monthly_essential_cost(),
-            savings_goal=self.savings_goal,
+            savings_goal=0.0,
             annual_rate_pct=self.savings_apy,
             ref_date=ref_date,
         )
@@ -4636,7 +4809,8 @@ class BudgetDataManager:
         total_spent = essential_total + want_total
         extra_income_total = self.get_extra_income_total()
         effective_income = round(float(self.salary) + self.carryover + extra_income_total, 2)
-        remaining_salary = effective_income - total_spent
+        set_aside = self.get_set_aside()
+        remaining_salary = effective_income - total_spent - set_aside
         remaining_wants = (self.want_limit - want_total) if self.want_limit > 0 else 0.0
         total_resisted = sum(float(r.get("price", 0.0)) for r in self.resisted)
         net_savings = max(0.0, effective_income - (bills_total + everyday_essential + everyday_want))
@@ -4654,7 +4828,7 @@ class BudgetDataManager:
         savings_stats = compute_savings_stats(
             self.savings_entries,
             monthly_essential_cost=essential_total if essential_total > 0 else self._estimate_monthly_essential_cost(),
-            savings_goal=self.savings_goal,
+            savings_goal=0.0,
             annual_rate_pct=self.savings_apy,
         )
 
@@ -4683,6 +4857,7 @@ class BudgetDataManager:
             "everyday_want": everyday_want,
             "net_savings": net_savings,
             "remaining_salary": remaining_salary,
+            "set_aside": set_aside,
             "want_limit": self.want_limit,
             "remaining_wants": remaining_wants,
             "total_resisted": total_resisted,

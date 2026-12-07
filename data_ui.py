@@ -9,6 +9,8 @@ from datetime import date
 from typing import Any, Callable, Dict, Optional
 
 import flet as ft
+
+from ui_kit import heading
 from flet.messaging.session import Session
 
 import updater
@@ -47,7 +49,7 @@ def show_recovery(page: ft.Page, data_mgr: Any, t: Translate, toast: Callable, r
     page.show_dialog(
         ft.AlertDialog(
             modal=True,
-            title=ft.Text(t("recover_title")),
+            title=heading(ft.Icons.WARNING_AMBER_ROUNDED, ft.Text(t("recover_title"))),
             content=ft.Text(t("recover_body", files=files)),
             actions=[
                 ft.TextButton(content=ft.Text(t("cal_cancel")), on_click=lambda _e: page.pop_dialog()),
@@ -155,7 +157,7 @@ def build_backup_section(
         page.show_dialog(
             ft.AlertDialog(
                 modal=True,
-                title=ft.Text(t("data_restore")),
+                title=heading(ft.Icons.SYNC_ROUNDED, ft.Text(t("data_restore"))),
                 content=ft.Text(t("data_restore_confirm")),
                 actions=[
                     ft.TextButton(content=ft.Text(t("cal_cancel")), on_click=lambda _ev: page.pop_dialog()),
@@ -222,7 +224,7 @@ async def convert_foreign(
             page.show_dialog(
                 ft.AlertDialog(
                     modal=True,
-                    title=ft.Text(t("fx_stale_title")),
+                    title=heading(ft.Icons.CURRENCY_EXCHANGE_ROUNDED, ft.Text(t("fx_stale_title"))),
                     content=ft.Text(t("fx_stale_body", **info)),
                     actions=[
                         ft.TextButton(content=ft.Text(t("cal_cancel")), on_click=lambda _e: choose(False)),

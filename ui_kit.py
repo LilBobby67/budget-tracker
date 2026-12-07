@@ -182,6 +182,83 @@ def header_look(hue: str, p: Dict[str, str]) -> Dict[str, object]:
     }
 
 
+def heading(icon, text: ft.Text, size: float = 38) -> ft.Row:
+    """Popup and sheet title: the icon in a tinted rounded square, then the text."""
+    warns = str(text.color or "").upper() in _WARNING_TEXT
+    hue = text.color if warns else icon_color(icon, "#6366F1")
+    expand, text.expand = text.expand, True
+    text.weight = ft.FontWeight.BOLD
+    return ft.Row(
+        [
+            ft.Container(
+                content=ft.Icon(icon, size=size * 0.55, color=hue),
+                width=size,
+                height=size,
+                border_radius=10,
+                bgcolor=with_alpha(hue, 0.14),
+                alignment=ft.Alignment.CENTER,
+            ),
+            text,
+        ],
+        spacing=10,
+        expand=expand,
+        vertical_alignment=ft.CrossAxisAlignment.CENTER,
+    )
+
+
+def popup_themes(p: Dict[str, str]) -> Dict[str, object]:
+    """Theme entries that give dialogs, sheets, menus and date pickers the card look."""
+    edge = ft.BorderSide(1, p["border"])
+    rounded = ft.ButtonStyle(shape=ft.RoundedRectangleBorder(radius=8))
+    _WARNING_TEXT.update(str(p[key]).upper() for key in ("warning", "danger") if key in p)
+    return {
+        "dialog_theme": ft.DialogTheme(bgcolor=p["surface"], shape=ft.RoundedRectangleBorder(radius=14, side=edge)),
+        "bottom_sheet_theme": ft.BottomSheetTheme(
+            bgcolor=p["surface"],
+            shape=ft.RoundedRectangleBorder(radius=ft.BorderRadius.only(top_left=18, top_right=18), side=edge),
+        ),
+        "popup_menu_theme": ft.PopupMenuTheme(color=p["surface"], shape=ft.RoundedRectangleBorder(radius=10, side=edge)),
+        "date_picker_theme": ft.DatePickerTheme(bgcolor=p["surface"], shape=ft.RoundedRectangleBorder(radius=14, side=edge)),
+        "filled_button_theme": ft.FilledButtonTheme(style=rounded),
+        "outlined_button_theme": ft.OutlinedButtonTheme(style=rounded),
+        "text_button_theme": ft.TextButtonTheme(style=rounded),
+        "segmented_button_theme": ft.SegmentedButtonTheme(style=rounded),
+    }
+
+
+def style_fields(root, p: Dict[str, str]) -> None:
+    """Rounded, softly filled inputs for everything inside a dialog or sheet."""
+    stack, seen = [root], set()
+    while stack:
+        node = stack.pop()
+        if id(node) in seen:
+            continue
+        seen.add(id(node))
+        if isinstance(node, (ft.TextField, ft.Dropdown)):
+            node.border_radius = 8
+            node.filled = True
+            node.fill_color = p["surface_alt"]
+            node.border_color = p["border"]
+            node.focused_border_color = p["primary"]
+        for name in ("title", "content", "controls", "actions"):
+            value = getattr(node, name, None)
+            stack.extend(x for x in (value if isinstance(value, list) else [value]) if isinstance(x, ft.Control))
+
+
+def style_popups(page, palette: Callable[[], Dict[str, str]]) -> None:
+    """Run `style_fields` on every dialog and sheet the page opens."""
+    show = page.show_dialog
+
+    def show_styled(dialog):
+        style_fields(dialog, palette())
+        return show(dialog)
+
+    object.__setattr__(page, "show_dialog", show_styled)
+
+
+_WARNING_TEXT: set = set()
+
+
 def months_picker(choice: Dict, labels, title: str, p: Dict[str, str], size: float = 12, disabled: bool = False) -> ft.Column:
     """'Only certain months?' switch plus a 12-month toggle grid.
 
