@@ -1,0 +1,328 @@
+"""Sync screens and background syncing, shared by the PC and Android apps."""
+from __future__ import annotations
+
+import asyncio
+from datetime import datetime
+from typing import Any, Callable, Dict, Optional
+
+import flet as ft
+
+import sync_crypto
+import sync_engine
+from sync_cloud import CloudError
+from ui_kit import heading
+
+Translate = Callable[..., str]
+
+CHECK_EVERY = 15  # seconds between looks for local changes
+PULL_EVERY = 120  # seconds between looks for changes made elsewhere
+MIN_PASSWORD = 8
+
+
+class SyncController:
+    """One per window. Runs at most one sync at a time."""
+
+    def __init__(self, page: ft.Page, data_mgr: Any, t: Translate, refresh: Callable[[], None]):
+        self.page, self.data, self.t, self.refresh = page, data_mgr, t, refresh
+        self.engine = sync_engine.SyncEngine(data_mgr)
+        self.lock = asyncio.Lock()
+        self.state = ("idle", "")  # (translation suffix, time)
+        self.listener: Optional[Callable[[], None]] = None
+        self.synced: Optional[bytes] = None  # local data as of the last successful sync
+        self.last_pull = 0.0
+
+    def _set(self, state: str, when: str = "") -> None:
+        self.state = (state, when)
+        if self.listener is not None:
+            try:
+                self.listener()
+            except Exception:  # the screen it belonged to is gone
+                self.listener = None
+
+    def status_text(self) -> str:
+        state, when = self.state
+        return "" if state == "idle" else self.t("sync_state_" + state, time=when)
+
+    def _dialog_open(self) -> bool:
+        stack = getattr(self.page, "_dialogs", None)
+        return any(getattr(d, "open", False) for d in getattr(stack, "controls", []))
+
+    async def run(self, first: str = sync_engine.COMBINE, manual: bool = False) -> bool:
+        async with self.lock:
+            if self.engine.account is None or self.data.damaged:
+                return False
+            self._set("busy")
+            try:
+                for _attempt in range(3):
+                    before = self.engine.snapshot()
+                    merged = await asyncio.to_thread(self.engine.exchange, before, first)
+                    changed = _differs(before, merged)
+                    # Do not redraw the screen under an open form: try again later.
+                    if changed and not manual and self._dialog_open():
+                        self._set("waiting")
+                        return False
+                    viewed = self.data.active_display_month if self.data.view_mode else None
+                    if self.engine.apply(before, merged):
+                        break
+                else:
+                    self._set("failed")
+                    return False
+                if changed:
+                    if viewed and viewed in self.data.list_available_months():
+                        self.data.load_month(viewed)
+                    self.refresh()
+                self.synced = self.engine.snapshot()
+                self.last_pull = asyncio.get_running_loop().time()
+                self._set("done", datetime.now().strftime("%H:%M"))
+                return True
+            except CloudError as err:
+                self._set(err.code if err.code in ("offline", "signed_out") else "failed")
+            except sync_crypto.WrongKey:
+                self._set("signed_out")
+            except Exception:  # never let a background task take the app down
+                self._set("failed")
+            return False
+
+    async def loop(self) -> None:
+        while True:
+            try:
+                if self.engine.account is not None and not self.data.damaged:
+                    if self.engine.needs_first_choice:
+                        self._set("choose")
+                    else:
+                        due = asyncio.get_running_loop().time() - self.last_pull >= PULL_EVERY
+                        if due or self.engine.snapshot() != self.synced:
+                            await self.run()
+            except Exception:
+                self._set("failed")
+            await asyncio.sleep(CHECK_EVERY)
+
+
+def _differs(before: bytes, after: bytes) -> bool:
+    return sync_engine.content_of(before) != sync_engine.content_of(after)
+
+
+def start(page: ft.Page, data_mgr: Any, t: Translate, refresh: Callable[[], None]) -> SyncController:
+    """Call once at start-up. Does nothing visible until someone signs in."""
+    controller = SyncController(page, data_mgr, t, refresh)
+    page._budget_sync = controller
+
+    async def on_lifecycle(e) -> None:
+        if "resume" in str(getattr(e, "state", "")).lower():
+            await controller.run()
+
+    page.on_app_lifecycle_state_change = on_lifecycle
+    page.run_task(controller.loop)
+    return controller
+
+
+# --- dialogs ---
+
+def _dialog(page: ft.Page, p: Dict[str, str], title: str, icon: str, body: list, actions: list) -> None:
+    page.show_dialog(
+        ft.AlertDialog(
+            modal=True,
+            bgcolor=p.get("surface"),
+            title=heading(icon, ft.Text(title, size=16, weight=ft.FontWeight.BOLD, color=p["text"])),
+            content=ft.Column(body, tight=True, spacing=10, width=320),
+            scrollable=True,
+            actions=actions,
+        )
+    )
+
+
+def _text(p: Dict[str, str], value: str, **kwargs) -> ft.Text:
+    kwargs.setdefault("color", p["text"])
+    return ft.Text(value, size=12.5, **kwargs)
+
+
+def open_account_dialog(
+    controller: SyncController, p: Dict[str, str], *, create: bool, first: Optional[str] = None
+) -> None:
+    """`first` skips the question about existing data (used from the first-start screen)."""
+    page, t = controller.page, controller.t
+    email = ft.TextField(label=t("sync_email"), autofocus=True, keyboard_type=ft.KeyboardType.EMAIL)
+    password = ft.TextField(label=t("sync_password"), password=True, can_reveal_password=True)
+    again = ft.TextField(label=t("sync_password_again"), password=True, can_reveal_password=True)
+    error = _text(p, "", color=p["danger"])
+    submit = ft.FilledButton(content=ft.Text(t("sync_btn_create" if create else "sync_btn_sign_in")))
+
+    def say(message: str, color: str = "") -> None:
+        error.value, error.color = message, color or p["danger"]
+        error.update()
+
+    async def go(_e=None):
+        address, secret = (email.value or "").strip(), password.value or ""
+        if "@" not in address or not secret:
+            say(t("sync_err_fill"))
+            return
+        if create and len(secret) < MIN_PASSWORD:
+            say(t("sync_err_short", n=MIN_PASSWORD))
+            return
+        if create and secret != (again.value or ""):
+            say(t("sync_err_match"))
+            return
+        submit.disabled = True
+        submit.update()
+        say(t("sync_state_busy"), p["muted"])
+        try:
+            async with controller.lock:
+                method = controller.engine.sign_up if create else controller.engine.sign_in
+                recovery = await asyncio.to_thread(method, address, secret)
+        except sync_crypto.WrongKey:
+            failure = t("sync_err_bad_login")
+        except CloudError as err:
+            known = ("offline", "bad_login", "not_invited", "exists")
+            failure = t("sync_err_" + (err.code if err.code in known else "server"))
+        except Exception as err:
+            failure = f"{t('sync_err_server')} ({type(err).__name__})"
+        else:
+            page.pop_dialog()
+            controller._set("idle")
+            if recovery:
+                show_recovery_key(controller, p, recovery)
+            elif first:
+                if not await controller.run(first, manual=True):
+                    controller.engine.sign_out()
+                    _dialog(page, p, t("sync_btn_sign_in"), ft.Icons.CLOUD_OFF_OUTLINED,
+                            [_text(p, t("sync_err_offline"))],
+                            [ft.TextButton(content=ft.Text(t("cal_cancel")), on_click=lambda _e: page.pop_dialog())])
+            else:
+                open_first_choice(controller, p)
+            return
+        submit.disabled = False
+        submit.update()
+        say(failure)
+
+    submit.on_click = go
+    password.on_submit = go
+    again.on_submit = go
+    body = [_text(p, t("sync_create_note" if create else "sync_sign_in_note"), color=p["muted"]), email, password]
+    if create:
+        body.append(again)
+    body.append(error)
+    _dialog(
+        page, p, t("sync_btn_create" if create else "sync_btn_sign_in"), ft.Icons.CLOUD_SYNC_OUTLINED, body,
+        [ft.TextButton(content=ft.Text(t("cal_cancel")), on_click=lambda _e: page.pop_dialog()), submit],
+    )
+
+
+def show_recovery_key(controller: SyncController, p: Dict[str, str], key: str) -> None:
+    page, t = controller.page, controller.t
+    copied = _text(p, "", color=p["success"])
+
+    async def copy(_e=None):
+        clipboard = getattr(page, "_budget_clipboard", None)
+        if clipboard is None:
+            clipboard = page._budget_clipboard = ft.Clipboard()
+            page.services.append(clipboard)
+        await clipboard.set(key)
+        copied.value = t("sync_copied")
+        copied.update()
+
+    async def done(_e=None):
+        page.pop_dialog()
+        await controller.run(manual=True)
+
+    _dialog(
+        page, p, t("sync_recovery_title"), ft.Icons.KEY_OUTLINED,
+        [
+            _text(p, t("sync_recovery_body")),
+            ft.Text(key, size=15, weight=ft.FontWeight.BOLD, selectable=True, color=p["text"]),
+            copied,
+        ],
+        [
+            ft.TextButton(content=ft.Text(t("sync_btn_copy")), on_click=copy),
+            ft.FilledButton(content=ft.Text(t("sync_btn_saved")), on_click=done),
+        ],
+    )
+
+
+def open_first_choice(controller: SyncController, p: Dict[str, str]) -> None:
+    page, t = controller.page, controller.t
+
+    def pick(first: str):
+        async def handler(_e=None):
+            page.pop_dialog()
+            await controller.run(first, manual=True)
+
+        return handler
+
+    options = []
+    for first, name in (
+        (sync_engine.USE_CLOUD, "cloud"), (sync_engine.USE_DEVICE, "device"), (sync_engine.COMBINE, "combine"),
+    ):
+        options.append(
+            ft.OutlinedButton(content=ft.Text(t(f"sync_use_{name}"), size=12.5), on_click=pick(first), width=300)
+        )
+        options.append(_text(p, t(f"sync_use_{name}_note"), color=p["muted"]))
+    _dialog(
+        page, p, t("sync_choice_title"), ft.Icons.MERGE_ROUNDED,
+        [_text(p, t("sync_choice_body")), *options],
+        [ft.TextButton(content=ft.Text(t("cal_cancel")), on_click=lambda _e: page.pop_dialog())],
+    )
+
+
+# --- settings block ---
+
+def build_sync_section(
+    page: ft.Page, p: Dict[str, str], t: Translate, *, mobile: bool, fs: Callable[[float], float] = lambda x: x
+) -> ft.Control:
+    controller: Optional[SyncController] = getattr(page, "_budget_sync", None)
+    box = ft.Column([], spacing=6)
+    if controller is None:
+        return box
+
+    def button(key: str, handler, filled: bool = False) -> ft.Control:
+        label = ft.Text(t(key), size=fs(11.5))
+        if filled:
+            return ft.FilledButton(content=label, bgcolor=p["primary"], color="#FFFFFF", on_click=handler)
+        return ft.OutlinedButton(content=label, on_click=handler)
+
+    async def sync_now(_e=None):
+        await controller.run(manual=True)
+
+    async def sign_out(_e=None):
+        async with controller.lock:
+            controller.engine.sign_out()
+            controller.synced = None
+            controller._set("idle")
+
+    def fill() -> None:
+        title = ft.Text(t("sync_section"), size=fs(13), weight=ft.FontWeight.BOLD,
+                        color=p["primary"] if mobile else p["text"])
+        account = controller.engine.account
+        if account is None:
+            rows = [
+                ft.Text(t("sync_intro"), size=fs(11.5), color=p["muted"]),
+                ft.Row(
+                    [
+                        button("sync_btn_sign_in", lambda _e: open_account_dialog(controller, p, create=False), True),
+                        button("sync_btn_create", lambda _e: open_account_dialog(controller, p, create=True)),
+                    ],
+                    spacing=8, wrap=True,
+                ),
+            ]
+        else:
+            if controller.engine.needs_first_choice:
+                main = button("sync_btn_finish", lambda _e: open_first_choice(controller, p), True)
+            else:
+                main = button("sync_btn_now", sync_now, True)
+            actions = [main, button("sync_btn_sign_out", sign_out)]
+            if controller.state[0] == "signed_out":
+                actions.insert(0, button(
+                    "sync_btn_sign_in", lambda _e: open_account_dialog(controller, p, create=False), True))
+            rows = [
+                ft.Text(t("sync_signed_in", email=account["email"]), size=fs(12), color=p["text"]),
+                ft.Row(actions, spacing=8, wrap=True),
+                ft.Text(controller.status_text(), size=fs(11.5), color=p["muted"]),
+            ]
+        box.controls = [title, *rows]
+
+    def redraw() -> None:
+        fill()
+        box.update()
+
+    fill()
+    controller.listener = redraw
+    return box

@@ -10,6 +10,7 @@ import base64
 import contextlib
 import json
 import os
+from datetime import datetime
 from typing import Any, Dict, Optional
 
 import sync_crypto as crypto
@@ -60,7 +61,9 @@ class SyncEngine:
     def sign_up(self, email: str, password: str) -> str:
         """Create an account from this device's data. Returns the recovery key, shown only once."""
         auth, unlock = crypto.derive(email, password)
-        session = self.cloud.sign_up(email.strip(), auth)
+        return self._create_vault(email, self.cloud.sign_up(email.strip(), auth), unlock)
+
+    def _create_vault(self, email: str, session: Dict[str, str], unlock: bytes) -> str:
         data_key, recovery = crypto.new_data_key(), crypto.new_recovery_key()
         local = self.snapshot()
         self.cloud.create(session, {
@@ -73,15 +76,16 @@ class SyncEngine:
         self._save(BASE_FILE, parse_document(local.decode("utf-8")))
         return recovery
 
-    def sign_in(self, email: str, password: str) -> None:
+    def sign_in(self, email: str, password: str) -> Optional[str]:
+        """Returns a recovery key only if the account had no data yet (sign-up was interrupted)."""
         auth, unlock = crypto.derive(email, password)
         session = self.cloud.sign_in(email.strip(), auth)
         row = self.cloud.fetch(session)
-        if row is None:
-            raise CloudError("server", "This account has no data.")
-        data_key = crypto.unseal(unlock, row["key_wrap"], "key")
         self.sign_out()
-        self._remember(email, session, data_key)
+        if row is None:
+            return self._create_vault(email, session, unlock)
+        self._remember(email, session, crypto.unseal(unlock, row["key_wrap"], "key"))
+        return None
 
     def _remember(self, email: str, session: Dict[str, str], data_key: bytes) -> None:
         self._save(ACCOUNT_FILE, {
@@ -122,6 +126,7 @@ class SyncEngine:
             if base is None and first == USE_CLOUD:
                 result = sync_merge.keep_local_settings(_copy(remote), local)
             elif base is None and first == USE_DEVICE:
+                self._keep_cloud_copy(remote)
                 result = local
             else:
                 result = sync_merge.merge(base, local, remote, prefer_local)
@@ -132,6 +137,12 @@ class SyncEngine:
             ):
                 return payload
         raise CloudError("server", "The cloud copy keeps changing. Try again.")
+
+    def _keep_cloud_copy(self, remote: Dict[str, Any]) -> None:
+        """Before the cloud copy is replaced, keep it here as a file that Restore can open."""
+        stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+        path = os.path.join(self.data.backup_dir, f"cloud_before_replace_{stamp}.json")
+        write_atomic(path, json.dumps(remote, ensure_ascii=False))
 
     def apply(self, before: bytes, merged: bytes) -> bool:
         """Write the merged data here. False if the user changed something while we were syncing."""
@@ -154,6 +165,10 @@ class SyncEngine:
 
 def _copy(value: Dict[str, Any]) -> Dict[str, Any]:
     return json.loads(json.dumps(value))
+
+
+def content_of(data: bytes) -> Dict[str, Any]:
+    return _content(parse_document(data.decode("utf-8")))
 
 
 def _content(document: Dict[str, Any]) -> Dict[str, Any]:

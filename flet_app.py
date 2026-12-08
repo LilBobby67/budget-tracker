@@ -19,6 +19,8 @@ import flet as ft
 
 from charts import blend_hex_colors, build_balance_curve_chart, build_donut_chart
 from update_ui import build_update_section, notify_if_update
+import sync_engine
+import sync_ui
 from data_ui import attach, build_backup_section, convert_foreign
 from category_ui import build_category_legend
 from storage import parse_amount
@@ -6919,6 +6921,8 @@ def main(page: ft.Page):
                     ft.Divider(height=10, color=p["border"]),
                     reminders.build_reminder_section(page, data_mgr, t, mobile=True),
                     ft.Divider(height=10, color=p["border"]),
+                    sync_ui.build_sync_section(page, p, t, mobile=True),
+                    ft.Divider(height=10, color=p["border"]),
                     build_backup_section(page, data_mgr, t, refresh_all, mobile=True),
                     ft.Divider(height=10, color=p["border"]),
                     build_update_section(page, p, t, mobile=True),
@@ -7332,6 +7336,11 @@ def main(page: ft.Page):
                 form_card,
                 preview_box,
                 err_txt,
+                ft.TextButton(
+                    content=ft.Text(lt("sync_have_account"), size=13),
+                    on_click=lambda _e: sync_ui.open_account_dialog(
+                        page._budget_sync, p, create=False, first=sync_engine.USE_CLOUD),
+                ),
                 ft.Container(height=12),
             ]
 
@@ -7415,6 +7424,17 @@ def main(page: ft.Page):
         attach(page, data_mgr, t, show_toast, refresh_all)
         return
     attach(page, data_mgr, t, show_toast, refresh_all)
+
+    def after_sync():
+        if onboarding_active[0]:
+            if not data_mgr.onboarding_completed:
+                return
+            page.controls.clear()  # signed in from the first-start screen
+            mount_main_shell()
+        else:
+            refresh_all()
+
+    sync_ui.start(page, data_mgr, t, after_sync)
     if not data_mgr.onboarding_completed:
         open_onboarding_screen()
     else:

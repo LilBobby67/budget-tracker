@@ -1,5 +1,6 @@
 """Sync between two devices, with the server replaced by an in-memory fake."""
 import json
+import os
 from datetime import date
 
 import pytest
@@ -158,6 +159,20 @@ def test_nothing_new_uploads_nothing(pair):
     a.sync()
     b.sync()
     assert cloud.rows["id-me@example.com"]["version"] == version
+
+
+def test_replacing_the_cloud_keeps_a_restorable_copy(pair):
+    _, a, b, _ = pair
+    b.sign_in("me@example.com", "correct horse")
+    spend(b.data, "only on phone")
+    b.data.delete_entry(next(e["id"] for e in b.data.entries if e["description"] == "bread"))
+    b.sync(sync_engine.USE_DEVICE)
+    a.sync()
+    assert names(a.data) == ["only on phone"]
+    copies = [f for f in os.listdir(b.data.backup_dir) if f.startswith("cloud_before_replace_")]
+    with open(os.path.join(b.data.backup_dir, copies[0]), "rb") as f:
+        a.data.restore_backup(f.read())
+    assert names(a.data) == ["bread"]
 
 
 def test_wrong_password_and_recovery_key(pair):

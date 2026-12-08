@@ -31,6 +31,8 @@ from charts import (
     with_alpha,
 )
 from update_ui import build_update_section, notify_if_update
+import sync_engine
+import sync_ui
 from purchases_ui import build_purchases_card
 from ui_kit import (
     CATEGORY_COLORS,
@@ -5594,6 +5596,8 @@ def main(page: ft.Page):
             ft.Divider(height=1, color=p["border"]),
             reminders.build_reminder_section(page, data_mgr, t, mobile=False, fs=fsc),
             ft.Divider(height=1, color=p["border"]),
+            sync_ui.build_sync_section(page, p, t, mobile=False, fs=fsc),
+            ft.Divider(height=1, color=p["border"]),
             build_backup_section(page, data_mgr, t, render_all, mobile=False, fs=fsc),
             ft.Divider(height=1, color=p["border"]),
             build_update_section(page, p, t, mobile=False, fs=fsc),
@@ -5771,6 +5775,11 @@ def main(page: ft.Page):
                     ),
                 ),
                 actions=[
+                    ft.TextButton(
+                        content=ft.Text(_t("sync_have_account"), size=fsc(12)),
+                        on_click=lambda _e: sync_ui.open_account_dialog(
+                            page._budget_sync, p, create=False, first=sync_engine.USE_CLOUD),
+                    ),
                     ft.TextButton(content=ft.Text(_t("onboard_btn_skip"), size=fsc(12)), on_click=_do_skip),
                     ft.FilledButton(
                         content=ft.Text(_t("onboard_btn_start"), size=fsc(12.5), weight=ft.FontWeight.BOLD),
@@ -6496,6 +6505,16 @@ def main(page: ft.Page):
     attach(page, data_mgr, t, show_toast, render_all)
     if data_mgr.damaged:
         return
+    onboarding_open = [not data_mgr.onboarding_completed]
+
+    def after_sync():
+        if onboarding_open[0] and data_mgr.onboarding_completed:
+            onboarding_open[0] = False
+            page.pop_dialog()  # signed in from the first-start screen
+        apply_page_theme()
+        render_all()
+
+    sync_ui.start(page, data_mgr, t, after_sync)
     if not data_mgr.onboarding_completed:
         open_onboarding_dialog()
         return
