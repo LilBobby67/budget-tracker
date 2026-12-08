@@ -33,6 +33,8 @@ from charts import (
 from update_ui import build_update_section, notify_if_update
 from purchases_ui import build_purchases_card
 from ui_kit import (
+    CATEGORY_COLORS,
+    build_scaled_text_theme,
     popup_themes,
     style_popups,
     heading,
@@ -41,6 +43,8 @@ from ui_kit import (
     toggle_mark, tr_plain, with_emoji,
 )
 from data_ui import attach, build_backup_section, convert_foreign
+from category_ui import build_category_legend
+import reminders
 from storage import parse_amount
 from win32_titlebar import apply_win32_dwm_titlebar, find_flet_windows_hwnd
 
@@ -110,21 +114,6 @@ CATEGORY_ICONS: Dict[str, Any] = {
     "Education": ft.Icons.SCHOOL_ROUNDED,
     "Tasks": ft.Icons.CHECKLIST_ROUNDED,
     "Other": ft.Icons.CATEGORY_ROUNDED,
-}
-
-CATEGORY_COLORS: Dict[str, str] = {
-    "Food": "#10B981",
-    "Gaming": "#8B5CF6",
-    "Housing": "#3B82F6",
-    "Utilities": "#06B6D4",
-    "Subscriptions": "#EC4899",
-    "Transport": "#F59E0B",
-    "Shopping": "#F97316",
-    "Entertainment": "#6366F1",
-    "Health": "#14B8A6",
-    "Education": "#84CC16",
-    "Tasks": "#E11D48",
-    "Other": "#64748B",
 }
 
 KPI_ACCENT_COLORS: Dict[str, str] = {
@@ -321,31 +310,6 @@ def main(page: ft.Page):
     def ic_sc(px: float) -> float:
         """Scale icon size subtly with ui_scale."""
         return round(max(14.0, px * 1.2 * (1.0 + (data_mgr.ui_scale - 1.0) * 0.6)), 1)
-
-    def build_scaled_text_theme(scale: float) -> Optional[ft.TextTheme]:
-        if abs(scale - 1.0) < 1e-3:
-            return None
-
-        def _ts(base: float) -> ft.TextStyle:
-            return ft.TextStyle(size=round(max(10.0, base * scale), 1))
-
-        return ft.TextTheme(
-            display_large=_ts(57),
-            display_medium=_ts(45),
-            display_small=_ts(36),
-            headline_large=_ts(32),
-            headline_medium=_ts(28),
-            headline_small=_ts(24),
-            title_large=_ts(22),
-            title_medium=_ts(16),
-            title_small=_ts(14),
-            body_large=_ts(16),
-            body_medium=_ts(14),
-            body_small=_ts(12),
-            label_large=_ts(14),
-            label_medium=_ts(12),
-            label_small=_ts(11),
-        )
 
     win_titlebar_state: Dict[str, Any] = {"hwnd": None, "args": None, "thread_active": False}
 
@@ -1537,6 +1501,8 @@ def main(page: ft.Page):
                 else:
                     d_val = fmt_money(daily["daily_budget"])
                     d_sub = t("kpi_daily_sub_ok", cur=cur, rem=f"{daily['remaining']:,.0f}", days=daily["days_left"])
+                    if daily["held"] > 0:
+                        d_sub += "\n" + t("buy_held_note", cur=cur, amount=f"{daily['held']:,.2f}")
                     d_col = p["text"]
                 controls.append(
                     build_kpi_card_shell(
@@ -2321,26 +2287,17 @@ def main(page: ft.Page):
         def category_view() -> List[ft.Control]:
             totals = data_mgr.spend_by_category()
             whole = sum(v for _, v in totals)
-            if whole <= 0:
-                return [ft.Text(t("empty_trans_none"), size=fsc(12), color=p["muted"])]
-            slices = [(cat, amount, readable(CATEGORY_COLORS.get(cat, "#64748B"))) for cat, amount in totals]
-            donut = build_donut_chart(slices, fmt_money(whole, 0), t("chart_total_spent"), p, scale=data_mgr.ui_scale, size=230.0)
-            out: List[ft.Control] = [ft.Row([donut], alignment=ft.MainAxisAlignment.CENTER)]
-            legend: List[ft.Control] = []
-            for cat, amount, colour in slices:
-                legend.append(
-                    ft.Row(
-                        [
-                            ft.Icon(CATEGORY_ICONS.get(cat, ft.Icons.CATEGORY_ROUNDED), size=ic_sc(15), color=colour),
-                            ft.Text(tr_category(lang, cat), size=fsc(12), color=p["text"], expand=True),
-                            ft.Text(f"{fmt_money(amount)}  ·  {amount / whole * 100:.0f}%", size=fsc(11.5), weight=ft.FontWeight.W_600, color=p["text"]),
-                        ],
-                        spacing=6,
-                    )
-                )
+            colours = {c: readable(v) for c, v in CATEGORY_COLORS.items()}
+            out: List[ft.Control] = []
+            if whole > 0:
+                slices = [(cat, amount, colours.get(cat, "#64748B")) for cat, amount in totals]
+                donut = build_donut_chart(slices, fmt_money(whole, 0), t("chart_total_spent"), p, scale=data_mgr.ui_scale, size=230.0)
+                out.append(ft.Row([donut], alignment=ft.MainAxisAlignment.CENTER))
+            else:
+                out.append(ft.Text(t("empty_trans_none"), size=fsc(12), color=p["muted"]))
+            legend = build_category_legend(page, data_mgr, p, t, fmt_money, dict(totals), colours, CATEGORY_ICONS, render_all, size=fsc)
             # Kept narrow so names and amounts stay close on wide screens
-            column = ft.Column(legend, spacing=9, tight=True)
-            out.append(ft.Row([ft.Container(content=column, width=sc(380))], alignment=ft.MainAxisAlignment.CENTER))
+            out.append(ft.Row([ft.Container(content=legend, width=sc(380))], alignment=ft.MainAxisAlignment.CENTER))
             return out
 
         def rebuild_side(push: bool = False):
@@ -4703,16 +4660,19 @@ def main(page: ft.Page):
             cat_totals = s["category_totals"]
             tot_spent = s["total_spent"]
 
-            # Chart 1: Spending by Category (Donut + Bars)
-            if cat_totals and tot_spent > 0:
+            # Chart 1: Spending by Category (Donut + limits)
+            if (cat_totals and tot_spent > 0) or data_mgr.category_limits:
+                colours = {c: readable(v) for c, v in CATEGORY_COLORS.items()}
                 donut_items = [
-                    (cat, amt, readable(CATEGORY_COLORS.get(cat, "#64748B")))
+                    (cat, amt, colours.get(cat, "#64748B"))
                     for cat, amt in sorted(cat_totals.items(), key=lambda kv: kv[1], reverse=True)
                 ]
+                legend = build_category_legend(page, data_mgr, p, t, fmt_money, cat_totals, colours, CATEGORY_ICONS, render_all, size=fsc)
+                legend.expand = True
                 cat_body: ft.Control = ft.Row(
                     [
                         build_donut_chart(donut_items, fmt_money(tot_spent, 0), t("chart_total_spent"), p, scale=data_mgr.ui_scale),
-                        ft.Column(_cat_breakdown_rows(cat_totals, tot_spent), spacing=7, expand=True),
+                        legend,
                     ],
                     spacing=16,
                     vertical_alignment=ft.CrossAxisAlignment.CENTER,
@@ -5631,6 +5591,8 @@ def main(page: ft.Page):
                 ],
                 spacing=8,
             ),
+            ft.Divider(height=1, color=p["border"]),
+            reminders.build_reminder_section(page, data_mgr, t, mobile=False, fs=fsc),
             ft.Divider(height=1, color=p["border"]),
             build_backup_section(page, data_mgr, t, render_all, mobile=False, fs=fsc),
             ft.Divider(height=1, color=p["border"]),

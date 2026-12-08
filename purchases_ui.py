@@ -502,6 +502,35 @@ def build_purchases_card(
             return ft.Row([ft.Container(content=control, width=card_width * 2 + 8)]) if card_width else control
 
         body.append(narrow(stats))
+        if editable:
+            def hold(e) -> None:
+                data_mgr.set_hold_planned(bool(e.control.value))
+                on_changed()
+
+            body.append(
+                narrow(
+                    ft.Row(
+                        [
+                            ft.Column(
+                                [
+                                    text(t("buy_hold"), 12, bold=True),
+                                    text(
+                                        t("buy_hold_on" if data_mgr.hold_planned else "buy_hold_off", amount=money(due_now))
+                                        if due_now > 0
+                                        else t("buy_hold_none"),
+                                        11,
+                                        p["muted"],
+                                    ),
+                                ],
+                                spacing=2,
+                                expand=True,
+                            ),
+                            ft.Switch(value=data_mgr.hold_planned, active_color=p["primary"], on_change=hold),
+                        ],
+                        spacing=8,
+                    )
+                )
+            )
         if sum(float(x.get("saved", 0.0)) for x in active) > data_mgr.get_savings_balance() + 0.005:
             body.append(text(t("buy_short"), 11, p["danger"]))
         body.append(narrow(reserved_overview(active)))

@@ -11,6 +11,7 @@ import sys
 import threading
 
 import fx
+import reminders
 import time
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
@@ -19,9 +20,13 @@ import flet as ft
 from charts import blend_hex_colors, build_balance_curve_chart, build_donut_chart
 from update_ui import build_update_section, notify_if_update
 from data_ui import attach, build_backup_section, convert_foreign
+from category_ui import build_category_legend
 from storage import parse_amount
 from purchases_ui import build_purchases_card
 from ui_kit import (
+    CATEGORY_COLORS,
+    build_scaled_text_theme,
+    field_border,
     popup_themes,
     style_popups,
     heading,
@@ -94,21 +99,6 @@ CATEGORY_ICONS = {
     "Education": ft.Icons.SCHOOL,
     "Tasks": ft.Icons.CHECKLIST,
     "Other": ft.Icons.CATEGORY,
-}
-
-CATEGORY_COLORS = {
-    "Food": "#10B981",
-    "Gaming": "#8B5CF6",
-    "Housing": "#3B82F6",
-    "Utilities": "#06B6D4",
-    "Subscriptions": "#EC4899",
-    "Transport": "#F59E0B",
-    "Shopping": "#F97316",
-    "Entertainment": "#6366F1",
-    "Health": "#14B8A6",
-    "Education": "#84CC16",
-    "Tasks": "#E11D48",
-    "Other": "#64748B",
 }
 
 MOBILE_NAV_LABELS = {
@@ -491,29 +481,6 @@ def main(page: ft.Page):
 
     def pal() -> Dict[str, str]:
         return refine_palette(resolve_theme_palette(data_mgr.color_theme, is_effective_dark()))
-
-    def build_scaled_text_theme(scale: float) -> Optional[ft.TextTheme]:
-        if abs(scale - 1.0) < 1e-3:
-            return None
-        def _ts(base: float) -> ft.TextStyle:
-            return ft.TextStyle(size=round(max(10.0, base * scale), 1))
-        return ft.TextTheme(
-            display_large=_ts(57),
-            display_medium=_ts(45),
-            display_small=_ts(36),
-            headline_large=_ts(32),
-            headline_medium=_ts(28),
-            headline_small=_ts(24),
-            title_large=_ts(22),
-            title_medium=_ts(16),
-            title_small=_ts(14),
-            body_large=_ts(16),
-            body_medium=_ts(14),
-            body_small=_ts(12),
-            label_large=_ts(14),
-            label_medium=_ts(12),
-            label_small=_ts(11),
-        )
 
     def scale_control_tree(ctrl: Any, scale: Optional[float] = None) -> Any:
         s = data_mgr.ui_scale if scale is None else scale
@@ -1217,6 +1184,7 @@ def main(page: ft.Page):
                 content_area.content = tab_cache[key]
                 return
 
+        reminders.sync(page, data_mgr, t)
         if key == 5:
             view = build_todo_view()
         elif key == 6:
@@ -1926,6 +1894,8 @@ def main(page: ft.Page):
         over_note: List[ft.Control] = []
         if d_rem <= 0 and not data_mgr.view_mode:
             over_note.append(ft.Text(hero_sub, size=12, color=p["danger"]))
+        if daily_stats["held"] > 0:
+            over_note.append(ft.Text(t("buy_held_note", cur=cur, amount=f"{daily_stats['held']:,.2f}"), size=11, color=p["muted"]))
 
         card = make_card(
             padding=18,
@@ -2093,6 +2063,8 @@ def main(page: ft.Page):
             daily_val = fmt_money(d["daily_budget"])
             daily_col = "#0EA5E9"
             daily_sub = t("kpi_daily_sub_ok", cur=cur, rem=f"{d['remaining']:,.0f}", days=d["days_left"])
+            if d["held"] > 0:
+                daily_sub += " • " + t("buy_held_note", cur=cur, amount=f"{d['held']:,.2f}")
         elif eff_income > 0:
             daily_val = fmt_money(0.0)
             daily_col = "#F43F5E"
@@ -2887,8 +2859,7 @@ def main(page: ft.Page):
                                 dense=True,
                                 value=search_query,
                                 bgcolor=p["entry_bg"],
-                                border_color=p["entry_border"],
-                                focused_border_color=p["primary"],
+                                border=field_border(p["entry_border"], p["primary"], 4),
                                 color=p["text"],
                                 on_change=on_search_change,
                             ),
@@ -5422,9 +5393,10 @@ def main(page: ft.Page):
         cat_totals = s["category_totals"]
         want_by_cat = s["want_by_category"]
 
-        # Chart 1: Spending by Category
+        # Chart 1: Spending by Category (donut + limits)
+        colours = {c: readable(v) for c, v in CATEGORY_COLORS.items()}
         if not cat_totals or total_spent <= 0:
-            cat_body: ft.Control = ft.Container(
+            chart: ft.Control = ft.Container(
                 padding=20,
                 alignment=ft.Alignment.CENTER,
                 content=ft.Column(
@@ -5435,49 +5407,15 @@ def main(page: ft.Page):
             )
         else:
             sorted_cats = sorted(cat_totals.items(), key=lambda kv: kv[1], reverse=True)
-            rows_m: List[ft.Control] = []
-            for cat, amt in sorted_cats:
-                pct = (amt / total_spent) * 100.0
-                cc = readable(CATEGORY_COLORS.get(cat, "#64748B"))
-                rows_m.append(
-                    ft.Row(
-                        [
-                            ft.Container(
-                                content=ft.Icon(CATEGORY_ICONS.get(cat, ft.Icons.CATEGORY), size=19, color=cc),
-                                bgcolor=ft.Colors.with_opacity(0.14, cc),
-                                border_radius=8,
-                                width=30,
-                                height=30,
-                                alignment=ft.Alignment.CENTER,
-                            ),
-                            ft.Column(
-                                [
-                                    ft.Row(
-                                        [
-                                            ft.Text(tr_category(lang, cat), size=13, weight=ft.FontWeight.W_600, color=p["text"], expand=True),
-                                            ft.Text(f"{fmt_money(amt)} ({pct:.0f}%)", size=13, weight=ft.FontWeight.BOLD, color=p["text"]),
-                                        ],
-                                    ),
-                                ],
-                                expand=True,
-                                spacing=4,
-                            ),
-                        ],
-                        spacing=10,
-                        vertical_alignment=ft.CrossAxisAlignment.CENTER,
-                    )
-                )
-            month_slices = [(c, a, readable(CATEGORY_COLORS.get(c, "#64748B"))) for c, a in sorted_cats]
-            cat_body = ft.Column(
-                [
-                    ft.Row(
-                        [build_donut_chart(month_slices, fmt_money(total_spent, 0), t("chart_total_spent"), p, scale=data_mgr.ui_scale, size=184.0)],
-                        alignment=ft.MainAxisAlignment.CENTER,
-                    ),
-                    ft.Column(rows_m, spacing=10),
-                ],
-                spacing=12,
+            month_slices = [(c, a, colours.get(c, "#64748B")) for c, a in sorted_cats]
+            chart = ft.Row(
+                [build_donut_chart(month_slices, fmt_money(total_spent, 0), t("chart_total_spent"), p, scale=data_mgr.ui_scale, size=184.0)],
+                alignment=ft.MainAxisAlignment.CENTER,
             )
+        cat_body = ft.Column(
+            [chart, build_category_legend(page, data_mgr, p, t, fmt_money, cat_totals, colours, CATEGORY_ICONS, refresh_all)],
+            spacing=12,
+        )
 
         cat_card = make_card(
             padding=16,
@@ -6979,6 +6917,8 @@ def main(page: ft.Page):
                     ft.Text(t("settings_sec_theme"), size=13, weight=ft.FontWeight.BOLD, color=p["primary"]),
                     ft.ResponsiveRow(swatch_tiles, spacing=8, run_spacing=8),
                     ft.Divider(height=10, color=p["border"]),
+                    reminders.build_reminder_section(page, data_mgr, t, mobile=True),
+                    ft.Divider(height=10, color=p["border"]),
                     build_backup_section(page, data_mgr, t, refresh_all, mobile=True),
                     ft.Divider(height=10, color=p["border"]),
                     build_update_section(page, p, t, mobile=True),
@@ -7246,9 +7186,7 @@ def main(page: ft.Page):
                     text_size=15 if bold_val else 14,
                     filled=True,
                     fill_color=p["entry_bg"],
-                    border_color=p["entry_border"],
-                    focused_border_color=p["primary"],
-                    border_radius=10,
+                    border=field_border(p["entry_border"], p["primary"], 10),
                     dense=True,
                     content_padding=ft.Padding(14, 12, 14, 12),
                     on_change=on_chg,
@@ -7279,9 +7217,7 @@ def main(page: ft.Page):
                 expand=True,
                 filled=True,
                 fill_color=p["entry_bg"],
-                border_color=p["entry_border"],
-                focused_border_color=p["primary"],
-                border_radius=10,
+                border=field_border(p["entry_border"], p["primary"], 10),
                 dense=True,
                 menu_height=280,
                 options=[

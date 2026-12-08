@@ -38,6 +38,14 @@ LEGACY_DATA_FILE = "budget_data.json"
 CONFIG_FILE = "budget_config.json"
 MONTHLY_DIR = "monthly_data"
 BACKUP_DIR = "backups"
+AUTO_BACKUPS_KEPT = 7
+DEFAULT_REMINDER_TIME = "10:00"
+
+
+def clock_time(value: Any) -> str:
+    """A valid "HH:MM", or the default reminder time."""
+    text = str(value or "")
+    return text if re.fullmatch(r"([01]\d|2[0-3]):[0-5]\d", text) else DEFAULT_REMINDER_TIME
 MAX_ROLLING_BACKUPS = 5
 WORK_HOURS_PER_MONTH = 168.0
 WORK_HOURS_PER_DAY = 8.0
@@ -1741,6 +1749,10 @@ class BudgetDataManager:
         self.collapsed_todo_folders: List[str] = []
         self.hidden_panels: List[str] = []
         self.tx_side_view: str = "calendar"
+        self.hold_planned: bool = False
+        self.reminders_on: bool = False
+        self.reminder_time: str = DEFAULT_REMINDER_TIME
+        self.category_limits: Dict[str, float] = {}
         self.folder_colors: Dict[str, str] = {}  # "rec:<name>" / "todo:<name>" -> "#RRGGBB"
         self.presets: List[Dict[str, Any]] = []
         self.wishlist: List[Dict[str, Any]] = []
@@ -2009,6 +2021,34 @@ class BudgetDataManager:
             raise self._report(BudgetError("backup_invalid"))
         payload = {"format": BACKUP_FORMAT, "version": 1, "config": config, "periods": periods}
         return json.dumps(payload, ensure_ascii=False, allow_nan=False).encode("utf-8")
+
+    def _auto_backup_dir(self) -> str:
+        return os.path.join(self.backup_dir, "auto")
+
+    def auto_backup(self, today: Optional[date] = None) -> bool:
+        """Once a day, keep a full backup of everything; the newest AUTO_BACKUPS_KEPT stay."""
+        path = os.path.join(self._auto_backup_dir(), f"auto_{(today or date.today()).isoformat()}.json")
+        if self.damaged or os.path.exists(path) or not os.path.exists(self.config_path):
+            return False
+        try:
+            payload = self.export_backup()
+            os.makedirs(self._auto_backup_dir(), exist_ok=True)
+            write_atomic(path, payload.decode("utf-8"))
+            for _day, old in self.list_auto_backups()[AUTO_BACKUPS_KEPT:]:
+                os.remove(old)
+        except (BudgetError, OSError):
+            self.backup_failed = True
+            return False
+        return True
+
+    def list_auto_backups(self) -> List[Tuple[str, str]]:
+        """(date, path) of the automatic backups, newest first."""
+        try:
+            names = os.listdir(self._auto_backup_dir())
+        except OSError:
+            return []
+        found = [(m.group(1), n) for n in names if (m := re.fullmatch(r"auto_(\d{4}-\d{2}-\d{2})\.json", n))]
+        return [(day, os.path.join(self._auto_backup_dir(), name)) for day, name in sorted(found, reverse=True)]
 
     def restore_backup(self, raw: bytes) -> None:
         """Replace all data with a backup. Nothing changes unless the whole backup is valid."""
@@ -2398,6 +2438,10 @@ class BudgetDataManager:
             "todo_folders",
             "collapsed_todo_folders",
             "hidden_panels",
+            "hold_planned",
+            "category_limits",
+            "reminders_on",
+            "reminder_time",
             "tx_side_view",
             "folder_colors",
             "presets",
@@ -2453,6 +2497,13 @@ class BudgetDataManager:
                         raw = cfg.get(name, [])
                         setattr(self, name, [str(x) for x in raw if str(x).strip()] if isinstance(raw, list) else [])
                     self.tx_side_view = "categories" if cfg.get("tx_side_view") == "categories" else "calendar"
+                    self.hold_planned = bool(cfg.get("hold_planned", False))
+                    self.reminders_on = bool(cfg.get("reminders_on", False))
+                    self.reminder_time = clock_time(cfg.get("reminder_time"))
+                    raw_limits = cfg.get("category_limits", {})
+                    self.category_limits = {
+                        str(k): float(v) for k, v in raw_limits.items() if isinstance(v, (int, float)) and v > 0
+                    } if isinstance(raw_limits, dict) else {}
                     raw_colors = cfg.get("folder_colors", {})
                     self.folder_colors = {
                         str(k): v for k, v in raw_colors.items() if isinstance(v, str) and re.fullmatch("#[0-9A-Fa-f]{6}", v)
@@ -2549,6 +2600,10 @@ class BudgetDataManager:
         self.collapsed_todo_folders = []
         self.hidden_panels = []
         self.tx_side_view = "calendar"
+        self.hold_planned = False
+        self.reminders_on = False
+        self.reminder_time = DEFAULT_REMINDER_TIME
+        self.category_limits = {}
         self.folder_colors = {}
         self.presets = copy.deepcopy(DEFAULT_PRESETS)
         self.wishlist = []
@@ -2684,6 +2739,10 @@ class BudgetDataManager:
             "collapsed_todo_folders": self.collapsed_todo_folders,
             "hidden_panels": self.hidden_panels,
             "tx_side_view": self.tx_side_view,
+            "hold_planned": self.hold_planned,
+            "reminders_on": self.reminders_on,
+            "reminder_time": self.reminder_time,
+            "category_limits": self.category_limits,
             "folder_colors": self.folder_colors,
             "presets": self.presets,
             "wishlist": self.wishlist,
@@ -4027,6 +4086,28 @@ class BudgetDataManager:
         self.tx_side_view = "categories" if view == "categories" else "calendar"
         self.save_config()
 
+    @_transaction()
+    def set_hold_planned(self, on: bool):
+        self.hold_planned = bool(on)
+        self.save_config()
+
+    @_transaction()
+    def set_reminders(self, on: bool):
+        self.reminders_on = bool(on)
+        self.save_config()
+
+    @_transaction()
+    def set_reminder_time(self, value: str):
+        self.reminder_time = clock_time(value)
+        self.save_config()
+
+    @_transaction()
+    def set_category_limits(self, limits: Dict[str, float]):
+        """Monthly spending limit per category; zero or empty removes one."""
+        clean = {c: _money(v) for c, v in limits.items() if c in CATEGORIES}
+        self.category_limits = {c: v for c, v in clean.items() if v > 0}
+        self.save_config()
+
     def spend_by_day(self) -> Dict[str, float]:
         """ISO date -> total spent in the displayed period."""
         out: Dict[str, float] = {}
@@ -4497,8 +4578,14 @@ class BudgetDataManager:
             eff_today = max(today, self.period_start)
             days_left = max(1, (self.period_end - eff_today).days + 1)
 
-        daily_budget = (remaining / days_left) if eff_income > 0 else 0.0
+        # Optionally hold back what planned purchases still need this period
+        held = 0.0
+        if self.hold_planned and not self.view_mode:
+            held = round(sum(self.purchase_plan(x)["due_now"] for x in self.purchases if not x.get("done")), 2)
+        spendable = max(0.0, remaining - held) if held > 0 else remaining
+        daily_budget = (spendable / days_left) if eff_income > 0 else 0.0
         return {
+            "held": held,
             "bills_total": bills_total,
             "other_total": other_total,
             "total_committed": total_committed,
@@ -4741,8 +4828,39 @@ class BudgetDataManager:
         if changed:
             self.save_config()
 
+    def _past_essential_average(self) -> float:
+        """Average Essential spending of up to three last full periods; 0.0 if there are none."""
+        try:
+            names = os.listdir(self.monthly_dir)
+        except OSError:
+            return 0.0
+        keys = sorted((m.group(1) for m in map(MONTH_FILE_RE.match, names) if m), reverse=True)
+        totals: List[float] = []
+        for key in keys:
+            if key >= self.current_month:
+                continue
+            try:
+                data = self.store.read(self.get_month_file_path(key)) or {}
+                if data.get("is_initial_period"):  # starts mid-month, so it would pull the average down
+                    continue
+                total = sum(
+                    float(e.get("price", 0.0) or 0.0)
+                    for e in data.get("entries", [])
+                    if e.get("necessity", "Essential") == "Essential"
+                )
+            except (DamagedFile, OSError, TypeError, ValueError, AttributeError):
+                continue
+            if total > 0:
+                totals.append(total)
+            if len(totals) == 3:
+                break
+        return round(sum(totals) / len(totals), 2) if totals else 0.0
+
     def _estimate_monthly_essential_cost(self) -> float:
-        """Estimate monthly essential baseline from current period's essential expenses or active recurring essential bills."""
+        """Last full periods' average; without history, this period's essentials or the essential recurring bills."""
+        average = self._past_essential_average()
+        if average > 0:
+            return average
         ess_entries = sum(
             float(e.get("price", 0.0) or 0.0)
             for e in self.entries
@@ -4827,7 +4945,7 @@ class BudgetDataManager:
 
         savings_stats = compute_savings_stats(
             self.savings_entries,
-            monthly_essential_cost=essential_total if essential_total > 0 else self._estimate_monthly_essential_cost(),
+            monthly_essential_cost=self._estimate_monthly_essential_cost(),
             savings_goal=0.0,
             annual_rate_pct=self.savings_apy,
         )

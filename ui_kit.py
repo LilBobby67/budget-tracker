@@ -226,6 +226,15 @@ def popup_themes(p: Dict[str, str]) -> Dict[str, object]:
     }
 
 
+def field_border(color: str, focus: str, radius: float = 8) -> Dict[ft.ControlState, ft.InputBorder]:
+    """Outline of a text field or dropdown, with its own colour while focused."""
+
+    def outline(side_color: str, width: float) -> ft.InputBorder:
+        return ft.OutlineInputBorder(border_radius=radius, side=ft.BorderSide(width, side_color))
+
+    return {ft.ControlState.DEFAULT: outline(color, 1), ft.ControlState.FOCUSED: outline(focus, 2)}
+
+
 def style_fields(root, p: Dict[str, str]) -> None:
     """Rounded, softly filled inputs for everything inside a dialog or sheet."""
     stack, seen = [root], set()
@@ -235,11 +244,9 @@ def style_fields(root, p: Dict[str, str]) -> None:
             continue
         seen.add(id(node))
         if isinstance(node, (ft.TextField, ft.Dropdown)):
-            node.border_radius = 8
             node.filled = True
             node.fill_color = p["surface_alt"]
-            node.border_color = p["border"]
-            node.focused_border_color = p["primary"]
+            node.border = field_border(p["border"], p["primary"])
         for name in ("title", "content", "controls", "actions"):
             value = getattr(node, name, None)
             stack.extend(x for x in (value if isinstance(value, list) else [value]) if isinstance(x, ft.Control))
@@ -395,4 +402,46 @@ def nav_tab(
         padding=ft.Padding(11, 7, 12, 7) if active else ft.Padding(12, 8, 13, 8),
         ink=True,
         on_click=on_click,
+    )
+
+
+CATEGORY_COLORS: Dict[str, str] = {
+    "Food": "#10B981",
+    "Gaming": "#8B5CF6",
+    "Housing": "#3B82F6",
+    "Utilities": "#06B6D4",
+    "Subscriptions": "#EC4899",
+    "Transport": "#F59E0B",
+    "Shopping": "#F97316",
+    "Entertainment": "#6366F1",
+    "Health": "#14B8A6",
+    "Education": "#84CC16",
+    "Tasks": "#E11D48",
+    "Other": "#64748B",
+}
+
+
+def build_scaled_text_theme(scale: float) -> Optional[ft.TextTheme]:
+    if abs(scale - 1.0) < 1e-3:
+        return None
+
+    def _ts(base: float) -> ft.TextStyle:
+        return ft.TextStyle(size=round(max(10.0, base * scale), 1))
+
+    return ft.TextTheme(
+        display_large=_ts(57),
+        display_medium=_ts(45),
+        display_small=_ts(36),
+        headline_large=_ts(32),
+        headline_medium=_ts(28),
+        headline_small=_ts(24),
+        title_large=_ts(22),
+        title_medium=_ts(16),
+        title_small=_ts(14),
+        body_large=_ts(16),
+        body_medium=_ts(14),
+        body_small=_ts(12),
+        label_large=_ts(14),
+        label_medium=_ts(12),
+        label_small=_ts(11),
     )

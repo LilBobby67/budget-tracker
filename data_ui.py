@@ -13,6 +13,7 @@ import flet as ft
 from ui_kit import heading
 from flet.messaging.session import Session
 
+import reminders
 import updater
 from storage import BudgetError
 
@@ -73,6 +74,8 @@ def attach(page: ft.Page, data_mgr: Any, t: Translate, toast: Callable, refresh:
             toast(str(err), kind="warn")
 
     data_mgr.error_listener = on_refused
+    data_mgr.auto_backup()
+    reminders.startup(page, data_mgr, t, toast)
     if data_mgr.damaged:
         show_recovery(page, data_mgr, t, toast, refresh)
     elif data_mgr.backup_failed:
@@ -141,6 +144,9 @@ def build_backup_section(
             say(t("data_failed", err=err))
             return
 
+        ask_restore(raw)
+
+    def ask_restore(raw: bytes) -> None:
         def confirm(_ev):
             page.pop_dialog()
             try:
@@ -166,6 +172,34 @@ def build_backup_section(
             )
         )
 
+    def show_automatic(_e=None):
+        def pick(path: str):
+            def handler(_ev):
+                page.pop_dialog()
+                try:
+                    with open(path, "rb") as f:
+                        raw = f.read()
+                except OSError as err:
+                    say(t("data_failed", err=err))
+                    return
+                ask_restore(raw)
+
+            return handler
+
+        saved = data_mgr.list_auto_backups()
+        rows = [
+            ft.OutlinedButton(content=ft.Text(day, size=fs(12.5)), width=fs(240), on_click=pick(path))
+            for day, path in saved
+        ]
+        note = ft.Text(t("data_auto_note" if saved else "data_auto_none"), size=fs(11.5))
+        page.show_dialog(
+            ft.AlertDialog(
+                title=heading(ft.Icons.HISTORY_ROUNDED, ft.Text(t("data_auto"))),
+                content=ft.Column([note, *rows], tight=True, spacing=8, width=fs(280), scroll=ft.ScrollMode.AUTO),
+                actions=[ft.TextButton(content=ft.Text(t("cal_cancel")), on_click=lambda _ev: page.pop_dialog())],
+            )
+        )
+
     return ft.Column(
         [
             ft.Text(t("data_section"), size=fs(13), weight=ft.FontWeight.BOLD),
@@ -173,6 +207,7 @@ def build_backup_section(
                 [
                     ft.OutlinedButton(content=ft.Text(t("data_export"), size=fs(11.5)), on_click=export),
                     ft.OutlinedButton(content=ft.Text(t("data_restore"), size=fs(11.5)), on_click=restore),
+                    ft.OutlinedButton(content=ft.Text(t("data_auto"), size=fs(11.5)), on_click=show_automatic),
                 ],
                 spacing=8,
                 wrap=True,
