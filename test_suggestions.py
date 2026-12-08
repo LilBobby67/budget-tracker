@@ -101,3 +101,45 @@ def test_task_notifications_use_their_own_time_or_the_due_date(tmp_path):
     assert [t["title"] for t in reminders.due_now(mgr, datetime(2030, 5, 5))] == ["own"]
     mgr.toggle_todo(own["id"])
     assert reminders.due_now(mgr, datetime(2030, 5, 5)) == []
+
+
+def test_a_task_without_a_note_does_not_block_the_notifications(tmp_path, monkeypatch):
+    import asyncio
+
+    import flet as ft
+
+    import reminders
+
+    mgr = manager(tmp_path)
+    for days, note in ((2, ""), (3, "bring the papers")):
+        mgr.add_todo({"title": f"T{days}", "note": note, "due_date": (date.today() + timedelta(days=days)).isoformat()})
+    sent = []
+
+    class Phone:
+        async def cancel_all_pending(self):
+            pass
+
+        async def request_permissions(self):
+            return True
+
+        async def can_schedule_exact_alarms(self):
+            return True
+
+        async def schedule(self, number, **kw):
+            style = kw["options"] and kw["options"].android.style
+            if style and not style.text:  # what Android answers
+                raise ValueError("big_text style requires text")
+            sent.append(kw["title"])
+
+    class Page:
+        platform = ft.PagePlatform.ANDROID
+
+        def run_task(self, job):
+            asyncio.run(job())
+
+    monkeypatch.setattr(reminders, "_can_notify", lambda page: True)
+    monkeypatch.setattr(reminders, "_service", lambda page: Phone())
+    page = Page()
+    reminders.sync(page, mgr, lambda key, **kw: key)
+    assert sent == ["T2", "T3"]
+    assert page._budget_notify_error == ""

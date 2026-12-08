@@ -228,11 +228,19 @@ def sync(page: ft.Page, data_mgr: Any, t: Callable[..., str]) -> None:
             exact = await service.can_schedule_exact_alarms()
             mode = (fn.AndroidScheduleMode.EXACT_ALLOW_WHILE_IDLE if exact
                     else fn.AndroidScheduleMode.INEXACT_ALLOW_WHILE_IDLE)
+            failed = None
             for number, (when, title, body) in enumerate(wanted, start=1):
                 # Big text, so a long note can be read by pulling the notification open.
-                options = fn.NotificationOptions(android=fn.AndroidOptions(style=fn.AndroidBigTextStyle(text=body)))
-                await service.schedule(
-                    number, when=when, title=title, body=body, options=options, schedule_mode=mode)
+                # The phone refuses that style without text, so a bare task goes without it.
+                options = fn.NotificationOptions(
+                    android=fn.AndroidOptions(style=fn.AndroidBigTextStyle(text=body))) if body else None
+                try:
+                    await service.schedule(
+                        number, when=when, title=title, body=body or None, options=options, schedule_mode=mode)
+                except Exception as err:  # one refused reminder must not cost the others
+                    failed = err
+            if failed:
+                raise failed
             page._budget_notify_error = ""
         except Exception as err:
             page._budget_reminder_state = None  # try again at the next change
