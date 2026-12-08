@@ -28,6 +28,10 @@ from category_ui import build_category_legend
 from storage import parse_amount
 from purchases_ui import build_purchases_card
 from ui_kit import (
+    DUE_HUE,
+    OVERDUE_HUE,
+    REMINDER_HUE,
+    date_badge,
     TimeField,
     picker_locale,
     CATEGORY_COLORS,
@@ -1527,13 +1531,13 @@ def main(page: ft.Page):
                     badges.append(make_pill(t("todo_badge_complete"), ft.Colors.with_opacity(0.15, p["warning"]), p["warning"]))
         if due_dt and not (done and mode == TODO_PAY_NONE):
             if overdue:
-                badges.append(make_pill(t("todo_badge_overdue", date=due_txt), ft.Colors.with_opacity(0.15, p["danger"]), p["danger"]))
+                badges.append(date_badge(ft.Icons.EVENT_BUSY_ROUNDED, t("todo_badge_overdue", date=due_txt), OVERDUE_HUE, p, 11))
             else:
-                badges.append(make_pill(t("todo_badge_due", date=due_txt), ft.Colors.with_opacity(0.15, p["primary"]), p["primary"]))
+                badges.append(date_badge(ft.Icons.EVENT_ROUNDED, t("todo_badge_due", date=due_txt), DUE_HUE, p, 11))
         notify_dt = parse_iso_date(task.get("notify_date", ""))
         if notify_dt and not done:
             when = f"{format_loc_short_date(lang, notify_dt, include_year=True)} {task.get('notify_time', '')}"
-            badges.append(make_pill(t("todo_badge_notify", when=when), ft.Colors.with_opacity(0.15, p["primary"]), p["primary"]))
+            badges.append(date_badge(ft.Icons.NOTIFICATIONS_ACTIVE_OUTLINED, t("todo_badge_notify", when=when), REMINDER_HUE, p, 11))
         note = str(task.get("note", "") or "").strip()
         text_col: List[ft.Control] = [
             ft.Text(
@@ -1547,7 +1551,7 @@ def main(page: ft.Page):
         if badges:
             text_col.append(ft.Row(badges, spacing=6, wrap=True))
         if note:
-            text_col.append(ft.Text(note, size=12, italic=True, color=p["muted"], max_lines=2, overflow=ft.TextOverflow.ELLIPSIS))
+            text_col.append(ft.Text(note, size=12, color=p["muted"], max_lines=2, overflow=ft.TextOverflow.ELLIPSIS))
         right: List[ft.Control] = []
         if amount > 0:
             right.append(ft.Text(fmt_money(amount), size=15, weight=ft.FontWeight.BOLD, color=p["muted"] if done else p["text"]))
@@ -6983,7 +6987,7 @@ def main(page: ft.Page):
                     ft.Text(t("settings_sec_theme"), size=13, weight=ft.FontWeight.BOLD, color=p["primary"]),
                     ft.ResponsiveRow(swatch_tiles, spacing=8, run_spacing=8),
                     ft.Divider(height=10, color=p["border"]),
-                    reminders.build_reminder_section(page, data_mgr, t, mobile=True),
+                    reminders.build_reminder_section(page, data_mgr, t, mobile=True, p=p),
                     ft.Divider(height=10, color=p["border"]),
                     users_ui.build_users_section(page, p, t, mobile=True),
                     ft.Divider(height=10, color=p["border"]),

@@ -23,6 +23,7 @@ from budget_data_manager import (
     period_bounds_for_date,
 )
 from storage import write_atomic
+from ui_kit import TimeField
 
 LIMIT = 40
 CHECK_EVERY = 20  # seconds between looks for a task that has become due
@@ -298,6 +299,7 @@ def build_reminder_section(
     t: Callable[..., str],
     *,
     mobile: bool,
+    p: Optional[dict] = None,
     fs: Callable[[float], float] = lambda x: x,
 ) -> ft.Control:
     status = ft.Text(t("rem_note_phone" if mobile else "rem_note_pc"), size=fs(11.5))
@@ -317,24 +319,19 @@ def build_reminder_section(
         sync(page, data_mgr, t)
         page.update()
 
-    def time_changed(e) -> None:
-        data_mgr.set_reminder_time(e.control.value)
+    def time_changed(value: str) -> None:
+        data_mgr.set_reminder_time(value)
         sync(page, data_mgr, t)
 
     # The PC app only shows reminders when it starts, so it has no time to choose
     extra: List[ft.Control] = []
     if mobile:
-        times = [f"{hour:02d}:{minute:02d}" for hour in range(24) for minute in (0, 30)]
-        extra.append(
-            ft.Dropdown(
-                label=t("rem_time"),
-                value=data_mgr.reminder_time,
-                options=[ft.DropdownOption(key=x, text=x) for x in sorted({*times, data_mgr.reminder_time})],
-                menu_height=300,
-                width=fs(160),
-                on_select=time_changed,
-            )
+        picker = TimeField(
+            page, p, label=t("rem_time"), value=data_mgr.reminder_time, lang=data_mgr.language,
+            cancel=t("cal_cancel"), confirm=t("cal_confirm"), on_change=time_changed,
         )
+        picker.control.width = fs(160)
+        extra.append(picker.control)
 
     if mobile:
         report = ft.Text("", size=fs(11), selectable=True)

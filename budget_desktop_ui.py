@@ -37,6 +37,10 @@ import sync_ui
 import users_ui
 from purchases_ui import build_purchases_card
 from ui_kit import (
+    DUE_HUE,
+    OVERDUE_HUE,
+    REMINDER_HUE,
+    date_badge,
     TimeField,
     picker_locale,
     CATEGORY_COLORS,
@@ -5948,13 +5952,13 @@ def main(page: ft.Page):
                     badges.append(make_pill(t("todo_badge_complete"), p["badge_want_bg"], p["badge_want_fg"], font_size=10))
         if due_dt and not (done and mode == TODO_PAY_NONE):
             if overdue:
-                badges.append(make_pill(t("todo_badge_overdue", date=due_txt), with_alpha(p["danger"], 0.16), p["danger"], font_size=10))
+                badges.append(date_badge(ft.Icons.EVENT_BUSY_ROUNDED, t("todo_badge_overdue", date=due_txt), OVERDUE_HUE, p, fsc(10)))
             else:
-                badges.append(make_pill(t("todo_badge_due", date=due_txt), p["badge_bill_bg"], p["badge_bill_fg"], font_size=10))
+                badges.append(date_badge(ft.Icons.EVENT_ROUNDED, t("todo_badge_due", date=due_txt), DUE_HUE, p, fsc(10)))
         notify_dt = parse_iso_date(task.get("notify_date", ""))
         if notify_dt and not done:
             when = f"{format_loc_short_date(lang, notify_dt, include_year=True)} {task.get('notify_time', '')}"
-            badges.append(make_pill(t("todo_badge_notify", when=when), p["badge_bill_bg"], p["badge_bill_fg"], font_size=10))
+            badges.append(date_badge(ft.Icons.NOTIFICATIONS_ACTIVE_OUTLINED, t("todo_badge_notify", when=when), REMINDER_HUE, p, fsc(10)))
         note = str(task.get("note", "") or "").strip()
         text_col: List[ft.Control] = [
             ft.Text(
@@ -5968,7 +5972,7 @@ def main(page: ft.Page):
         if badges:
             text_col.append(ft.Row(badges, spacing=6, wrap=True))
         if note:
-            text_col.append(ft.Text(note, size=fsc(10.5), italic=True, color=p["muted"], max_lines=2, overflow=ft.TextOverflow.ELLIPSIS))
+            text_col.append(ft.Text(note, size=fsc(11), color=p["muted"], max_lines=2, overflow=ft.TextOverflow.ELLIPSIS))
         right: List[ft.Control] = []
         if amount > 0:
             right.append(ft.Text(fmt_money(amount), size=fsc(13.5), weight=ft.FontWeight.BOLD, color=p["muted"] if done else p["text"]))
@@ -6294,12 +6298,11 @@ def main(page: ft.Page):
         ]
         if pending > 0:
             header_items.append(make_pill(t("todo_pending", amount=fmt_money(pending)), p["badge_want_bg"], p["badge_want_fg"], font_size=11))
-        header_card = make_card(padding=ft.Padding(14, 10, 14, 10), content=ft.Row(header_items, vertical_alignment=ft.CrossAxisAlignment.CENTER))
-        list_card = make_card(padding=10, expand=True, content=ft.ListView(controls=rows, spacing=6, expand=True))
-        # Kept narrow so notes wrap and amounts stay close to their task on wide screens
-        header_card.width = list_card.width = sc(760)
         right_col = ft.Column(
-            [header_card, list_card],
+            [
+                make_card(padding=ft.Padding(14, 10, 14, 10), content=ft.Row(header_items, vertical_alignment=ft.CrossAxisAlignment.CENTER)),
+                make_card(padding=10, expand=True, content=ft.ListView(controls=rows, spacing=6, expand=True)),
+            ],
             spacing=8,
             expand=True,
         )

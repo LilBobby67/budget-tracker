@@ -160,6 +160,25 @@ def tag(label: str, hue: str, p: Dict[str, str], size: float) -> ft.Container:
     )
 
 
+DUE_HUE, OVERDUE_HUE, REMINDER_HUE = "#2563EB", "#E11D48", "#9333EA"
+
+
+def date_badge(icon: str, label: str, hue: str, p: Dict[str, str], size: float) -> ft.Container:
+    """A task's date label: the icon and colour tell a due date from a reminder at a glance."""
+    ink = blend_hex_colors(p["text"], hue, 0.75)
+    return ft.Container(
+        content=ft.Row(
+            [ft.Icon(icon, size=size + 3, color=ink), ft.Text(label, size=size, weight=ft.FontWeight.W_600, color=ink)],
+            spacing=4,
+            tight=True,
+        ),
+        bgcolor=with_alpha(hue, 0.14),
+        border=ft.Border.all(1, with_alpha(hue, 0.45)),
+        border_radius=6,
+        padding=ft.Padding.symmetric(horizontal=7, vertical=2),
+    )
+
+
 FOLDER_COLORS = ["#E5484D", "#F97316", "#F59E0B", "#10B981", "#14B8A6", "#3B82F6", "#8B5CF6", "#EC4899"]
 
 
@@ -220,6 +239,22 @@ def popup_themes(p: Dict[str, str]) -> Dict[str, object]:
         ),
         "popup_menu_theme": ft.PopupMenuTheme(color=p["surface"], shape=ft.RoundedRectangleBorder(radius=10, side=edge)),
         "date_picker_theme": ft.DatePickerTheme(bgcolor=p["surface"], shape=ft.RoundedRectangleBorder(radius=14, side=edge)),
+        # The unselected hour/minute box takes this scheme colour.
+        "color_scheme": ft.ColorScheme(surface_container_highest=p["surface_alt"]),
+        # Hour/minute boxes keep their default colours: a single colour here would hide the selection.
+        "time_picker_theme": ft.TimePickerTheme(
+            bgcolor=p["surface"], shape=ft.RoundedRectangleBorder(radius=14, side=edge),
+            dial_bgcolor=p["surface_alt"], entry_mode_icon_color=p["muted"],
+            # A soft accent under the hand, so one number colour reads on it and off it.
+            dial_hand_color=blend_hex_colors(p["surface"], p["primary"], 0.55), dial_text_color=p["text"],
+            hour_minute_shape=ft.RoundedRectangleBorder(radius=10),
+            help_text_style=ft.TextStyle(size=16, weight=ft.FontWeight.BOLD, color=p["text"]),
+            cancel_button_style=ft.ButtonStyle(color=p["muted"], shape=ft.RoundedRectangleBorder(radius=8)),
+            confirm_button_style=ft.ButtonStyle(
+                color=contrast_text_for_bg(p["primary"]), bgcolor=p["primary"],
+                shape=ft.RoundedRectangleBorder(radius=8),
+            ),
+        ),
         "filled_button_theme": ft.FilledButtonTheme(style=rounded),
         "outlined_button_theme": ft.OutlinedButtonTheme(style=rounded),
         "text_button_theme": ft.TextButtonTheme(style=rounded),
@@ -440,11 +475,8 @@ class TimeField:
         self.value = value
         text = ft.Text(value, size=13, weight=ft.FontWeight.W_500, color=p["text"], expand=True)
 
-        def picked(e) -> None:
-            chosen = e.control.value
-            if chosen is None:
-                return
-            self.value = text.value = chosen.strftime("%H:%M")
+        def chosen(value_now: str) -> None:
+            self.value = text.value = value_now
             text.update()
             if on_change:
                 on_change(self.value)
@@ -453,7 +485,7 @@ class TimeField:
             page.show_dialog(ft.TimePicker(
                 value=time.fromisoformat(self.value), hour_format=ft.TimePickerHourFormat.H24,
                 locale=picker_locale(lang), help_text=label, cancel_text=cancel, confirm_text=confirm,
-                on_change=picked,
+                on_change=lambda e: e.control.value and chosen(e.control.value.strftime("%H:%M")),
             ))
 
         self.open_picker = open_picker
