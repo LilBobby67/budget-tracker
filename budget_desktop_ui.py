@@ -37,6 +37,8 @@ import sync_ui
 import users_ui
 from purchases_ui import build_purchases_card
 from ui_kit import (
+    TimeField,
+    picker_locale,
     CATEGORY_COLORS,
     build_scaled_text_theme,
     popup_themes,
@@ -55,6 +57,7 @@ from win32_titlebar import apply_win32_dwm_titlebar, find_flet_windows_hwnd
 from budget_data_manager import (
     BudgetDataManager,
     CATEGORIES,
+    clean_notify,
     COLOR_THEMES,
     COLOR_THEME_ORDER,
     CURRENCIES,
@@ -117,6 +120,9 @@ CATEGORY_ICONS: Dict[str, Any] = {
     "Entertainment": ft.Icons.THEATERS_ROUNDED,
     "Health": ft.Icons.FITNESS_CENTER_ROUNDED,
     "Education": ft.Icons.SCHOOL_ROUNDED,
+    "Medicine": ft.Icons.MEDICATION_ROUNDED,
+    "Alcohol": ft.Icons.LOCAL_BAR_ROUNDED,
+    "Addictions": ft.Icons.SMOKING_ROOMS_ROUNDED,
     "Tasks": ft.Icons.CHECKLIST_ROUNDED,
     "Other": ft.Icons.CATEGORY_ROUNDED,
 }
@@ -255,6 +261,9 @@ def main(page: ft.Page):
         "todo_note": "",
         "todo_amount": "",
         "todo_due": "",
+        "todo_notify_on": False,
+        "todo_notify_date": "",
+        "todo_notify_time": "",
         "todo_folder": "",
         "todo_new_folder": "",
         "todo_open_collapsed": False,
@@ -895,7 +904,7 @@ def main(page: ft.Page):
                     first_date=datetime(2000, 1, 1),
                     last_date=datetime(2055, 12, 31),
                     current_date=datetime(today_dt.year, today_dt.month, today_dt.day, 12, 0),
-                    locale=ft.Locale(language_code=lang),
+                    locale=picker_locale(lang),
                     entry_mode=ft.DatePickerEntryMode.CALENDAR,
                     help_text=label or t("cal_pick_date"),
                     cancel_text=t("cal_cancel"),
@@ -5836,6 +5845,8 @@ def main(page: ft.Page):
         state["todo_note"] = ""
         state["todo_amount"] = ""
         state["todo_due"] = due
+        state["todo_notify_on"] = False
+        state["todo_notify_date"] = state["todo_notify_time"] = ""
         state["todo_folder"] = ""
         state["todo_new_folder"] = ""
 
@@ -5854,6 +5865,9 @@ def main(page: ft.Page):
         amt = float(task.get("amount", 0.0) or 0.0)
         state["todo_amount"] = f"{amt:.2f}" if amt > 0 else ""
         state["todo_due"] = str(task.get("due_date") or "")
+        state["todo_notify_on"] = bool(task.get("notify_date"))
+        state["todo_notify_date"] = str(task.get("notify_date") or "")
+        state["todo_notify_time"] = str(task.get("notify_time") or "")
         state["todo_folder"] = str(task.get("folder") or "")
         state["todo_new_folder"] = ""
         # Editing always happens on the List tab (the form lives there).
@@ -5937,6 +5951,10 @@ def main(page: ft.Page):
                 badges.append(make_pill(t("todo_badge_overdue", date=due_txt), with_alpha(p["danger"], 0.16), p["danger"], font_size=10))
             else:
                 badges.append(make_pill(t("todo_badge_due", date=due_txt), p["badge_bill_bg"], p["badge_bill_fg"], font_size=10))
+        notify_dt = parse_iso_date(task.get("notify_date", ""))
+        if notify_dt and not done:
+            when = f"{format_loc_short_date(lang, notify_dt, include_year=True)} {task.get('notify_time', '')}"
+            badges.append(make_pill(t("todo_badge_notify", when=when), p["badge_bill_bg"], p["badge_bill_fg"], font_size=10))
         note = str(task.get("note", "") or "").strip()
         text_col: List[ft.Control] = [
             ft.Text(
@@ -6012,6 +6030,32 @@ def main(page: ft.Page):
             on_change_cb=lambda v: state.__setitem__("todo_due", v or ""),
         )
         hint_txt = ft.Text(t("todo_hint_money"), size=fsc(10.5), color=p["muted"])
+        notify_date_h = make_date_field(
+            label=t("todo_lbl_notify_date"),
+            value=state["todo_notify_date"],
+            placeholder=t("cal_pick_date"),
+            allow_clear=True,
+            disabled=vm,
+            on_change_cb=lambda v: state.__setitem__("todo_notify_date", v or ""),
+        )
+        notify_time_h = TimeField(
+            page, p, label=t("todo_lbl_notify_time"), lang=data_mgr.language,
+            value=state["todo_notify_time"] or data_mgr.reminder_time,
+            cancel=t("cal_cancel"), confirm=t("cal_confirm"), disabled=vm,
+            on_change=lambda v: state.__setitem__("todo_notify_time", v),
+        )
+        notify_box = ft.Column(
+            [notify_date_h.control, notify_time_h.control], spacing=8, visible=state["todo_notify_on"],
+            horizontal_alignment=ft.CrossAxisAlignment.STRETCH,
+        )
+
+        def toggle_notify(e):
+            state["todo_notify_on"] = bool(e.control.value)
+            notify_box.visible = state["todo_notify_on"]
+            page.update()
+
+        notify_cb = ft.Checkbox(
+            label=t("todo_notify_at"), value=state["todo_notify_on"], disabled=vm, on_change=toggle_notify)
         folder_dd = make_dropdown(
             options=[ft.DropdownOption(key="-", text=t("todo_no_folder"))]
             + [ft.DropdownOption(key=f, text=f) for f in data_mgr.todo_folders],
@@ -6068,6 +6112,18 @@ def main(page: ft.Page):
                 return
             folder = (state["todo_new_folder"] or "").strip() or state["todo_folder"]
             payload = {"title": title, "note": state["todo_note"], "amount": amount, "due_date": due, "folder": folder}
+            on = state["todo_notify_on"]
+            try:
+                notify_d, notify_t = clean_notify({
+                    "notify_date": state["todo_notify_date"] if on else "",
+                    "notify_time": (state["todo_notify_time"] or data_mgr.reminder_time) if on else "",
+                }) if (not on or state["todo_notify_date"]) else (None, None)
+                if notify_d is None:
+                    raise ValueError
+            except ValueError:
+                show_alert(t("todo_add_header"), t("todo_err_notify"))
+                return
+            payload.update(notify_date=notify_d, notify_time=notify_t)
             try:
                 if state["editing_todo_id"] is not None:
                     data_mgr.update_todo(state["editing_todo_id"], payload)
@@ -6091,6 +6147,8 @@ def main(page: ft.Page):
             amount_tf,
             due_h.control,
             hint_txt,
+            notify_cb,
+            notify_box,
             ft.Row([folder_dd]),
             new_folder_tf,
             note_tf,

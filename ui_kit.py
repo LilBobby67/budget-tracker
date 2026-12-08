@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from datetime import time
 from typing import Callable, Dict, Optional
 
 import flet as ft
@@ -416,9 +417,59 @@ CATEGORY_COLORS: Dict[str, str] = {
     "Entertainment": "#6366F1",
     "Health": "#14B8A6",
     "Education": "#84CC16",
+    "Medicine": "#EF4444",
+    "Alcohol": "#B45309",
+    "Addictions": "#BE185D",
     "Tasks": "#E11D48",
     "Other": "#64748B",
 }
+
+
+def picker_locale(lang: str) -> ft.Locale:
+    """For the date and time pickers. Plain "en" means US rules, where the week starts on Sunday."""
+    return ft.Locale(language_code=lang, country_code="GB" if lang == "en" else None)
+
+
+class TimeField:
+    """A time chosen on a 24-hour clock, never typed. `value` is "HH:MM"."""
+
+    def __init__(
+        self, page: ft.Page, p: Dict[str, str], *, label: str, value: str, lang: str,
+        cancel: str, confirm: str, disabled: bool = False, on_change=None,
+    ):
+        self.value = value
+        text = ft.Text(value, size=13, weight=ft.FontWeight.W_500, color=p["text"], expand=True)
+
+        def picked(e) -> None:
+            chosen = e.control.value
+            if chosen is None:
+                return
+            self.value = text.value = chosen.strftime("%H:%M")
+            text.update()
+            if on_change:
+                on_change(self.value)
+
+        def open_picker(_e=None) -> None:
+            page.show_dialog(ft.TimePicker(
+                value=time.fromisoformat(self.value), hour_format=ft.TimePickerHourFormat.H24,
+                locale=picker_locale(lang), help_text=label, cancel_text=cancel, confirm_text=confirm,
+                on_change=picked,
+            ))
+
+        self.open_picker = open_picker
+        box = ft.Container(
+            content=ft.Row(
+                [ft.Icon(ft.Icons.SCHEDULE_ROUNDED, size=20, color=p["primary"]), text,
+                 ft.Icon(ft.Icons.ARROW_DROP_DOWN_ROUNDED, size=22, color=p["muted"])],
+                spacing=6,
+            ),
+            bgcolor=p["surface_alt"], border=ft.Border.all(1, p["border"]), border_radius=10,
+            padding=ft.Padding(10, 10, 6, 10), ink=not disabled, on_click=None if disabled else open_picker,
+        )
+        self.control = ft.Column(
+            [ft.Text(label, size=12, weight=ft.FontWeight.W_500, color=p["muted"]), box],
+            spacing=4, tight=True, horizontal_alignment=ft.CrossAxisAlignment.STRETCH,
+        )
 
 
 def build_scaled_text_theme(scale: float) -> Optional[ft.TextTheme]:

@@ -27,6 +27,7 @@ API.env
 fx_rates.json
 sync_account.json
 sync_base.json
+reminders_seen.json
 profiles.json
 profiles/
 fx_key.py

@@ -67,6 +67,9 @@ CATEGORIES = [
     "Entertainment",
     "Health",
     "Education",
+    "Medicine",
+    "Alcohol",
+    "Addictions",
     "Tasks",
     "Other",
 ]
@@ -848,6 +851,18 @@ def clean_todo_due(raw: Any, required: bool = False) -> str:
     if parse_iso_date(due) is None:
         raise ValueError("Invalid due date (expected YYYY-MM-DD).")
     return due
+
+
+def clean_notify(data: Dict[str, Any]) -> Tuple[str, str]:
+    """A task's own notification as (YYYY-MM-DD, HH:MM), or ('', '') when none is set."""
+    day = str(data.get("notify_date") or "").strip()
+    clock = str(data.get("notify_time") or "").strip()
+    if not day and not clock:
+        return "", ""
+    found = re.fullmatch(r"(\d{1,2})[:.]?(\d{2})", clock)
+    if parse_iso_date(day) is None or not found or int(found[1]) > 23 or int(found[2]) > 59:
+        raise ValueError("A notification needs a date and a time (HH:MM).")
+    return day, f"{int(found[1]):02d}:{found[2]}"
 
 
 def parse_iso_date(date_str: str) -> Optional[date]:
@@ -3911,6 +3926,7 @@ class BudgetDataManager:
         if not title:
             raise ValueError("A task needs a title.")
         amount, mode, due = self._clean_todo_money(data)
+        notify_date, notify_time = clean_notify(data)
         task: Dict[str, Any] = {
             "id": next_id(self.todo_tasks),
             "title": title,
@@ -3921,6 +3937,8 @@ class BudgetDataManager:
             "amount": amount,
             "pay_mode": mode,
             "due_date": due,
+            "notify_date": notify_date,
+            "notify_time": notify_time,
             "bill_id": None,
             "entry_id": None,
             "entry_month": "",
@@ -3939,6 +3957,8 @@ class BudgetDataManager:
         title = str(data.get("title", task["title"]) or "").strip()
         if not title:
             raise ValueError("A task needs a title.")
+        if "notify_date" in data:
+            task["notify_date"], task["notify_time"] = clean_notify(data)
         task["title"] = title
         task["note"] = str(data.get("note", task.get("note", "")) or "").strip()
         if "folder" in data:

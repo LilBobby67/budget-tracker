@@ -1,4 +1,5 @@
-from datetime import date, timedelta
+import pytest
+from datetime import datetime, date, timedelta
 
 from budget_data_manager import AUTO_BACKUPS_KEPT, BudgetDataManager
 
@@ -74,3 +75,29 @@ def test_reminder_time_persists_and_rejects_nonsense(tmp_path):
     assert BudgetDataManager(base_dir=str(tmp_path)).reminder_time == "18:30"
     mgr.set_reminder_time("25:99")
     assert mgr.reminder_time == "10:00"
+
+
+def test_task_notifications_use_their_own_time_or_the_due_date(tmp_path):
+    import reminders
+    mgr = BudgetDataManager(base_dir=str(tmp_path))
+    mgr.complete_onboarding(500)
+    own = mgr.add_todo({"title": "own", "note": "call them", "notify_date": "2030-05-02", "notify_time": "9.05"})
+    mgr.add_todo({"title": "due", "due_date": "2030-05-03"})
+    mgr.add_todo({"title": "plain"})
+    assert own["notify_time"] == "09:05"
+    with pytest.raises(ValueError):
+        mgr.add_todo({"title": "bad", "notify_date": "2030-05-02", "notify_time": "25:00"})
+
+    found = reminders.scheduled(mgr, lambda key, **kw: key, datetime(2030, 5, 1))
+    assert [(w, title, body) for w, title, body in found] == [
+        (datetime(2030, 5, 2, 9, 5), "own", "call them"), (datetime(2030, 5, 3, 10, 0), "due", "")]
+
+    assert reminders.due_now(mgr, datetime(2030, 5, 2, 9, 4)) == []
+    due = reminders.due_now(mgr, datetime(2030, 5, 3, 0, 1))
+    assert sorted(t["title"] for t in due) == ["due", "own"]
+    reminders.mark_seen(mgr, due)
+    assert reminders.due_now(mgr, datetime(2030, 5, 4)) == []
+    mgr.update_todo(own["id"], {"title": "own", "notify_date": "2030-05-04", "notify_time": "08:00"})
+    assert [t["title"] for t in reminders.due_now(mgr, datetime(2030, 5, 5))] == ["own"]
+    mgr.toggle_todo(own["id"])
+    assert reminders.due_now(mgr, datetime(2030, 5, 5)) == []

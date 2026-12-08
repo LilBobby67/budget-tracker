@@ -28,6 +28,8 @@ from category_ui import build_category_legend
 from storage import parse_amount
 from purchases_ui import build_purchases_card
 from ui_kit import (
+    TimeField,
+    picker_locale,
     CATEGORY_COLORS,
     build_scaled_text_theme,
     field_border,
@@ -42,6 +44,7 @@ from ui_kit import (
 from budget_data_manager import (
     BudgetDataManager,
     CATEGORIES,
+    clean_notify,
     COLOR_THEMES,
     COLOR_THEME_ORDER,
     CURRENCIES,
@@ -102,6 +105,9 @@ CATEGORY_ICONS = {
     "Entertainment": ft.Icons.THEATERS,
     "Health": ft.Icons.FITNESS_CENTER,
     "Education": ft.Icons.SCHOOL,
+    "Medicine": ft.Icons.MEDICATION,
+    "Alcohol": ft.Icons.LOCAL_BAR,
+    "Addictions": ft.Icons.SMOKING_ROOMS,
     "Tasks": ft.Icons.CHECKLIST,
     "Other": ft.Icons.CATEGORY,
 }
@@ -778,7 +784,7 @@ def main(page: ft.Page):
                     first_date=datetime(2000, 1, 1),
                     last_date=datetime(2055, 12, 31),
                     current_date=datetime(today_dt.year, today_dt.month, today_dt.day, 12, 0),
-                    locale=ft.Locale(language_code=lang),
+                    locale=picker_locale(lang),
                     entry_mode=ft.DatePickerEntryMode.CALENDAR,
                     help_text=help_text or label,
                     cancel_text=t("cal_cancel"),
@@ -1381,6 +1387,27 @@ def main(page: ft.Page):
             allow_clear=not due_locked,
         )
         hint = ft.Text(t("todo_hint_money"), size=12, color=p["muted"], visible=init_amt > 0)
+        has_notify = bool(task and task.get("notify_date"))
+        notify_date_in = make_date_field(
+            label=t("todo_lbl_notify_date"),
+            value=task.get("notify_date", "") if task else "",
+            placeholder=t("cal_pick_date"),
+        )
+        notify_time_in = TimeField(
+            page, p, label=t("todo_lbl_notify_time"), lang=data_mgr.language,
+            value=(task.get("notify_time") if has_notify else data_mgr.reminder_time),
+            cancel=t("cal_cancel"), confirm=t("cal_confirm"),
+        )
+        notify_box = ft.Column(
+            [notify_date_in.control, notify_time_in.control], spacing=10, tight=True, visible=has_notify,
+            horizontal_alignment=ft.CrossAxisAlignment.STRETCH,
+        )
+
+        def toggle_notify(_e=None):
+            notify_box.visible = bool(notify_sw.value)
+            page.update()
+
+        notify_sw = ft.Checkbox(label=t("todo_notify_at"), value=has_notify, on_change=toggle_notify)
         folder_dd = ft.Dropdown(
             label=t("todo_lbl_folder"),
             value=(task.get("folder") if task and task.get("folder") in data_mgr.todo_folders else "-"),
@@ -1428,6 +1455,17 @@ def main(page: ft.Page):
             chosen = "" if folder_dd.value in (None, "-") else folder_dd.value
             folder = (new_folder_in.value or "").strip() or chosen
             payload = {"title": title, "note": note_in.value or "", "amount": amount, "due_date": due_v, "folder": folder}
+            notify_d = (notify_date_in.value or "") if notify_sw.value else ""
+            notify_t = (notify_time_in.value or "") if notify_sw.value else ""
+            try:
+                notify_d, notify_t = clean_notify({"notify_date": notify_d, "notify_time": notify_t})
+                if notify_sw.value and not notify_d:
+                    raise ValueError
+            except ValueError:
+                notify_date_in.error = t("todo_err_notify")
+                page.update()
+                return
+            payload.update(notify_date=notify_d, notify_time=notify_t)
             try:
                 if is_edit and task is not None:
                     data_mgr.update_todo(task["id"], payload)
@@ -1449,6 +1487,8 @@ def main(page: ft.Page):
                     amount_in,
                     due_in.control,
                     hint,
+                    notify_sw,
+                    notify_box,
                     folder_dd,
                     new_folder_in,
                     note_in,
@@ -1492,6 +1532,10 @@ def main(page: ft.Page):
                 badges.append(make_pill(t("todo_badge_overdue", date=due_txt), ft.Colors.with_opacity(0.15, p["danger"]), p["danger"]))
             else:
                 badges.append(make_pill(t("todo_badge_due", date=due_txt), ft.Colors.with_opacity(0.15, p["primary"]), p["primary"]))
+        notify_dt = parse_iso_date(task.get("notify_date", ""))
+        if notify_dt and not done:
+            when = f"{format_loc_short_date(lang, notify_dt, include_year=True)} {task.get('notify_time', '')}"
+            badges.append(make_pill(t("todo_badge_notify", when=when), ft.Colors.with_opacity(0.15, p["primary"]), p["primary"]))
         note = str(task.get("note", "") or "").strip()
         text_col: List[ft.Control] = [
             ft.Text(

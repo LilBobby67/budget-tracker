@@ -11,8 +11,8 @@ permissions:
 
 env:
   # Build number of the last release, so this installs over it and the next release over this.
-  BUILD_NUMBER: "18"
-  BUILD_VERSION: "1.10.0"
+  BUILD_NUMBER: "22"
+  BUILD_VERSION: "2.3.0"
 
 jobs:
   android:
@@ -36,6 +36,7 @@ jobs:
           flet build apk --yes --no-rich-output \
             --project budget_tracker --product "Budget Tracker" --artifact BudgetTracker \
             --org com.lilbobby67 \
+            --android-permissions android.permission.SCHEDULE_EXACT_ALARM=true android.permission.USE_EXACT_ALARM=true \
             --build-version "$BUILD_VERSION" --build-number "$BUILD_NUMBER" \
             --android-adaptive-icon-background "#0B1325" --splash-color "#0B1325" --splash-dark-color "#0B1325" \
             --android-signing-key-store "$RUNNER_TEMP/release.jks" \

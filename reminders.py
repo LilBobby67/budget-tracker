@@ -1,14 +1,17 @@
-"""Reminders for bills, payday and planned purchases.
+"""Reminders for to-do tasks, bills, payday and planned purchases.
 
-Android gets scheduled notifications. The PC app has no notification plugin, so it shows what is due
-today or tomorrow when it starts.
+Android gets scheduled notifications. Both apps show a popup for a task while they are open. The PC
+app has no notification plugin, so for bills it shows what is due today or tomorrow when it starts.
 """
 
 from __future__ import annotations
 
+import asyncio
+import json
+import os
 import sys
 from datetime import date, datetime, time, timedelta
-from typing import Any, Callable, List, NamedTuple
+from typing import Any, Callable, Dict, List, NamedTuple, Optional, Set, Tuple
 
 import flet as ft
 
@@ -19,8 +22,11 @@ from budget_data_manager import (
     parse_iso_date,
     period_bounds_for_date,
 )
+from storage import write_atomic
 
 LIMIT = 40
+CHECK_EVERY = 20  # seconds between looks for a task that has become due
+SEEN_FILE = "reminders_seen.json"  # popups already closed on this device
 
 
 class Reminder(NamedTuple):
@@ -40,6 +46,8 @@ def upcoming(data_mgr: Any, t: Callable[..., str], today: date) -> List[Reminder
     seen = set()
     for index, (key, start, stop) in enumerate(periods):
         for bill in data_mgr.recurring_bills:
+            if bill.get("todo_id") is not None:  # the task has its own notification
+                continue
             if index == 0 and bill.get("id") in data_mgr.dismissed_recurring_ids:
                 continue
             if not is_recurring_bill_active(bill, key, start, stop):
@@ -68,6 +76,119 @@ def upcoming(data_mgr: Any, t: Callable[..., str], today: date) -> List[Reminder
     return sorted(found)[:LIMIT]
 
 
+def task_moment(task: Dict[str, Any]) -> Optional[Tuple[date, Optional[time]]]:
+    """When to remind about an open task: its own notification time, otherwise its due date."""
+    if task.get("done"):
+        return None
+    day = parse_iso_date(str(task.get("notify_date") or ""))
+    if day is not None:
+        try:
+            return day, time.fromisoformat(str(task.get("notify_time") or ""))
+        except ValueError:
+            return day, None
+    due = parse_iso_date(str(task.get("due_date") or ""))
+    return None if due is None else (due, None)
+
+
+def task_body(data_mgr: Any, task: Dict[str, Any]) -> str:
+    parts = [str(task.get("note") or "").strip()]
+    amount = float(task.get("amount", 0.0) or 0.0)
+    if amount > 0:
+        parts.append(f"{data_mgr.currency}{amount:,.2f}")
+    return " · ".join(p for p in parts if p)
+
+
+def scheduled(data_mgr: Any, t: Callable[..., str], now: datetime) -> List[Tuple[datetime, str, str]]:
+    """Everything the phone should notify about later. Tasks do not depend on the Reminders switch."""
+    default = time.fromisoformat(data_mgr.reminder_time)
+    found = []
+    for task in data_mgr.todo_tasks:
+        moment = task_moment(task)
+        if moment is not None:
+            when = datetime.combine(moment[0], moment[1] or default)
+            found.append((when, str(task.get("title", "")), task_body(data_mgr, task)))
+    if data_mgr.reminders_on:
+        found += [(datetime.combine(r.day, default), r.title, r.body) for r in upcoming(data_mgr, t, now.date())]
+    return sorted(item for item in found if item[0] > now)[:LIMIT]
+
+
+def _seen(data_mgr: Any) -> Set[str]:
+    try:
+        with open(os.path.join(data_mgr.base_dir, SEEN_FILE), "r", encoding="utf-8") as f:
+            return set(json.load(f))
+    except (OSError, ValueError, TypeError):
+        return set()
+
+
+def _key(task: Dict[str, Any]) -> str:
+    day, at = task_moment(task)
+    return f"{task.get('id')}|{day.isoformat()}|{at or ''}"  # a changed time reminds again
+
+
+def due_now(data_mgr: Any, now: datetime) -> List[Dict[str, Any]]:
+    """Tasks whose popup has not been closed yet. A due date alone counts from the start of that day."""
+    seen = _seen(data_mgr)
+    found = []
+    for task in data_mgr.todo_tasks:
+        moment = task_moment(task)
+        if moment and datetime.combine(moment[0], moment[1] or time.min) <= now and _key(task) not in seen:
+            found.append(task)
+    return found
+
+
+def mark_seen(data_mgr: Any, tasks: List[Dict[str, Any]]) -> None:
+    current = {_key(task) for task in data_mgr.todo_tasks if task_moment(task)}
+    keys = (_seen(data_mgr) & current) | {_key(task) for task in tasks if task_moment(task)}
+    write_atomic(os.path.join(data_mgr.base_dir, SEEN_FILE), json.dumps(sorted(keys)))
+
+
+def show_due(page: ft.Page, data_mgr: Any, t: Callable[..., str]) -> None:
+    """The closable popup. Never on top of something the user is filling in."""
+    stack = getattr(page, "_dialogs", None)
+    if data_mgr.damaged or any(getattr(d, "open", False) for d in getattr(stack, "controls", [])):
+        return
+    tasks = due_now(data_mgr, datetime.now())
+    if not tasks:
+        return
+    rows: List[ft.Control] = []
+    for task in tasks:
+        day, at = task_moment(task)
+        lines = [ft.Text(str(task.get("title", "")), size=14, weight=ft.FontWeight.BOLD)]
+        body = task_body(data_mgr, task)
+        if body:
+            lines.append(ft.Text(body, size=12.5))
+        lines.append(ft.Text(day.strftime("%d.%m.%Y") + (at.strftime(" %H:%M") if at else ""), size=11))
+        rows.append(ft.Column(lines, spacing=2, tight=True))
+
+    def close(_e=None) -> None:
+        mark_seen(data_mgr, tasks)
+        page.pop_dialog()
+
+    page.show_dialog(
+        ft.AlertDialog(
+            modal=True,
+            title=ft.Row(
+                [ft.Icon(ft.Icons.NOTIFICATIONS_ACTIVE_OUTLINED), ft.Text(t("rem_task_title"), size=16)],
+                spacing=8,
+            ),
+            content=ft.Column(rows, tight=True, spacing=12, width=320),
+            scrollable=True,
+            actions=[ft.FilledButton(content=ft.Text(t("sync_tip_close")), on_click=close)],
+        )
+    )
+
+
+async def watch(page: ft.Page, data_mgr: Any, t: Callable[..., str]) -> None:
+    mine = page._budget_watch = object()  # replaced when the app is rebuilt for another user
+    await asyncio.sleep(1.5)
+    while page._budget_watch is mine:
+        try:
+            show_due(page, data_mgr, t)
+        except Exception:  # a reminder must never take the app down
+            pass
+        await asyncio.sleep(CHECK_EVERY)
+
+
 def _can_notify(page: ft.Page) -> bool:
     return page.platform == ft.PagePlatform.ANDROID and sys.platform != "win32" and not getattr(page, "web", False)
 
@@ -88,21 +209,30 @@ def sync(page: ft.Page, data_mgr: Any, t: Callable[..., str]) -> None:
     if not _can_notify(page):
         return
     now = datetime.now()
-    wanted = []
-    if data_mgr.reminders_on and not data_mgr.damaged:
-        at = time.fromisoformat(data_mgr.reminder_time)
-        wanted = [(datetime.combine(r.day, at), r.title, r.body) for r in upcoming(data_mgr, t, now.date())]
-        wanted = [item for item in wanted if item[0] > now]
+    wanted = [] if data_mgr.damaged else scheduled(data_mgr, t, now)
     if getattr(page, "_budget_reminder_state", None) == wanted:
         return
     page._budget_reminder_state = wanted
 
     async def replace() -> None:
         try:
+            import flet_notifications as fn
+
             service = _service(page)
-            await service.cancel_all()
+            await service.cancel_all_pending()  # leave what is already in the notification shade
+            if not wanted:
+                return
+            if not getattr(page, "_budget_asked_notify", False):
+                page._budget_asked_notify = True
+                await service.request_permissions()
+            exact = await service.can_schedule_exact_alarms()
+            mode = (fn.AndroidScheduleMode.EXACT_ALLOW_WHILE_IDLE if exact
+                    else fn.AndroidScheduleMode.INEXACT_ALLOW_WHILE_IDLE)
             for number, (when, title, body) in enumerate(wanted, start=1):
-                await service.schedule(number, when=when, title=title, body=body)
+                # Big text, so a long note can be read by pulling the notification open.
+                options = fn.NotificationOptions(android=fn.AndroidOptions(style=fn.AndroidBigTextStyle(text=body)))
+                await service.schedule(
+                    number, when=when, title=title, body=body, options=options, schedule_mode=mode)
         except Exception:
             page._budget_reminder_state = None  # try again at the next change
 
@@ -111,6 +241,7 @@ def sync(page: ft.Page, data_mgr: Any, t: Callable[..., str]) -> None:
 
 def startup(page: ft.Page, data_mgr: Any, t: Callable[..., str], toast: Callable) -> None:
     sync(page, data_mgr, t)
+    page.run_task(watch, page, data_mgr, t)
     if _can_notify(page) or not data_mgr.reminders_on or data_mgr.damaged:
         return
     today = date.today()
