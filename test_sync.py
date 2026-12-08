@@ -5,6 +5,7 @@ from datetime import date
 
 import pytest
 
+import profiles
 import sync_crypto
 import sync_engine
 from budget_data_manager import BudgetDataManager
@@ -213,3 +214,27 @@ def test_screen_settings_stay_on_their_device():
     remote = {"config": {"ui_scale": 1.5, "currency": "$"}, "periods": {}}
     result = merge(local, local, remote)
     assert result["config"] == {"ui_scale": 1.0, "currency": "$"}
+
+
+def test_two_users_on_one_device_sync_with_their_own_accounts(tmp_path):
+    cloud, root = FakeCloud(), str(tmp_path)
+
+    def open_active():
+        return BudgetDataManager(base_dir=profiles.data_dir(root))
+
+    first = open_active()
+    first.complete_onboarding(500)
+    spend(first, "mine")
+    sync_engine.SyncEngine(first, cloud).sign_up("one@example.com", "password one")
+
+    other = profiles.add(root, "Mari")
+    second = open_active()
+    second.complete_onboarding(900)
+    spend(second, "hers")
+    sync_engine.SyncEngine(second, cloud).sign_up("two@example.com", "password two")
+
+    for user, email, expected in ((profiles.MAIN, "one@example.com", "mine"), (other, "two@example.com", "hers")):
+        profiles.switch(root, user)
+        engine = sync_engine.SyncEngine(open_active(), cloud)
+        engine.sync()
+        assert engine.account["email"] == email and names(engine.data) == [expected]

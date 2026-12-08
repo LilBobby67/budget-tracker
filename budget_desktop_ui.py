@@ -31,8 +31,10 @@ from charts import (
     with_alpha,
 )
 from update_ui import build_update_section, notify_if_update
+import profiles
 import sync_engine
 import sync_ui
+import users_ui
 from purchases_ui import build_purchases_card
 from ui_kit import (
     CATEGORY_COLORS,
@@ -74,7 +76,8 @@ from budget_data_manager import (
     format_hours,
     format_period_label,
     is_recurring_bill_active,
-    next_payday_after,
+    early_salary_date,
+    first_next_payday,
     normalize_ui_scale,
     parse_iso_date,
     project_savings_growth,
@@ -173,17 +176,22 @@ CANVAS_RESIZE_SETTLE_SEC = 0.25
 # ---------------------------------------------------------------------------
 
 def main(page: ft.Page):
-    data_mgr = BudgetDataManager(is_mobile=False)
+    root_dir = profiles.storage_root(is_mobile=False)
+    data_mgr = BudgetDataManager(base_dir=profiles.data_dir(root_dir))
+    page._budget_root = root_dir
+    page._budget_restart = lambda: main(page)
+    page._budget_language = lambda: data_mgr.language
 
     # Desktop Window Configuration
     page.padding = 0
     page.spacing = 0
     try:
-        page.window.width = 1380
-        page.window.height = 840
-        page.window.min_width = 1000
-        page.window.min_height = 620
-        page.window.maximized = True
+        if not getattr(page, "_budget_switched", False):  # switching user must not resize the window
+            page.window.width = 1380
+            page.window.height = 840
+            page.window.min_width = 1000
+            page.window.min_height = 620
+            page.window.maximized = True
         assets_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets")
         ico_path = os.path.join(assets_dir, "app_icon.ico")
         png_path = os.path.join(assets_dir, "icon.png")
@@ -1224,6 +1232,11 @@ def main(page: ft.Page):
             style=ft.ButtonStyle(shape=ft.RoundedRectangleBorder(radius=6), padding=6),
         )
 
+        users_btn = users_ui.bar_button(
+            page, p, t, color=p["muted"], size=ic_sc(17),
+            style=ft.ButtonStyle(shape=ft.RoundedRectangleBorder(radius=6), padding=6),
+        )
+
         return ft.Container(
             bgcolor=p["surface"],
             border=ft.Border.only(bottom=ft.BorderSide(1, p["border"])),
@@ -1240,6 +1253,7 @@ def main(page: ft.Page):
                     ft.Row(
                         [
                             *([sync_btn] if sync_btn else []),
+                            *([users_btn] if users_btn else []),
                             ghost(ft.Icons.FOLDER_OPEN_OUTLINED, t("btn_view_file"), on_view_file_click),
                             ghost(ft.Icons.FILE_DOWNLOAD_OUTLINED, t("btn_export_csv"), on_export_csv_click),
                             ghost(ft.Icons.SAVE_OUTLINED, t("tip_save_now"), do_manual_save, data_mgr.view_mode),
@@ -5602,6 +5616,8 @@ def main(page: ft.Page):
             ft.Divider(height=1, color=p["border"]),
             reminders.build_reminder_section(page, data_mgr, t, mobile=False, fs=fsc),
             ft.Divider(height=1, color=p["border"]),
+            users_ui.build_users_section(page, p, t, mobile=False, fs=fsc),
+            ft.Divider(height=1, color=p["border"]),
             sync_ui.build_sync_section(page, p, t, mobile=False, fs=fsc),
             ft.Divider(height=1, color=p["border"]),
             build_backup_section(page, data_mgr, t, render_all, mobile=False, fs=fsc),
@@ -5638,6 +5654,7 @@ def main(page: ft.Page):
             "sal": "",
             "sav": "",
             "payday": data_mgr.salary_day,
+            "received": False,
         }
 
         def _render_ob():
@@ -5650,14 +5667,20 @@ def main(page: ft.Page):
             sav_tf = make_textfield(value=ob_state["sav"], label=_t("onboard_lbl_savings", cur=cur), hint_text="e.g. 1500")
             preview_txt = ft.Text("", size=fsc(11.5), color=p["text"])
             preview_next_txt = ft.Text("", size=fsc(11), color=p["muted"])
+            received_cb = ft.Checkbox(value=ob_state["received"])
 
             def _update_preview(_e=None):
+                ob_state["received"] = bool(received_cb.value)
+                early = early_salary_date(date.today(), int(ob_state["payday"]))
+                received_cb.visible = early is not None
+                if early is not None:
+                    received_cb.label = _t("onboard_salary_received", date=format_loc_short_date(lang, early))
                 ob_state["rem"] = rem_tf.value or ""
                 ob_state["sal"] = sal_tf.value or ""
                 ob_state["sav"] = sav_tf.value or ""
                 today = date.today()
                 sd = int(ob_state["payday"])
-                nxt = next_payday_after(today, sd)
+                nxt = first_next_payday(today, sd, ob_state["received"])
                 end_dt = nxt - timedelta(days=1)
                 days = max(1, (end_dt - today).days + 1)
                 p_lbl = format_period_label(today, end_dt, lang, compact=True)
@@ -5678,6 +5701,7 @@ def main(page: ft.Page):
                 else:
                     preview_next_txt.value = _t("onboard_preview_next_unset", next_date=nxt.isoformat())
                 try:
+                    received_cb.update()
                     preview_txt.update()
                     preview_next_txt.update()
                 except Exception:
@@ -5686,6 +5710,7 @@ def main(page: ft.Page):
             rem_tf.on_change = _update_preview
             sal_tf.on_change = _update_preview
             sav_tf.on_change = _update_preview
+            received_cb.on_change = _update_preview
 
             payday_dd = make_dropdown(
                 options=[ft.DropdownOption(key=str(d), text=_t("period_day_1_option") if d == 1 else _t("period_day_option", day=d)) for d in range(1, 32)],
@@ -5721,7 +5746,9 @@ def main(page: ft.Page):
                     show_alert(_t("onboard_title"), _t("onboard_err_invalid"))
                     return
                 page.pop_dialog()
+                onboarding_open[0] = False
                 _, _, nxt = data_mgr.complete_onboarding(
+                    salary_received=ob_state["received"],
                     remaining_money=rv,
                     initial_savings=sav_v,
                     monthly_salary=sv,
@@ -5732,11 +5759,7 @@ def main(page: ft.Page):
                 apply_page_theme()
                 render_all()
                 show_toast(t("toast_onboard_done", next_date=nxt.isoformat()), kind="ok", duration_sec=4.0)
-
-            def _do_skip(_e):
-                page.pop_dialog()
-                data_mgr.skip_onboarding()
-                render_all()
+                sync_ui.show_account_tip(page, pal(), t)
 
             dlg = ft.AlertDialog(
                 modal=True,
@@ -5759,6 +5782,7 @@ def main(page: ft.Page):
                             sal_tf,
                             sav_tf,
                             payday_dd,
+                            received_cb,
                             ft.Container(
                                 bgcolor=p["surface_alt"],
                                 border=ft.Border.all(1, p["border"]),
@@ -5786,7 +5810,10 @@ def main(page: ft.Page):
                         on_click=lambda _e: sync_ui.open_account_dialog(
                             page._budget_sync, p, create=False, first=sync_engine.USE_CLOUD),
                     ),
-                    ft.TextButton(content=ft.Text(_t("onboard_btn_skip"), size=fsc(12)), on_click=_do_skip),
+                    *([ft.TextButton(
+                        content=ft.Text(_t("users_switch"), size=fsc(12)),
+                        on_click=lambda _e: users_ui.open_switcher(page, p, _t),
+                    )] if users_ui.several(page) else []),
                     ft.FilledButton(
                         content=ft.Text(_t("onboard_btn_start"), size=fsc(12.5), weight=ft.FontWeight.BOLD),
                         bgcolor=p["primary"],
@@ -6525,7 +6552,8 @@ def main(page: ft.Page):
     if not data_mgr.onboarding_completed:
         open_onboarding_dialog()
         return
-    page.run_task(notify_if_update, page, pal(), t, mobile=False, fs=fsc)
+    if not getattr(page, "_budget_switched", False):
+        page.run_task(notify_if_update, page, pal(), t, mobile=False, fs=fsc)
     if data_mgr.rollover_notice:
         old_m, new_m = data_mgr.rollover_notice
         data_mgr.rollover_notice = None

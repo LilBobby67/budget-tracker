@@ -745,6 +745,21 @@ def next_payday_after(ref_date: date, salary_day: int) -> date:
     return add_months_payday(date(ref_date.year, ref_date.month, 1), 1, sd)
 
 
+EARLY_SALARY_DAYS = 15
+
+
+def early_salary_date(today: date, salary_day: int) -> Optional[date]:
+    """The coming payday, if it is close enough that its salary may already have arrived."""
+    coming = next_payday_after(today, salary_day)
+    return coming if (coming - today).days <= EARLY_SALARY_DAYS else None
+
+
+def first_next_payday(today: date, salary_day: int, salary_received: bool) -> date:
+    """When the first period ends: skip the coming payday if its salary is already here."""
+    early = early_salary_date(today, salary_day)
+    return next_payday_after(early if salary_received and early else today, salary_day)
+
+
 def period_bounds_for_date(ref_date: date, salary_day: int) -> Tuple[date, date, date]:
     """Return (period_start, period_end, planned_next_payday) containing ref_date.
 
@@ -770,22 +785,13 @@ def period_key_for_start(start_dt: date, salary_day: int = DEFAULT_SALARY_DAY, i
     return start_dt.isoformat()
 
 
-def is_full_calendar_month(start_dt: date, end_dt: date) -> bool:
-    """True when [start_dt, end_dt] is an exact calendar month (1st to last day)."""
-    return (
-        start_dt.day == 1
-        and start_dt.year == end_dt.year
-        and start_dt.month == end_dt.month
-        and end_dt.day == calendar.monthrange(start_dt.year, start_dt.month)[1]
-    )
-
-
 def format_period_label(start_dt: date, end_dt: date, lang: str = "en", compact: bool = False) -> str:
-    """Format a budget period nicely (e.g. '2026-12' for full calendar month, or 'Dec 10 – Jan 9')."""
-    if is_full_calendar_month(start_dt, end_dt):
-        return start_dt.strftime("%Y-%m")
+    """Format a budget period as its dates (e.g. 'Dec 1 – Dec 31' or 'Dec 10 – Jan 9')."""
     if compact:
-        return f"{format_short_date(lang, start_dt, False)} – {format_short_date(lang, end_dt, False)}"
+        label = f"{format_short_date(lang, start_dt, False)} – {format_short_date(lang, end_dt, False)}"
+        if date.today().year in (start_dt.year, end_dt.year):
+            return label
+        return f"{label} {end_dt.year}"  # otherwise last year's months would look like this year's
     if start_dt.year != end_dt.year:
         return f"{format_short_date(lang, start_dt, True)} – {format_short_date(lang, end_dt, True)}"
     return f"{format_short_date(lang, start_dt, False)} – {format_short_date(lang, end_dt, True)}"
@@ -3052,6 +3058,7 @@ class BudgetDataManager:
         salary_day: int = DEFAULT_SALARY_DAY,
         currency: Optional[str] = None,
         language: Optional[str] = None,
+        salary_received: bool = False,
     ) -> Tuple[date, date, date]:
         """Configure first-start partial period from today until the day before next payday."""
         today = date.today()
@@ -3069,7 +3076,7 @@ class BudgetDataManager:
         self.salary_day = sd
 
         first_start = today
-        first_next = next_payday_after(today, sd)
+        first_next = first_next_payday(today, sd, salary_received)
         first_end = first_next - timedelta(days=1)
         first_key = (
             first_start.strftime("%Y-%m")

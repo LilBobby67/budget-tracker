@@ -32,6 +32,12 @@ class SyncController:
         self.signed_in = self.engine.account is not None
         self.synced: Optional[bytes] = None  # local data as of the last successful sync
         self.last_pull = 0.0
+        self.stopped = False
+
+    def stop(self) -> None:
+        """The app is being rebuilt for another user."""
+        self.stopped = True
+        self.listener = self.bar_listener = None
 
     def _set(self, state: str, when: str = "") -> None:
         self.state = (state, when)
@@ -57,7 +63,7 @@ class SyncController:
 
     async def run(self, first: str = sync_engine.COMBINE, manual: bool = False) -> bool:
         async with self.lock:
-            if self.engine.account is None or self.data.damaged:
+            if self.stopped or self.engine.account is None or self.data.damaged:
                 return False
             self._set("busy")
             try:
@@ -92,7 +98,7 @@ class SyncController:
             return False
 
     async def loop(self) -> None:
-        while True:
+        while not self.stopped:
             try:
                 if self.engine.account is not None and not self.data.damaged:
                     if self.engine.needs_first_choice:
@@ -268,6 +274,17 @@ def open_first_choice(controller: SyncController, p: Dict[str, str]) -> None:
         page, p, t("sync_choice_title"), ft.Icons.MERGE_ROUNDED,
         [_text(p, t("sync_choice_body")), *options],
         [ft.TextButton(content=ft.Text(t("cal_cancel")), on_click=lambda _e: page.pop_dialog())],
+    )
+
+
+def show_account_tip(page: ft.Page, p: Dict[str, str], t: Translate) -> None:
+    """After the first-start screen: say once that an account is available."""
+    controller = getattr(page, "_budget_sync", None)
+    if controller is None or controller.engine.account is not None:
+        return
+    _dialog(
+        page, p, t("sync_tip_title"), ft.Icons.CLOUD_SYNC_OUTLINED, [_text(p, t("sync_tip_body"))],
+        [ft.FilledButton(content=ft.Text(t("sync_tip_close")), on_click=lambda _e: page.pop_dialog())],
     )
 
 

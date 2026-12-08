@@ -85,6 +85,10 @@ an existing account: delete that under Authentication > Users.
 
 There is no password reset screen yet.
 
+## Several users on one device
+`profiles.py` gives each user their own data folder and sync account. The first user keeps the
+data folder itself; others live in `profiles/<id>/`. There is no PIN: anyone on the device can switch.
+
 ## Backups and damaged files
 *Settings -> Backup & restore* saves everything to a file you choose. The app also keeps rolling snapshots
 in `backups/`. A data file that cannot be read is never overwritten: the app offers to restore the latest

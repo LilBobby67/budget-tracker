@@ -19,8 +19,10 @@ import flet as ft
 
 from charts import blend_hex_colors, build_balance_curve_chart, build_donut_chart
 from update_ui import build_update_section, notify_if_update
+import profiles
 import sync_engine
 import sync_ui
+import users_ui
 from data_ui import attach, build_backup_section, convert_foreign
 from category_ui import build_category_legend
 from storage import parse_amount
@@ -61,7 +63,8 @@ from budget_data_manager import (
     format_hours,
     format_period_label,
     is_recurring_bill_active,
-    next_payday_after,
+    early_salary_date,
+    first_next_payday,
     normalize_ui_scale,
     parse_iso_date,
     project_savings_growth,
@@ -432,7 +435,11 @@ def _apply_win32_dwm_titlebar(hwnd: int, is_dark: bool, caption_hex: str, text_h
 
 def main(page: ft.Page):
     is_mobile = page.platform in (ft.PagePlatform.ANDROID, ft.PagePlatform.IOS)
-    data_mgr = BudgetDataManager(is_mobile=is_mobile)
+    root_dir = profiles.storage_root(is_mobile)
+    data_mgr = BudgetDataManager(base_dir=profiles.data_dir(root_dir), is_mobile=is_mobile)
+    page._budget_root = root_dir
+    page._budget_restart = lambda: main(page)
+    page._budget_language = lambda: data_mgr.language
 
     page.padding = 0
     page.spacing = 0
@@ -1019,21 +1026,21 @@ def main(page: ft.Page):
             )
         )
 
-        # Wide logo (about 125) + period picker (160) + payday (40/70) + settings and margins (80)
         bar_scale = min(data_mgr.ui_scale, 1.15)
         scale_control_tree(month_selector, bar_scale)
         width = page.width or 400
         sync_btn = sync_ui.bar_button(page, p, t, color=p["text"])
-        others = (160 + (40 if is_mobile else 70)) * bar_scale + 80 + (44 if sync_btn else 0)
-        title_items: List[ft.Control] = [month_selector]
-        if width >= others + 125:
-            title_items.insert(0, ft.Image(
-                src="logo_wide_dark.png" if is_effective_dark() else "logo_wide_light.png",
-                height=22,
-                fit=ft.BoxFit.CONTAIN,
-            ))
-        elif width >= others + 34:
-            title_items.insert(0, ft.Image(src="logo_mark.png", height=28, width=28, fit=ft.BoxFit.CONTAIN))
+        users_btn = users_ui.bar_button(page, p, t, color=p["text"])
+        extra_buttons = [b for b in (sync_btn, users_btn) if b]
+        for button in extra_buttons:  # narrower than usual, so the logo keeps its place
+            button.width, button.padding = 36, 0
+        if extra_buttons and width < 430:
+            month_selector.content.controls.pop(0)  # the chart icon: the dates need the room
+        # Always the picture alone: there is no room for the name next to the period.
+        title_items: List[ft.Control] = [
+            ft.Image(src="logo_mark.png", height=28, width=28, fit=ft.BoxFit.CONTAIN),
+            month_selector,
+        ]
         if not data_mgr.view_mode:
             salary_today_pill = scale_control_tree(
                 ft.Container(
@@ -1058,8 +1065,10 @@ def main(page: ft.Page):
                 vertical_alignment=ft.CrossAxisAlignment.CENTER,
             ),
             center_title=False,
+            title_spacing=10,
             actions=[
                 *([sync_btn] if sync_btn else []),
+                *([users_btn] if users_btn else []),
                 ft.IconButton(
                     icon=ft.Icons.TUNE_ROUNDED,
                     icon_color=p["text"],
@@ -6923,6 +6932,8 @@ def main(page: ft.Page):
                     ft.Divider(height=10, color=p["border"]),
                     reminders.build_reminder_section(page, data_mgr, t, mobile=True),
                     ft.Divider(height=10, color=p["border"]),
+                    users_ui.build_users_section(page, p, t, mobile=True),
+                    ft.Divider(height=10, color=p["border"]),
                     sync_ui.build_sync_section(page, p, t, mobile=True),
                     ft.Divider(height=10, color=p["border"]),
                     build_backup_section(page, data_mgr, t, refresh_all, mobile=True),
@@ -7024,7 +7035,7 @@ def main(page: ft.Page):
 
         def compute_preview_texts() -> Tuple[str, str]:
             today = date.today()
-            next_pd = next_payday_after(today, state["salary_day"])
+            next_pd = first_next_payday(today, state["salary_day"], state.get("received", False))
             first_end = next_pd - timedelta(days=1)
             days = max(1, (first_end - today).days + 1)
             period_str = format_period_label(today, first_end, lang=state["lang"], compact=True)
@@ -7113,7 +7124,23 @@ def main(page: ft.Page):
                     state["salary_day"] = int(e.control.value)
                 except (TypeError, ValueError):
                     pass
+                show_received()
+                received_cb.update()
                 update_preview_live()
+
+            def on_received(e):
+                state["received"] = bool(e.control.value)
+                update_preview_live()
+
+            received_cb = ft.Checkbox(value=state.get("received", False), on_change=on_received)
+
+            def show_received():
+                early = early_salary_date(date.today(), state["salary_day"])
+                received_cb.visible = early is not None
+                if early is not None:
+                    received_cb.label = lt("onboard_salary_received", date=format_loc_short_date(state["lang"], early))
+
+            show_received()
 
             def on_rem_chg(e):
                 state["rem"] = e.control.value or ""
@@ -7142,6 +7169,7 @@ def main(page: ft.Page):
                     page.update()
                     return
                 _, _, next_pd = data_mgr.complete_onboarding(
+                    salary_received=state.get("received", False),
                     remaining_money=rem_v,
                     initial_savings=sav_v,
                     monthly_salary=sal_v,
@@ -7152,12 +7180,7 @@ def main(page: ft.Page):
                 mount_main_shell()
                 next_str = format_loc_short_date(data_mgr.language, next_pd, include_year=True)
                 show_toast(t("toast_onboard_done", next_date=next_str), kind="ok")
-
-            def on_skip(e):
-                data_mgr.currency = state["cur"]
-                data_mgr.language = state["lang"]
-                data_mgr.skip_onboarding()
-                mount_main_shell()
+                sync_ui.show_account_tip(page, pal(), t)
 
             def make_chip(label: str, selected: bool, on_tap) -> ft.Container:
                 bg = p["primary"] if selected else p["surface"]
@@ -7236,17 +7259,7 @@ def main(page: ft.Page):
                 on_select=on_payday_sel,
             )
 
-            top_bar = ft.Row(
-                [
-                    make_pill(lt("onboard_badge").strip(), p["toast_info_bg"], p["toast_info_fg"]),
-                    ft.TextButton(
-                        content=ft.Text(lt("onboard_btn_skip"), size=13, color=p["muted"]),
-                        on_click=on_skip,
-                    ),
-                ],
-                alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
-                vertical_alignment=ft.CrossAxisAlignment.CENTER,
-            )
+            top_bar = ft.Row([make_pill(lt("onboard_badge").strip(), p["toast_info_bg"], p["toast_info_fg"])])
 
             form_card = make_card(
                 padding=16,
@@ -7284,6 +7297,7 @@ def main(page: ft.Page):
                                     color=p["text"],
                                 ),
                                 ft.Row([payday_dd]),
+                                received_cb,
                             ],
                             spacing=6,
                             tight=True,
@@ -7343,6 +7357,10 @@ def main(page: ft.Page):
                     on_click=lambda _e: sync_ui.open_account_dialog(
                         page._budget_sync, p, create=False, first=sync_engine.USE_CLOUD),
                 ),
+                *([ft.TextButton(
+                    content=ft.Text(lt("users_switch"), size=13),
+                    on_click=lambda _e: users_ui.open_switcher(page, p, lt),
+                )] if users_ui.several(page) else []),
                 ft.Container(height=12),
             ]
 
@@ -7441,7 +7459,8 @@ def main(page: ft.Page):
         open_onboarding_screen()
     else:
         mount_main_shell()
-        page.run_task(notify_if_update, page, pal(), t, mobile=True)
+        if not getattr(page, "_budget_switched", False):
+            page.run_task(notify_if_update, page, pal(), t, mobile=True)
         if data_mgr.rollover_notice:
             old_m, new_m = data_mgr.rollover_notice
             data_mgr.rollover_notice = None
