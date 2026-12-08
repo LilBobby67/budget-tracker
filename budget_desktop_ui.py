@@ -6294,11 +6294,12 @@ def main(page: ft.Page):
         ]
         if pending > 0:
             header_items.append(make_pill(t("todo_pending", amount=fmt_money(pending)), p["badge_want_bg"], p["badge_want_fg"], font_size=11))
+        header_card = make_card(padding=ft.Padding(14, 10, 14, 10), content=ft.Row(header_items, vertical_alignment=ft.CrossAxisAlignment.CENTER))
+        list_card = make_card(padding=10, expand=True, content=ft.ListView(controls=rows, spacing=6, expand=True))
+        # Kept narrow so notes wrap and amounts stay close to their task on wide screens
+        header_card.width = list_card.width = sc(760)
         right_col = ft.Column(
-            [
-                make_card(padding=ft.Padding(14, 10, 14, 10), content=ft.Row(header_items, vertical_alignment=ft.CrossAxisAlignment.CENTER)),
-                make_card(padding=10, expand=True, content=ft.ListView(controls=rows, spacing=6, expand=True)),
-            ],
+            [header_card, list_card],
             spacing=8,
             expand=True,
         )

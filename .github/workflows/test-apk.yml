@@ -11,8 +11,8 @@ permissions:
 
 env:
   # Build number of the last release, so this installs over it and the next release over this.
-  BUILD_NUMBER: "23"
-  BUILD_VERSION: "2.4.0"
+  BUILD_NUMBER: "24"
+  BUILD_VERSION: "2.4.1"
 
 jobs:
   android:

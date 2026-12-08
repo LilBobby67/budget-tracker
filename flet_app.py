@@ -1127,7 +1127,6 @@ def main(page: ft.Page):
         page.navigation_bar = ft.NavigationBar(
             bgcolor=p["surface"],
             indicator_color=ft.Colors.with_opacity(0.16, p["primary"]),
-            height=80 if is_mobile else None,
             destinations=[
                 ft.NavigationBarDestination(
                     icon=colored_icon(ft.Icons.ACCOUNT_BALANCE_WALLET_OUTLINED),
@@ -1164,7 +1163,6 @@ def main(page: ft.Page):
             page.navigation_bar = ft.NavigationBar(
                 bgcolor=p["surface"],
                 indicator_color=ft.Colors.with_opacity(0.16, p["primary"]),
-                height=80 if is_mobile else None,
                 destinations=[
                     ft.NavigationBarDestination(icon=colored_icon(ft.Icons.CHECKLIST_OUTLINED), selected_icon=colored_icon(ft.Icons.CHECKLIST), label=t("todo_list_tab")),
                     ft.NavigationBarDestination(icon=colored_icon(ft.Icons.CALENDAR_MONTH_OUTLINED), selected_icon=colored_icon(ft.Icons.CALENDAR_MONTH), label=t("todo_cal_tab")),
@@ -3702,7 +3700,13 @@ def main(page: ft.Page):
         else:
             has_groups, buckets = data_mgr.bucket_recurring_items(data_mgr.visible_recurring_bills, is_entries=False)
             if has_groups:
-                for _gkey, gname, g_bills in buckets:
+                def toggle_bill_folder(gk: str):
+                    data_mgr.toggle_recurring_group_collapsed(gk)
+                    render_active_tab()
+                    page.update()
+
+                for gkey, gname, g_bills in buckets:
+                    g_collapsed = data_mgr.is_recurring_group_collapsed(gkey)
                     g_title = (
                         t("trans_sec_rec_group", name=gname, count=len(g_bills))
                         if gname
@@ -3726,16 +3730,21 @@ def main(page: ft.Page):
                                         weight=ft.FontWeight.W_600,
                                         color=p["rec_accent"],
                                     ),
+                                    toggle_mark(g_collapsed, p),
                                 ],
                                 alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
+                                vertical_alignment=ft.CrossAxisAlignment.CENTER,
                                 spacing=8,
                             ),
                             **folder_look(data_mgr.folder_color("rec", gname), p),
                             border_radius=8,
-                            padding=ft.Padding(12, 7, 12, 7),
+                            padding=ft.Padding(12, 8, 9, 8),
+                            ink=True,
+                            tooltip=t("tip_rec_group_expand" if g_collapsed else "tip_rec_group_minimize"),
+                            on_click=lambda e, gk=gkey: toggle_bill_folder(gk),
                         )
                     )
-                    for bill in g_bills:
+                    for bill in [] if g_collapsed else g_bills:
                         bill_cards.append(ft.Container(content=build_bill_card(bill), padding=ft.Padding(10, 0, 0, 0)))
             else:
                 for bill in data_mgr.visible_recurring_bills:
