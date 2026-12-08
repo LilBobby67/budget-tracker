@@ -1,6 +1,6 @@
 # Continuing work on another PC
 
-State as of 2026-12-08: `main` is the working branch and v2.4.2 is the latest tag. Older `feature/*`,
+State as of 2026-12-09: `main` is the working branch and v2.4.2 is the latest tag. Older `feature/*`,
 `fix/*` and `ui/*` branches are finished work.
 
 ## Setup
@@ -32,3 +32,11 @@ release. Keep your own safe copy of the keys; never put them in this folder.
   If they stop, use Settings -> Test notification: it shows what the phone answered and the last error.
 - `.github/workflows/test-apk.yml` (a test APK on push to `feature/**`) has a fixed build number. Raise
   `BUILD_NUMBER` to the latest release's before using it, or the APK will not install over the app.
+- v2.4.2 is published (Windows EXE and Android APK).
+- Android: expense comments and the foreign-currency note are still italic, which looks warped.
+- Android: the summary card at the top of the Bills tab does not reach full width.
+
+## Not in the repository
+
+- `API.env` (exchange-rate key) is git-ignored. Copy it into the project folder by hand if needed.
+- Personal data (`budget_data.json`, `budget_config.json`, `monthly_data/`, `backups/`) is git-ignored too.
