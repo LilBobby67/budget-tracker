@@ -1,0 +1,34 @@
+# Continuing work on another PC
+
+State as of 2026-12-08: `main` is the working branch and v2.4.0 is the latest tag. Older `feature/*`,
+`fix/*` and `ui/*` branches are finished work.
+
+## Setup
+
+1. Install Git and Python 3.13.
+2. `git clone https://github.com/LilBobby67/budget-tracker` (or `git pull` in an existing copy).
+3. `pip install -r requirements-desktop.txt -r requirements-dev.txt`
+4. Check: `python -m pytest -q` and `python -m pyflakes *.py`
+5. Try it on sample data: `python tools/demo.py` and `python tools/demo.py mobile`
+
+Before the first commit, set the git author for this repository to the GitHub no-reply address, so a
+private email address does not end up in the public history.
+
+Releases are built on GitHub from a `v*` tag (see README), so no signing keys are needed to develop or
+release. Keep your own safe copy of the keys; never put them in this folder.
+
+## Services outside this repository
+
+- **Supabase** holds sync accounts. Tables and the invite list: `supabase/schema.sql` and README.
+- **Reset emails** go through a separate Gmail account set as Supabase custom SMTP with an app password.
+  Changing that account's Google password removes the app password, so a new one has to be entered in
+  Supabase. The "Reset password" email template must contain `{{ .Token }}`.
+
+## Open items
+
+- **Phone notifications (v2.4.0) have not been confirmed on a real phone.** Check that a to-do with
+  "Notify at certain time?" arrives on time with the app closed, and at the right hour.
+- **CSV import of bank statements** (history for statistics): parked, not started. Needs to know which
+  banks are used and a sample export with made-up details. Imported history must not change balances.
+- `.github/workflows/test-apk.yml` (a test APK on push to `feature/**`) has a fixed build number. Raise
+  `BUILD_NUMBER` to the latest release's before using it, or the APK will not install over the app.
