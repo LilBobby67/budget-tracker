@@ -25,6 +25,8 @@ __pycache__/
 API.env
 *.env
 fx_rates.json
+sync_account.json
+sync_base.json
 fx_key.py
 
 KEY_PASSWORD*.txt

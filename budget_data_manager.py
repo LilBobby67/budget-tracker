@@ -15,9 +15,11 @@ from functools import lru_cache
 import json
 import math
 import os
+import random
 import re
 import shutil
 import tempfile
+import time
 import sys
 from typing import Any, Dict, List, Optional, Tuple, Union
 
@@ -682,7 +684,11 @@ def resolve_storage_dir(is_mobile: bool = False) -> str:
 
 
 def next_id(items: List[Dict[str, Any]]) -> int:
-    """Generate a unique integer ID."""
+    """Generate a unique integer ID.
+
+    Based on the clock, so that two synced devices do not hand out the same number and a deleted
+    record's number is not used again. Stays below 2**53.
+    """
     max_id = 0
     for item in items:
         try:
@@ -691,7 +697,7 @@ def next_id(items: List[Dict[str, Any]]) -> int:
                 max_id = val
         except (TypeError, ValueError):
             continue
-    return max_id + 1
+    return max(max_id + 1, time.time_ns() // 1_000_000 * 1000 + random.randrange(1000))
 
 
 def format_hours(val: Any) -> str:
@@ -2050,7 +2056,7 @@ class BudgetDataManager:
         found = [(m.group(1), n) for n in names if (m := re.fullmatch(r"auto_(\d{4}-\d{2}-\d{2})\.json", n))]
         return [(day, os.path.join(self._auto_backup_dir(), name)) for day, name in sorted(found, reverse=True)]
 
-    def restore_backup(self, raw: bytes) -> None:
+    def restore_backup(self, raw: bytes, keep_copy: bool = True) -> None:
         """Replace all data with a backup. Nothing changes unless the whole backup is valid."""
         try:
             payload = parse_document(raw.decode("utf-8-sig"))
@@ -2079,12 +2085,13 @@ class BudgetDataManager:
 
         with self.store.lock():
             self.store.recover()
-            # Keep what is being replaced, even if it is damaged.
-            safety = os.path.join(self.backup_dir, "before_restore_" + datetime.now().strftime("%Y%m%d_%H%M%S_%f"))
-            os.makedirs(safety)
-            if os.path.exists(self.config_path):
-                shutil.copy2(self.config_path, safety)
-            shutil.copytree(self.monthly_dir, os.path.join(safety, MONTHLY_DIR))
+            if keep_copy:  # keep what is being replaced, even if it is damaged
+                stamp = datetime.now().strftime("%Y%m%d_%H%M%S_%f")
+                safety = os.path.join(self.backup_dir, "before_restore_" + stamp)
+                os.makedirs(safety)
+                if os.path.exists(self.config_path):
+                    shutil.copy2(self.config_path, safety)
+                shutil.copytree(self.monthly_dir, os.path.join(safety, MONTHLY_DIR))
             self.store.begin()
             for fname in os.listdir(self.monthly_dir):
                 match = MONTH_FILE_RE.match(fname)

@@ -1,0 +1,189 @@
+"""Three-way merge of two copies of the budget (no UI, no network).
+
+A snapshot is ``{"config": {...}, "periods": {key: {...}}}``. ``base`` is the snapshot both sides
+had after the last sync, which is how additions, edits and deletions are told apart. When both
+sides changed the same value, ``prefer_local`` decides.
+"""
+from __future__ import annotations
+
+import copy
+from typing import Any, Callable, Dict, Hashable, List, Optional
+
+from budget_data_manager import next_id
+
+Snapshot = Dict[str, Any]
+
+# Settings that belong to one screen or one device. They are never overwritten by the other side.
+LOCAL_ONLY = {
+    "ui_scale", "theme_mode", "recurring_bills_collapsed", "extra_income_collapsed",
+    "collapsed_recurring_groups", "collapsed_todo_folders", "hidden_panels", "tx_side_view",
+    "sidebar_card_order", "sidebar_card_heights", "reminders_on", "reminder_time",
+}
+CONFIG_RECORDS = ("presets", "wishlist", "purchases", "recurring_bills", "todo_tasks", "savings_entries")
+PERIOD_RECORDS = ("entries", "extra_incomes", "resisted")
+SETS = ("recurring_groups", "todo_folders", "dismissed_recurring_ids")
+MAPS = ("category_limits", "folder_colors")
+# Values that only make sense together.
+GROUPS = (("active_period_start", "active_period_end", "planned_next_payday", "last_active_month"),)
+
+# list holding the record -> places that point at its id
+REFERENCES = {
+    "recurring_bills": (("entries", "recurring_id"), ("dismissed_recurring_ids", None), ("todo_tasks", "bill_id")),
+    "todo_tasks": (("recurring_bills", "todo_id"), ("entries", "todo_id")),
+    "purchases": (("entries", "purchase_id"), ("savings_entries", "purchase_id")),
+    "entries": (("todo_tasks", "entry_id"),),
+}
+
+_MISSING = object()
+
+
+def empty_snapshot() -> Snapshot:
+    return {"config": {}, "periods": {}}
+
+
+def _key(name: str, item: Dict[str, Any]) -> Hashable:
+    # Both devices create the month's copy of a bill on their own: it is still one bill.
+    if name == "entries" and item.get("recurring_id") is not None:
+        return ("bill", item["recurring_id"])
+    return ("id", item.get("id"))
+
+
+def _index(name: str, items: Any) -> Dict[Hashable, Dict[str, Any]]:
+    return {_key(name, i): i for i in (items or []) if isinstance(i, dict)}
+
+
+def _same_record(a: Dict[str, Any], b: Dict[str, Any]) -> bool:
+    """Whether two records that appeared separately under one id are really the same one."""
+    if a.get("uid") and b.get("uid"):
+        return a["uid"] == b["uid"]
+    return a == b
+
+
+def _lists_named(snapshot: Snapshot, name: str) -> List[list]:
+    docs = [snapshot["config"], *snapshot["periods"].values()]
+    return [d[name] for d in docs if isinstance(d.get(name), list)]
+
+
+def _separate_new_ids(base: Snapshot, local: Snapshot, remote: Snapshot) -> None:
+    """Two devices can give different new records the same number: renumber the local one."""
+    for name in CONFIG_RECORDS + PERIOD_RECORDS:
+        if name in CONFIG_RECORDS:
+            triples = [(base["config"], local["config"], remote["config"])]
+        else:
+            triples = [
+                (base["periods"].get(k, {}), doc, remote["periods"].get(k, {}))
+                for k, doc in local["periods"].items()
+            ]
+        used = [i for snap in (base, local, remote) for items in _lists_named(snap, name) for i in items]
+        for base_doc, local_doc, remote_doc in triples:
+            known, theirs = _index(name, base_doc.get(name)), _index(name, remote_doc.get(name))
+            for item in local_doc.get(name) or []:
+                key = _key(name, item)
+                if key[0] != "id" or key in known or key not in theirs or _same_record(item, theirs[key]):
+                    continue
+                old, item["id"] = item.get("id"), next_id(used)
+                used.append(item)
+                _repoint(local, name, old, item["id"])
+
+
+def _repoint(snapshot: Snapshot, name: str, old: Any, new: Any) -> None:
+    for list_name, field in REFERENCES.get(name, ()):
+        for items in _lists_named(snapshot, list_name):
+            for index, value in enumerate(items):
+                if field is None:
+                    if value == old:
+                        items[index] = new
+                elif value.get(field) == old:
+                    value[field] = new
+
+
+def _pick(base: Any, local: Any, remote: Any, prefer_local: bool) -> Any:
+    if local == remote or remote == base:
+        return local
+    if local == base:
+        return remote
+    return local if prefer_local else remote
+
+
+def _merge_fields(base: Dict, local: Dict, remote: Dict, prefer_local: bool) -> Dict:
+    out = {}
+    for key in list(local) + [k for k in remote if k not in local]:
+        value = _pick(base.get(key, _MISSING), local.get(key, _MISSING), remote.get(key, _MISSING), prefer_local)
+        if value is not _MISSING:
+            out[key] = value
+    return out
+
+
+def _merge_records(name: str, base: Any, local: Any, remote: Any, prefer_local: bool) -> list:
+    known, ours, theirs = _index(name, base), _index(name, local), _index(name, remote)
+    out = []
+    for key in list(ours) + [k for k in theirs if k not in ours]:
+        old, mine, other = known.get(key), ours.get(key), theirs.get(key)
+        if mine is not None and other is not None:
+            out.append(_merge_fields(old or {}, mine, other, prefer_local))
+            continue
+        item = mine if mine is not None else other
+        # Present on one side only: new there, or deleted on the other. An edit beats a deletion.
+        if old is None or item != old:
+            out.append(item)
+    return out
+
+
+def _merge_set(base: Any, local: Any, remote: Any) -> list:
+    base, local, remote = base or [], local or [], remote or []
+    out = [v for v in local if v in remote or v not in base]
+    return out + [v for v in remote if v not in local and v not in base]
+
+
+def _merge_document(base: Dict, local: Dict, remote: Dict, prefer_local: bool) -> Dict:
+    special: Dict[str, Callable] = {}
+    for name in CONFIG_RECORDS + PERIOD_RECORDS:
+        special[name] = lambda n=name: _merge_records(n, base.get(n), local.get(n), remote.get(n), prefer_local)
+    for name in SETS:
+        special[name] = lambda n=name: _merge_set(base.get(n), local.get(n), remote.get(n))
+    for name in MAPS:
+        special[name] = lambda n=name: _merge_fields(
+            base.get(n) or {}, local.get(n) or {}, remote.get(n) or {}, prefer_local
+        )
+
+    grouped = {key for group in GROUPS for key in group}
+    keys = list(local) + [k for k in remote if k not in local]
+    out = _merge_fields(
+        base, {k: v for k, v in local.items() if k not in special and k not in grouped},
+        {k: v for k, v in remote.items() if k not in special and k not in grouped}, prefer_local,
+    )
+    for key in keys:
+        if key in special:
+            out[key] = special[key]()
+    for group in GROUPS:
+        chosen = _pick(
+            [base.get(k) for k in group], [local.get(k) for k in group], [remote.get(k) for k in group], prefer_local
+        )
+        out.update({k: v for k, v in zip(group, chosen) if v is not None})
+    return out
+
+
+def keep_local_settings(result: Snapshot, local: Snapshot) -> Snapshot:
+    for key in LOCAL_ONLY:
+        if key in local["config"]:
+            result["config"][key] = local["config"][key]
+    return result
+
+
+def merge(base: Optional[Snapshot], local: Snapshot, remote: Snapshot, prefer_local: bool = True) -> Snapshot:
+    base = copy.deepcopy(base or empty_snapshot())
+    local, remote = copy.deepcopy(local), copy.deepcopy(remote)
+    _separate_new_ids(base, local, remote)
+
+    periods = {}
+    for key in sorted(set(local["periods"]) | set(remote["periods"])):
+        old = base["periods"].get(key)
+        mine, other = local["periods"].get(key), remote["periods"].get(key)
+        if mine is not None and other is not None:
+            periods[key] = _merge_document(old or {}, mine, other, prefer_local)
+        else:
+            doc = mine if mine is not None else other
+            if old is None or doc != old:
+                periods[key] = doc
+    config = _merge_document(base["config"], local["config"], remote["config"], prefer_local)
+    return keep_local_settings({"config": config, "periods": periods}, local)

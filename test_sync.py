@@ -1,0 +1,200 @@
+"""Sync between two devices, with the server replaced by an in-memory fake."""
+import json
+from datetime import date
+
+import pytest
+
+import sync_crypto
+import sync_engine
+from budget_data_manager import BudgetDataManager
+from sync_cloud import CloudError
+from sync_merge import merge
+
+
+class FakeCloud:
+    def __init__(self):
+        self.users, self.rows = {}, {}
+
+    def _session(self, email):
+        return {"access_token": email, "refresh_token": email, "user_id": "id-" + email}
+
+    def sign_up(self, email, password):
+        if email in self.users:
+            raise CloudError("exists")
+        self.users[email] = password
+        return self._session(email)
+
+    def sign_in(self, email, password):
+        if self.users.get(email) != password:
+            raise CloudError("bad_login")
+        return self._session(email)
+
+    def refresh(self, token):
+        return self._session(token)
+
+    def fetch(self, session):
+        row = self.rows.get(session["user_id"])
+        return dict(row) if row else None
+
+    def create(self, session, row):
+        self.rows[session["user_id"]] = dict(row)
+
+    def update(self, session, expected_version, changes):
+        row = self.rows[session["user_id"]]
+        if row["version"] != expected_version:
+            return False
+        row.update(changes, version=expected_version + 1)
+        return True
+
+
+@pytest.fixture(autouse=True)
+def fast_kdf(monkeypatch):
+    monkeypatch.setattr(sync_crypto, "ITERATIONS", 10)
+
+
+def device(tmp_path, name):
+    folder = tmp_path / name
+    folder.mkdir()
+    mgr = BudgetDataManager(base_dir=str(folder))
+    mgr.complete_onboarding(500, monthly_salary=2000, salary_day=10)
+    return mgr
+
+
+def spend(mgr, what, price=5.0):
+    return mgr.add_entry({
+        "date": date.today().isoformat(), "description": what, "category": "Food",
+        "type": "Everyday Expense", "necessity": "Essential", "price": price,
+    })
+
+
+def names(mgr):
+    return sorted(e["description"] for e in mgr.entries)
+
+
+@pytest.fixture
+def pair(tmp_path):
+    cloud = FakeCloud()
+    pc, phone = device(tmp_path, "pc"), device(tmp_path, "phone")
+    a, b = sync_engine.SyncEngine(pc, cloud), sync_engine.SyncEngine(phone, cloud)
+    spend(pc, "bread")
+    recovery = a.sign_up("me@example.com", "correct horse")
+    b.sign_in("me@example.com", "correct horse")
+    assert b.needs_first_choice
+    b.sync(sync_engine.USE_CLOUD)
+    return cloud, a, b, recovery
+
+
+def test_second_device_receives_data_and_server_sees_no_plain_text(pair):
+    cloud, a, b, _ = pair
+    assert names(b.data) == ["bread"]
+    stored = json.dumps(cloud.rows)
+    assert "bread" not in stored and "correct horse" not in stored
+    assert cloud.users["me@example.com"] != "correct horse"
+
+
+def test_offline_additions_on_both_devices_survive(pair):
+    _, a, b, _ = pair
+    spend(a.data, "from pc")
+    spend(b.data, "from phone")
+    a.sync()
+    b.sync()
+    a.sync()
+    assert names(a.data) == names(b.data) == ["bread", "from pc", "from phone"]
+
+
+def test_deletion_stays_deleted_and_edit_travels(pair):
+    _, a, b, _ = pair
+    spend(a.data, "milk")
+    a.sync()
+    b.sync()
+    ids = {e["description"]: e["id"] for e in b.data.entries}
+    b.data.delete_entry(ids["bread"])
+    b.sync()
+    a.sync()
+    b.sync()
+    assert names(a.data) == names(b.data) == ["milk"]
+
+
+def test_monthly_bill_created_on_both_devices_is_not_doubled():
+    def side(entry_id, paid):
+        entry = {"id": entry_id, "uid": str(entry_id), "recurring_id": 7, "description": "rent", "paid": paid}
+        return {"config": {}, "periods": {"2026-12": {"entries": [entry]}}}
+
+    result = merge({"config": {}, "periods": {}}, side(100, False), side(200, True), prefer_local=False)
+    entries = result["periods"]["2026-12"]["entries"]
+    assert len(entries) == 1 and entries[0]["paid"] is True
+
+
+def test_bill_added_on_one_device_appears_once_on_both(pair):
+    _, a, b, _ = pair
+    a.data.add_recurring_bill({"description": "rent", "price": 400, "category": "Housing", "necessity": "Essential"})
+    a.data.sync_recurring_bills_for_current_month()
+    a.sync()
+    b.sync()
+    b.data.sync_recurring_bills_for_current_month()
+    b.sync()
+    a.sync()
+    for mgr in (a.data, b.data):
+        assert [x["description"] for x in mgr.recurring_bills] == ["rent"]
+        assert names(mgr).count("rent") == names(a.data).count("rent")
+
+
+def test_change_during_sync_is_not_overwritten(pair):
+    _, a, b, _ = pair
+    spend(b.data, "from phone")
+    b.sync()
+    before = a.snapshot()
+    merged = a.exchange(before)
+    spend(a.data, "typed meanwhile")
+    assert a.apply(before, merged) is False
+    a.sync()
+    assert names(a.data) == ["bread", "from phone", "typed meanwhile"]
+
+
+def test_nothing_new_uploads_nothing(pair):
+    cloud, a, b, _ = pair
+    a.sync()
+    version = cloud.rows["id-me@example.com"]["version"]
+    a.sync()
+    b.sync()
+    assert cloud.rows["id-me@example.com"]["version"] == version
+
+
+def test_wrong_password_and_recovery_key(pair):
+    cloud, _, b, recovery = pair
+    with pytest.raises(CloudError):
+        b.sign_in("me@example.com", "wrong")
+    row = cloud.rows["id-me@example.com"]
+    key = sync_crypto.unseal(sync_crypto.recovery_unlock_key(recovery.lower()), row["recovery_wrap"], "key")
+    assert b"bread" in sync_crypto.unseal_budget(key, row["payload"], "id-me@example.com")
+    with pytest.raises(sync_crypto.WrongKey):
+        sync_crypto.unseal_budget(key, row["payload"], "id-someone-else")
+
+
+def test_same_number_for_different_new_records_keeps_both_and_their_links():
+    base = {"config": {"recurring_bills": []}, "periods": {}}
+
+    def side(name):
+        return {
+            "config": {
+                "recurring_bills": [{"id": 1, "description": name}],
+                "todo_tasks": [{"id": 1, "title": name, "bill_id": 1}],
+            },
+            "periods": {"2026-12": {
+                "entries": [{"id": 1, "uid": name, "recurring_id": 1, "description": name}],
+                "dismissed_recurring_ids": [],
+            }},
+        }
+
+    result = merge(base, side("pc"), side("phone"))
+    bills = {b["description"]: b["id"] for b in result["config"]["recurring_bills"]}
+    assert len(set(bills.values())) == 2
+    assert {t["title"]: t["bill_id"] for t in result["config"]["todo_tasks"]} == bills
+    assert {e["description"]: e["recurring_id"] for e in result["periods"]["2026-12"]["entries"]} == bills
+
+
+def test_screen_settings_stay_on_their_device():
+    local = {"config": {"ui_scale": 1.0, "currency": "€"}, "periods": {}}
+    remote = {"config": {"ui_scale": 1.5, "currency": "$"}, "periods": {}}
+    result = merge(local, local, remote)
+    assert result["config"] == {"ui_scale": 1.0, "currency": "$"}

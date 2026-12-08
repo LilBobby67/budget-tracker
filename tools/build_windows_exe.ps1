@@ -10,7 +10,7 @@ $dist    = Join-Path $work "dist"
 if (Test-Path $staging) { Remove-Item $staging -Recurse -Force }
 New-Item -ItemType Directory -Force $staging | Out-Null
 
-foreach ($f in "budget_data_manager.py","translations.py","app_version.py","updater.py","update_ui.py","charts.py","win32_titlebar.py","fx.py","budget_desktop_ui.py","storage.py","data_ui.py","ed25519.py","selftest.py","ui_kit.py","purchases_ui.py","category_ui.py","reminders.py") {
+foreach ($f in "budget_data_manager.py","translations.py","app_version.py","updater.py","update_ui.py","charts.py","win32_titlebar.py","fx.py","budget_desktop_ui.py","storage.py","data_ui.py","ed25519.py","selftest.py","ui_kit.py","purchases_ui.py","category_ui.py","reminders.py","sync_merge.py","sync_crypto.py","sync_cloud.py","sync_engine.py") {
     Copy-Item (Join-Path $src $f) $staging
 }
 Copy-Item (Join-Path $src "assets") (Join-Path $staging "assets") -Recurse
@@ -56,6 +56,10 @@ $packArgs = @(
     "--hidden-import", "purchases_ui",
     "--hidden-import", "category_ui",
     "--hidden-import", "reminders",
+    "--hidden-import", "sync_engine",
+    "--hidden-import", "sync_merge",
+    "--hidden-import", "sync_crypto",
+    "--hidden-import", "sync_cloud",
     "--product-name", "Budget Tracker",
     "--file-description", "Budget Tracker",
     "--product-version", $ver,
