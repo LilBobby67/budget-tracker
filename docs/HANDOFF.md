@@ -1,6 +1,6 @@
 # Continuing work on another PC
 
-State as of 2026-12-08: `main` is the working branch and v2.4.0 is the latest tag. Older `feature/*`,
+State as of 2026-12-08: `main` is the working branch and v2.4.1 is the latest tag. Older `feature/*`,
 `fix/*` and `ui/*` branches are finished work.
 
 ## Setup
@@ -26,9 +26,9 @@ release. Keep your own safe copy of the keys; never put them in this folder.
 
 ## Open items
 
-- **Phone notifications (v2.4.0) have not been confirmed on a real phone.** Check that a to-do with
-  "Notify at certain time?" arrives on time with the app closed, and at the right hour.
 - **CSV import of bank statements** (history for statistics): parked, not started. Needs to know which
   banks are used and a sample export with made-up details. Imported history must not change balances.
+- Phone notifications were confirmed on a real phone with v2.4.1, including with the app swiped closed.
+  If they stop, use Settings -> Test notification: it shows what the phone answered and the last error.
 - `.github/workflows/test-apk.yml` (a test APK on push to `feature/**`) has a fixed build number. Raise
   `BUILD_NUMBER` to the latest release's before using it, or the APK will not install over the app.
