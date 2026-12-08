@@ -233,10 +233,44 @@ def sync(page: ft.Page, data_mgr: Any, t: Callable[..., str]) -> None:
                 options = fn.NotificationOptions(android=fn.AndroidOptions(style=fn.AndroidBigTextStyle(text=body)))
                 await service.schedule(
                     number, when=when, title=title, body=body, options=options, schedule_mode=mode)
-        except Exception:
+            page._budget_notify_error = ""
+        except Exception as err:
             page._budget_reminder_state = None  # try again at the next change
+            page._budget_notify_error = f"{type(err).__name__}: {err}"  # shown by the test button
 
     page.run_task(replace)
+
+
+async def test_notification(page: ft.Page) -> str:
+    """Try each step on the phone and report what it answered, so a failure is not silent."""
+    lines: List[str] = []
+
+    async def step(label: str, action) -> None:
+        try:
+            result = await action()
+            lines.append(f"{label}: {'OK' if result is None else result}")
+        except Exception as err:
+            lines.append(f"{label}: {type(err).__name__}: {err}")
+
+    try:
+        service = _service(page)
+    except Exception as err:
+        return f"{type(err).__name__}: {err}"
+
+    async def pending() -> int:
+        return len(await service.get_pending())
+
+    await step("Permission", service.request_permissions)
+    await step("Enabled", service.are_notifications_enabled)
+    await step("Exact alarms", service.can_schedule_exact_alarms)
+    await step("Show now", lambda: service.show(901, title="Budget Tracker", body="Test: now"))
+    await step("In 1 minute", lambda: service.schedule(
+        902, when=timedelta(minutes=1), title="Budget Tracker", body="Test: 1 minute"))
+    await step("Waiting on phone", pending)
+    lines.append(f"Phone clock in app: {datetime.now():%H:%M}")
+    if getattr(page, "_budget_notify_error", ""):
+        lines.append(f"Last sync: {page._budget_notify_error}")
+    return "\n".join(lines)
 
 
 def startup(page: ft.Page, data_mgr: Any, t: Callable[..., str], toast: Callable) -> None:
@@ -293,6 +327,18 @@ def build_reminder_section(
                 on_select=time_changed,
             )
         )
+
+    if mobile:
+        report = ft.Text("", size=fs(11), selectable=True)
+
+        async def test(_e) -> None:
+            report.value = "…"
+            report.update()
+            report.value = await test_notification(page) if _can_notify(page) else t("rem_test_phone_only")
+            report.update()
+
+        extra.append(ft.OutlinedButton(content=ft.Text(t("rem_test"), size=fs(11.5)), on_click=test))
+        extra.append(report)
 
     return ft.Column(
         [
