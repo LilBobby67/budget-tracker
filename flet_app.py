@@ -1030,7 +1030,7 @@ def main(page: ft.Page):
                 fit=ft.BoxFit.CONTAIN,
             ))
         elif width >= others + 34:
-            title_items.insert(0, ft.Image(src="icon.png", height=28, width=28, fit=ft.BoxFit.CONTAIN))
+            title_items.insert(0, ft.Image(src="logo_mark.png", height=28, width=28, fit=ft.BoxFit.CONTAIN))
         if not data_mgr.view_mode:
             salary_today_pill = scale_control_tree(
                 ft.Container(
