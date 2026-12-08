@@ -40,7 +40,7 @@ def _request(method: str, path: str, body: Any = None, token: str = "", prefer: 
             raise CloudError("exists", detail) from err
         if "invalid_credentials" in detail or "Invalid login credentials" in detail:
             raise CloudError("bad_login", detail) from err
-        if err.code == 401 or "refresh_token" in detail:
+        if err.code == 401 or any(x in detail for x in ("refresh_token", "session_not_found", "session_expired")):
             raise CloudError("signed_out", detail) from err
         raise CloudError("server", f"{err.code} {detail}") from err
     except (OSError, ValueError) as err:
@@ -68,6 +68,13 @@ class Cloud:
     def refresh(self, refresh_token: str) -> Dict[str, str]:
         body = {"refresh_token": refresh_token}
         return _session(_request("POST", "/auth/v1/token?grant_type=refresh_token", body))
+
+    def set_password(self, session: Dict[str, str], password: str) -> None:
+        try:
+            _request("PUT", "/auth/v1/user", {"password": password}, token=session["access_token"])
+        except CloudError as err:
+            if "same_password" not in str(err):  # a repeated attempt: already in place
+                raise
 
     def fetch(self, session: Dict[str, str]) -> Optional[Dict[str, Any]]:
         user = urllib.parse.quote(session["user_id"])

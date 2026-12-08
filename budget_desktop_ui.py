@@ -6547,7 +6547,7 @@ def main(page: ft.Page):
         apply_page_theme()
         render_all()
 
-    if sync_ui.start(page, data_mgr, t, after_sync).signed_in:
+    if sync_ui.start(page, data_mgr, t, after_sync, palette=pal).signed_in:
         render_all()  # show the top bar button
     if not data_mgr.onboarding_completed:
         open_onboarding_dialog()

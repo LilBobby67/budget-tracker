@@ -22,8 +22,13 @@ MIN_PASSWORD = 8
 class SyncController:
     """One per window. Runs at most one sync at a time."""
 
-    def __init__(self, page: ft.Page, data_mgr: Any, t: Translate, refresh: Callable[[], None]):
+    def __init__(
+        self, page: ft.Page, data_mgr: Any, t: Translate, refresh: Callable[[], None],
+        palette: Optional[Callable[[], Dict[str, str]]] = None,
+    ):
         self.page, self.data, self.t, self.refresh = page, data_mgr, t, refresh
+        self.palette = palette
+        self.told_signed_out = False
         self.engine = sync_engine.SyncEngine(data_mgr)
         self.lock = asyncio.Lock()
         self.state = ("idle", "")  # (translation suffix, time)
@@ -41,6 +46,8 @@ class SyncController:
 
     def _set(self, state: str, when: str = "") -> None:
         self.state = (state, when)
+        if state in ("idle", "done"):
+            self.told_signed_out = False
         signed_in = self.engine.account is not None
         if signed_in != self.signed_in:
             self.signed_in = signed_in
@@ -60,6 +67,23 @@ class SyncController:
     def _dialog_open(self) -> bool:
         stack = getattr(self.page, "_dialogs", None)
         return any(getattr(d, "open", False) for d in getattr(stack, "controls", []))
+
+    def tell_signed_out(self) -> None:
+        """Say it once, and not on top of something the user is filling in."""
+        if self.state[0] != "signed_out" or self.told_signed_out or self.palette is None or self._dialog_open():
+            return
+        self.told_signed_out = True
+        page, t, p = self.page, self.t, self.palette()
+
+        def sign_in(_e=None):
+            page.pop_dialog()
+            open_account_dialog(self, p, create=False)
+
+        _dialog(
+            page, p, t("sync_out_title"), ft.Icons.SYNC_PROBLEM_OUTLINED, [_text(p, t("sync_out_body"))],
+            [ft.TextButton(content=ft.Text(t("sync_tip_close")), on_click=lambda _e: page.pop_dialog()),
+             ft.FilledButton(content=ft.Text(t("sync_btn_sign_in")), on_click=sign_in)],
+        )
 
     async def run(self, first: str = sync_engine.COMBINE, manual: bool = False) -> bool:
         async with self.lock:
@@ -107,6 +131,7 @@ class SyncController:
                         due = asyncio.get_running_loop().time() - self.last_pull >= PULL_EVERY
                         if due or self.engine.snapshot() != self.synced:
                             await self.run()
+                        self.tell_signed_out()
             except Exception:
                 self._set("failed")
             await asyncio.sleep(CHECK_EVERY)
@@ -116,14 +141,18 @@ def _differs(before: bytes, after: bytes) -> bool:
     return sync_engine.content_of(before) != sync_engine.content_of(after)
 
 
-def start(page: ft.Page, data_mgr: Any, t: Translate, refresh: Callable[[], None]) -> SyncController:
+def start(
+    page: ft.Page, data_mgr: Any, t: Translate, refresh: Callable[[], None],
+    palette: Optional[Callable[[], Dict[str, str]]] = None,
+) -> SyncController:
     """Call once at start-up. Does nothing visible until someone signs in."""
-    controller = SyncController(page, data_mgr, t, refresh)
+    controller = SyncController(page, data_mgr, t, refresh, palette)
     page._budget_sync = controller
 
     async def on_lifecycle(e) -> None:
         if "resume" in str(getattr(e, "state", "")).lower():
             await controller.run()
+            controller.tell_signed_out()
 
     page.on_app_lifecycle_state_change = on_lifecycle
     page.run_task(controller.loop)
@@ -157,6 +186,8 @@ def open_account_dialog(
     page, t = controller.page, controller.t
     email = ft.TextField(label=t("sync_email"), autofocus=True, keyboard_type=ft.KeyboardType.EMAIL)
     password = ft.TextField(label=t("sync_password"), password=True, can_reveal_password=True)
+    if not create and controller.engine.account:
+        email.value, email.autofocus, password.autofocus = controller.engine.account["email"], False, True
     again = ft.TextField(label=t("sync_password_again"), password=True, can_reveal_password=True)
     error = _text(p, "", color=p["danger"])
     submit = ft.FilledButton(content=ft.Text(t("sync_btn_create" if create else "sync_btn_sign_in")))
@@ -195,6 +226,8 @@ def open_account_dialog(
             controller._set("idle")
             if recovery:
                 show_recovery_key(controller, p, recovery)
+            elif not controller.engine.needs_first_choice:
+                await controller.run(manual=True)  # the same account as before
             elif first:
                 if not await controller.run(first, manual=True):
                     controller.engine.sign_out()
@@ -249,6 +282,55 @@ def show_recovery_key(controller: SyncController, p: Dict[str, str], key: str) -
             ft.TextButton(content=ft.Text(t("sync_btn_copy")), on_click=copy),
             ft.FilledButton(content=ft.Text(t("sync_btn_saved")), on_click=done),
         ],
+    )
+
+
+def open_password_dialog(controller: SyncController, p: Dict[str, str]) -> None:
+    page, t = controller.page, controller.t
+    password = ft.TextField(label=t("sync_password_new"), password=True, can_reveal_password=True, autofocus=True)
+    again = ft.TextField(label=t("sync_password_again"), password=True, can_reveal_password=True)
+    error = _text(p, "", color=p["danger"])
+    submit = ft.FilledButton(content=ft.Text(t("sync_btn_password")))
+
+    def say(message: str, color: str = "") -> None:
+        error.value, error.color = message, color or p["danger"]
+        error.update()
+
+    async def go(_e=None):
+        secret = password.value or ""
+        if len(secret) < MIN_PASSWORD:
+            say(t("sync_err_short", n=MIN_PASSWORD))
+            return
+        if secret != (again.value or ""):
+            say(t("sync_err_match"))
+            return
+        submit.disabled = True
+        submit.update()
+        say(t("sync_state_busy"), p["muted"])
+        try:
+            async with controller.lock:
+                await asyncio.to_thread(controller.engine.change_password, secret)
+        except CloudError as err:
+            failure = t("sync_state_signed_out" if err.code == "signed_out" else
+                        "sync_err_offline" if err.code == "offline" else "sync_err_server")
+        except Exception as err:
+            failure = f"{t('sync_err_server')} ({type(err).__name__})"
+        else:
+            page.pop_dialog()
+            _dialog(page, p, t("sync_btn_password"), ft.Icons.CHECK_CIRCLE_OUTLINE,
+                    [_text(p, t("sync_password_done"))],
+                    [ft.FilledButton(content=ft.Text(t("sync_tip_close")), on_click=lambda _e: page.pop_dialog())])
+            return
+        submit.disabled = False
+        submit.update()
+        say(failure)
+
+    submit.on_click = go
+    again.on_submit = go
+    _dialog(
+        page, p, t("sync_btn_password"), ft.Icons.LOCK_RESET_OUTLINED,
+        [_text(p, t("sync_password_note"), color=p["muted"]), password, again, error],
+        [ft.TextButton(content=ft.Text(t("cal_cancel")), on_click=lambda _e: page.pop_dialog()), submit],
     )
 
 
@@ -389,6 +471,8 @@ def build_sync_section(
             else:
                 main = button("sync_btn_now", sync_now, True)
             actions = [main, button("sync_btn_sign_out", sign_out)]
+            if controller.state[0] != "signed_out":
+                actions.insert(1, button("sync_btn_password", lambda _e: open_password_dialog(controller, p)))
             if controller.state[0] == "signed_out":
                 actions.insert(0, button(
                     "sync_btn_sign_in", lambda _e: open_account_dialog(controller, p, create=False), True))

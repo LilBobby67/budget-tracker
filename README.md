@@ -83,7 +83,7 @@ See the list with `select email from private.invites;` and withdraw an invitatio
 `delete from private.invites where email = 'friend@example.com';`. Withdrawing it does not remove
 an existing account: delete that under Authentication > Users.
 
-There is no password reset screen yet.
+A password can be changed from any device that is still signed in. There is no reset by email yet.
 
 ## Several users on one device
 `profiles.py` gives each user their own data folder and sync account. The first user keeps the

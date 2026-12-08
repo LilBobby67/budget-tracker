@@ -7454,7 +7454,7 @@ def main(page: ft.Page):
         else:
             refresh_all()
 
-    sync_ui.start(page, data_mgr, t, after_sync)  # before the shell is mounted: it shows the button
+    sync_ui.start(page, data_mgr, t, after_sync, palette=pal)  # before the shell is mounted: it shows the button
     if not data_mgr.onboarding_completed:
         open_onboarding_screen()
     else:

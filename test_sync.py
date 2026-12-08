@@ -34,6 +34,11 @@ class FakeCloud:
     def refresh(self, token):
         return self._session(token)
 
+    def set_password(self, session, password):
+        if getattr(self, "refuse_password", False):
+            raise CloudError("offline")
+        self.users[session["access_token"]] = password
+
     def fetch(self, session):
         row = self.rows.get(session["user_id"])
         return dict(row) if row else None
@@ -164,6 +169,7 @@ def test_nothing_new_uploads_nothing(pair):
 
 def test_replacing_the_cloud_keeps_a_restorable_copy(pair):
     _, a, b, _ = pair
+    b.sign_out()
     b.sign_in("me@example.com", "correct horse")
     spend(b.data, "only on phone")
     b.data.delete_entry(next(e["id"] for e in b.data.entries if e["description"] == "bread"))
@@ -238,3 +244,33 @@ def test_two_users_on_one_device_sync_with_their_own_accounts(tmp_path):
         engine = sync_engine.SyncEngine(open_active(), cloud)
         engine.sync()
         assert engine.account["email"] == email and names(engine.data) == [expected]
+
+
+def test_changing_the_password_keeps_data_and_does_not_bring_deletions_back(pair):
+    cloud, a, b, recovery = pair
+    spend(a.data, "milk")
+    a.sync()
+    b.sync()
+    a.change_password("brand new password")
+    with pytest.raises(CloudError):
+        b.sign_in("me@example.com", "correct horse")
+    b.data.delete_entry(next(e["id"] for e in b.data.entries if e["description"] == "bread"))
+    b.sign_in("me@example.com", "brand new password")
+    assert not b.needs_first_choice
+    b.sync()
+    a.sync()
+    assert names(a.data) == names(b.data) == ["milk"]
+    row = cloud.rows["id-me@example.com"]
+    assert " " not in row["key_wrap"]
+    sync_crypto.unseal(sync_crypto.recovery_unlock_key(recovery), row["recovery_wrap"], "key")
+
+
+def test_interrupted_password_change_leaves_the_old_password_working(pair):
+    cloud, a, b, _ = pair
+    cloud.refuse_password = True
+    with pytest.raises(CloudError):
+        a.change_password("brand new password")
+    b.sign_in("me@example.com", "correct horse")
+    cloud.refuse_password = False
+    a.change_password("brand new password")
+    b.sign_in("me@example.com", "brand new password")

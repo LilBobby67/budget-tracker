@@ -81,11 +81,41 @@ class SyncEngine:
         auth, unlock = crypto.derive(email, password)
         session = self.cloud.sign_in(email.strip(), auth)
         row = self.cloud.fetch(session)
-        self.sign_out()
         if row is None:
+            self.sign_out()
             return self._create_vault(email, session, unlock)
-        self._remember(email, session, crypto.unseal(unlock, row["key_wrap"], "key"))
+        data_key = _unwrap(unlock, row["key_wrap"])
+        # Signing in again to the same account (after a password change) keeps what was synced,
+        # so deletions made meanwhile are still known and nothing has to be asked.
+        if (self.account or {}).get("user_id") != session["user_id"]:
+            self.sign_out()
+        self._remember(email, session, data_key)
         return None
+
+    def change_password(self, new_password: str) -> None:
+        """Set a new password from a device that is still signed in. The old one is not needed."""
+        session, account = self._session()
+        auth, unlock = crypto.derive(account["email"], new_password)
+        wrap = crypto.seal(unlock, base64.b64decode(account["data_key"]), "key")
+        row = self.cloud.fetch(session)
+        if row is None:
+            raise CloudError("server", "This account has no data.")
+        # Keep both until the server has the new password: if this stops halfway, whichever
+        # password the server accepts can still open the data.
+        both = wrap + " " + row["key_wrap"].split()[-1]
+        if not self.cloud.update(session, row["version"], {"key_wrap": both}):
+            raise CloudError("server", "The cloud copy changed. Try again.")
+        self.cloud.set_password(session, auth)
+        self.cloud.update(session, row["version"] + 1, {"key_wrap": wrap})  # harmless if it fails
+
+    def _session(self):
+        account = self.account
+        if account is None:
+            raise CloudError("signed_out")
+        session = self.cloud.refresh(account["refresh_token"])
+        account["refresh_token"] = session["refresh_token"]  # each one works only once
+        self._save(ACCOUNT_FILE, account)
+        return session, account
 
     def _remember(self, email: str, session: Dict[str, str], data_key: bytes) -> None:
         self._save(ACCOUNT_FILE, {
@@ -106,13 +136,7 @@ class SyncEngine:
 
     def exchange(self, local_bytes: bytes, first: str = COMBINE, prefer_local: bool = True) -> bytes:
         """Merge with the server copy, upload the result and return it."""
-        account = self.account
-        if account is None:
-            raise CloudError("signed_out")
-        session = self.cloud.refresh(account["refresh_token"])
-        account["refresh_token"] = session["refresh_token"]  # each one works only once
-        self._save(ACCOUNT_FILE, account)
-
+        session, account = self._session()
         data_key = base64.b64decode(account["data_key"])
         local = parse_document(local_bytes.decode("utf-8"))
         base = self._load(BASE_FILE)
@@ -161,6 +185,14 @@ class SyncEngine:
             if self.apply(before, self.exchange(before, first)):
                 return
         raise CloudError("server", "The data keeps changing. Try again.")
+
+
+def _unwrap(unlock: bytes, wraps: str) -> bytes:
+    """The data key. There are two wraps only if a password change was interrupted."""
+    for wrap in wraps.split():
+        with contextlib.suppress(crypto.WrongKey):
+            return crypto.unseal(unlock, wrap, "key")
+    raise crypto.WrongKey()
 
 
 def _copy(value: Dict[str, Any]) -> Dict[str, Any]:
