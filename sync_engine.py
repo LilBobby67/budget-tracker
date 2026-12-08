@@ -66,12 +66,7 @@ class SyncEngine:
     def _create_vault(self, email: str, session: Dict[str, str], unlock: bytes) -> str:
         data_key, recovery = crypto.new_data_key(), crypto.new_recovery_key()
         local = self.snapshot()
-        self.cloud.create(session, {
-            "version": 1,
-            "key_wrap": crypto.seal(unlock, data_key, "key"),
-            "recovery_wrap": crypto.seal(crypto.recovery_unlock_key(recovery), data_key, "key"),
-            "payload": crypto.seal_budget(data_key, local, session["user_id"]),
-        })
+        self.cloud.create(session, {"version": 1, **_vault(session, unlock, data_key, recovery, local)})
         self._remember(email, session, data_key)
         self._save(BASE_FILE, parse_document(local.decode("utf-8")))
         return recovery
@@ -84,22 +79,31 @@ class SyncEngine:
         if row is None:
             self.sign_out()
             return self._create_vault(email, session, unlock)
-        data_key = _unwrap(unlock, row["key_wrap"])
+        self._connect(email, session, _unwrap(unlock, row["key_wrap"]))
+        return None
+
+    def _connect(self, email: str, session: Dict[str, str], data_key: bytes) -> None:
         # Signing in again to the same account (after a password change) keeps what was synced,
-        # so deletions made meanwhile are still known and nothing has to be asked.
-        if (self.account or {}).get("user_id") != session["user_id"]:
+        # so deletions made meanwhile are still known and nothing has to be asked. Not if the
+        # online copy was started over: what is missing from it was not deleted.
+        old = self.account or {}
+        if (old.get("user_id"), old.get("data_key")) != (session["user_id"], _text(data_key)):
             self.sign_out()
         self._remember(email, session, data_key)
-        return None
 
     def change_password(self, new_password: str) -> None:
         """Set a new password from a device that is still signed in. The old one is not needed."""
         session, account = self._session()
-        auth, unlock = crypto.derive(account["email"], new_password)
-        wrap = crypto.seal(unlock, base64.b64decode(account["data_key"]), "key")
         row = self.cloud.fetch(session)
         if row is None:
             raise CloudError("server", "This account has no data.")
+        self._replace_password(session, row, account["email"], base64.b64decode(account["data_key"]), new_password)
+
+    def _replace_password(
+        self, session: Dict[str, str], row: Dict[str, Any], email: str, data_key: bytes, new_password: str
+    ) -> None:
+        auth, unlock = crypto.derive(email, new_password)
+        wrap = crypto.seal(unlock, data_key, "key")
         # Keep both until the server has the new password: if this stops halfway, whichever
         # password the server accepts can still open the data.
         both = wrap + " " + row["key_wrap"].split()[-1]
@@ -107,6 +111,43 @@ class SyncEngine:
             raise CloudError("server", "The cloud copy changed. Try again.")
         self.cloud.set_password(session, auth)
         self.cloud.update(session, row["version"] + 1, {"key_wrap": wrap})  # harmless if it fails
+
+    # --- forgotten password ---
+
+    def send_reset_code(self, email: str) -> None:
+        self.cloud.send_reset(email.strip())
+
+    def check_reset_code(self, email: str, code: str) -> Dict[str, str]:
+        """A code works only once, so keep the session in case the next step has to be repeated."""
+        return self.cloud.verify_reset(email.strip(), "".join(code.split()))
+
+    def reset_password(
+        self, email: str, session: Dict[str, str], new_password: str, recovery_key: Optional[str]
+    ) -> Optional[str]:
+        """Set a new password after the emailed code was accepted.
+
+        The recovery key opens the data. Without it (None) the online copy cannot be read by
+        anyone, so it is replaced with this device's data. Returns a recovery key if a new one
+        was made.
+        """
+        row = self.cloud.fetch(session)
+        if row is not None and recovery_key is not None:
+            data_key = crypto.unseal(crypto.recovery_unlock_key(recovery_key), row["recovery_wrap"], "key")
+            self._replace_password(session, row, email, data_key, new_password)
+            self._connect(email, session, data_key)
+            return None
+        auth, unlock = crypto.derive(email, new_password)
+        self.cloud.set_password(session, auth)
+        if row is None:
+            self.sign_out()
+            return self._create_vault(email, session, unlock)
+        data_key, recovery = crypto.new_data_key(), crypto.new_recovery_key()
+        local = self.snapshot()
+        if not self.cloud.update(session, row["version"], _vault(session, unlock, data_key, recovery, local)):
+            raise CloudError("server", "The cloud copy changed. Try again.")
+        self._remember(email, session, data_key)
+        self._save(BASE_FILE, parse_document(local.decode("utf-8")))
+        return recovery
 
     def _session(self):
         account = self.account
@@ -122,7 +163,7 @@ class SyncEngine:
             "email": email.strip(),
             "user_id": session["user_id"],
             "refresh_token": session["refresh_token"],
-            "data_key": base64.b64encode(data_key).decode("ascii"),
+            "data_key": _text(data_key),
         })
 
     @property
@@ -185,6 +226,18 @@ class SyncEngine:
             if self.apply(before, self.exchange(before, first)):
                 return
         raise CloudError("server", "The data keeps changing. Try again.")
+
+
+def _text(key: bytes) -> str:
+    return base64.b64encode(key).decode("ascii")
+
+
+def _vault(session: Dict[str, str], unlock: bytes, data_key: bytes, recovery: str, local: bytes) -> Dict[str, str]:
+    return {
+        "key_wrap": crypto.seal(unlock, data_key, "key"),
+        "recovery_wrap": crypto.seal(crypto.recovery_unlock_key(recovery), data_key, "key"),
+        "payload": crypto.seal_budget(data_key, local, session["user_id"]),
+    }
 
 
 def _unwrap(unlock: bytes, wraps: str) -> bytes:

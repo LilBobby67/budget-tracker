@@ -223,19 +223,7 @@ def open_account_dialog(
             failure = f"{t('sync_err_server')} ({type(err).__name__})"
         else:
             page.pop_dialog()
-            controller._set("idle")
-            if recovery:
-                show_recovery_key(controller, p, recovery)
-            elif not controller.engine.needs_first_choice:
-                await controller.run(manual=True)  # the same account as before
-            elif first:
-                if not await controller.run(first, manual=True):
-                    controller.engine.sign_out()
-                    _dialog(page, p, t("sync_btn_sign_in"), ft.Icons.CLOUD_OFF_OUTLINED,
-                            [_text(p, t("sync_err_offline"))],
-                            [ft.TextButton(content=ft.Text(t("cal_cancel")), on_click=lambda _e: page.pop_dialog())])
-            else:
-                open_first_choice(controller, p)
+            await _signed_in(controller, p, recovery, first)
             return
         submit.disabled = False
         submit.update()
@@ -248,8 +236,150 @@ def open_account_dialog(
     if create:
         body.append(again)
     body.append(error)
+    if not create:
+        def forgot(_e=None):
+            page.pop_dialog()
+            open_forgot_dialog(controller, p, (email.value or "").strip(), first=first)
+
+        body.append(ft.TextButton(content=ft.Text(t("sync_btn_forgot"), size=12.5), on_click=forgot))
     _dialog(
         page, p, t("sync_btn_create" if create else "sync_btn_sign_in"), ft.Icons.CLOUD_SYNC_OUTLINED, body,
+        [ft.TextButton(content=ft.Text(t("cal_cancel")), on_click=lambda _e: page.pop_dialog()), submit],
+    )
+
+
+async def _signed_in(
+    controller: SyncController, p: Dict[str, str], recovery: Optional[str], first: Optional[str]
+) -> None:
+    page, t = controller.page, controller.t
+    controller._set("idle")
+    if recovery:
+        show_recovery_key(controller, p, recovery)
+    elif not controller.engine.needs_first_choice:
+        await controller.run(manual=True)  # the same account as before
+    elif first:
+        if not await controller.run(first, manual=True):
+            controller.engine.sign_out()
+            _dialog(page, p, t("sync_btn_sign_in"), ft.Icons.CLOUD_OFF_OUTLINED,
+                    [_text(p, t("sync_err_offline"))],
+                    [ft.TextButton(content=ft.Text(t("cal_cancel")), on_click=lambda _e: page.pop_dialog())])
+    else:
+        open_first_choice(controller, p)
+
+
+def _reset_failure(t: Translate, err: Exception) -> str:
+    if isinstance(err, sync_crypto.WrongKey):
+        return t("sync_err_recovery")
+    if isinstance(err, CloudError):
+        known = ("offline", "bad_code", "too_soon")
+        return t("sync_err_" + (err.code if err.code in known else "server"))
+    return f"{t('sync_err_server')} ({type(err).__name__})"
+
+
+def open_forgot_dialog(
+    controller: SyncController, p: Dict[str, str], address: str = "", *, first: Optional[str] = None
+) -> None:
+    """Step 1: send a code to the email address."""
+    page, t = controller.page, controller.t
+    email = ft.TextField(label=t("sync_email"), value=address, autofocus=True,
+                         keyboard_type=ft.KeyboardType.EMAIL)
+    error = _text(p, "", color=p["danger"])
+    submit = ft.FilledButton(content=ft.Text(t("sync_btn_send_code")))
+
+    def say(message: str, color: str = "") -> None:
+        error.value, error.color = message, color or p["danger"]
+        error.update()
+
+    async def go(_e=None):
+        target = (email.value or "").strip()
+        if "@" not in target:
+            say(t("sync_err_email"))
+            return
+        submit.disabled = True
+        submit.update()
+        say(t("sync_state_busy"), p["muted"])
+        try:
+            await asyncio.to_thread(controller.engine.send_reset_code, target)
+        except Exception as err:
+            submit.disabled = False
+            submit.update()
+            say(_reset_failure(t, err))
+            return
+        page.pop_dialog()
+        _open_reset_dialog(controller, p, target, first)
+
+    submit.on_click = go
+    email.on_submit = go
+    _dialog(
+        page, p, t("sync_forgot_title"), ft.Icons.LOCK_RESET_OUTLINED,
+        [_text(p, t("sync_forgot_note"), color=p["muted"]), _text(p, t("sync_forgot_sender")), email, error],
+        [ft.TextButton(content=ft.Text(t("cal_cancel")), on_click=lambda _e: page.pop_dialog()), submit],
+    )
+
+
+def _open_reset_dialog(controller: SyncController, p: Dict[str, str], email: str, first: Optional[str]) -> None:
+    """Step 2: the code, the recovery key and the new password."""
+    page, t = controller.page, controller.t
+    code = ft.TextField(label=t("sync_code"), autofocus=True, keyboard_type=ft.KeyboardType.NUMBER)
+    recovery = ft.TextField(label=t("sync_recovery_label"))
+    password = ft.TextField(label=t("sync_password_new"), password=True, can_reveal_password=True)
+    again = ft.TextField(label=t("sync_password_again"), password=True, can_reveal_password=True)
+    error = _text(p, "", color=p["danger"])
+    submit = ft.FilledButton(content=ft.Text(t("sync_btn_password")))
+    session: Dict[str, Dict[str, str]] = {}
+
+    def toggle(_e=None):
+        recovery.disabled = lost.value
+        warning.visible = lost.value
+        recovery.update()
+        warning.update()
+
+    lost = ft.Checkbox(label=t("sync_lost_key"), value=False, on_change=toggle)
+    warning = _text(p, t("sync_lost_key_note"), color=p["warning"], visible=False)
+
+    def say(message: str, color: str = "") -> None:
+        error.value, error.color = message, color or p["danger"]
+        error.update()
+
+    async def go(_e=None):
+        secret = password.value or ""
+        key = None if lost.value else (recovery.value or "").strip()
+        if not (code.value or "").strip() or key == "":
+            say(t("sync_err_reset_fill"))
+            return
+        if len(secret) < MIN_PASSWORD:
+            say(t("sync_err_short", n=MIN_PASSWORD))
+            return
+        if secret != (again.value or ""):
+            say(t("sync_err_match"))
+            return
+        submit.disabled = True
+        submit.update()
+        say(t("sync_state_busy"), p["muted"])
+        try:
+            async with controller.lock:
+                if "now" not in session:
+                    session["now"] = await asyncio.to_thread(controller.engine.check_reset_code, email, code.value)
+                    code.disabled = True
+                    code.update()
+                made = await asyncio.to_thread(
+                    controller.engine.reset_password, email, session["now"], secret, key)
+        except Exception as err:
+            submit.disabled = False
+            submit.update()
+            say(_reset_failure(t, err))
+            return
+        page.pop_dialog()
+        await _signed_in(controller, p, made, first)
+
+    submit.on_click = go
+    again.on_submit = go
+    body = [_text(p, t("sync_code_sent"), color=p["muted"]), _text(p, t("sync_forgot_sender")), code, recovery]
+    if first is None:  # on the first-start screen this device has no data to start over from
+        body += [lost, warning]
+    body += [password, again, error]
+    _dialog(
+        page, p, t("sync_forgot_title"), ft.Icons.LOCK_RESET_OUTLINED, body,
         [ft.TextButton(content=ft.Text(t("cal_cancel")), on_click=lambda _e: page.pop_dialog()), submit],
     )
 

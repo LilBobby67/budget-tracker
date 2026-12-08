@@ -13,7 +13,7 @@ PUBLISHABLE_KEY = "sb_publishable_C5g9n7hQKd9Y7p8aZZ84KA_xwAycv1d"
 
 
 class CloudError(Exception):
-    """code: offline, bad_login, not_invited, exists, signed_out or server."""
+    """code: offline, bad_login, bad_code, too_soon, not_invited, exists, signed_out or server."""
 
     def __init__(self, code: str, detail: str = ""):
         super().__init__(detail or code)
@@ -40,6 +40,10 @@ def _request(method: str, path: str, body: Any = None, token: str = "", prefer: 
             raise CloudError("exists", detail) from err
         if "invalid_credentials" in detail or "Invalid login credentials" in detail:
             raise CloudError("bad_login", detail) from err
+        if err.code == 429:
+            raise CloudError("too_soon", detail) from err
+        if "otp_expired" in detail or "Token has expired or is invalid" in detail:
+            raise CloudError("bad_code", detail) from err
         if err.code == 401 or any(x in detail for x in ("refresh_token", "session_not_found", "session_expired")):
             raise CloudError("signed_out", detail) from err
         raise CloudError("server", f"{err.code} {detail}") from err
@@ -68,6 +72,14 @@ class Cloud:
     def refresh(self, refresh_token: str) -> Dict[str, str]:
         body = {"refresh_token": refresh_token}
         return _session(_request("POST", "/auth/v1/token?grant_type=refresh_token", body))
+
+    def send_reset(self, email: str) -> None:
+        """Email a one-time code. The server answers the same whether or not the account exists."""
+        _request("POST", "/auth/v1/recover", {"email": email})
+
+    def verify_reset(self, email: str, code: str) -> Dict[str, str]:
+        body = {"type": "recovery", "email": email, "token": code}
+        return _session(_request("POST", "/auth/v1/verify", body))
 
     def set_password(self, session: Dict[str, str], password: str) -> None:
         try:

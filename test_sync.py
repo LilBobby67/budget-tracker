@@ -39,6 +39,15 @@ class FakeCloud:
             raise CloudError("offline")
         self.users[session["access_token"]] = password
 
+    def send_reset(self, email):
+        self.code = "123456"
+
+    def verify_reset(self, email, code):
+        if code != self.code or email not in self.users:
+            raise CloudError("bad_code")
+        self.code = None
+        return self._session(email)
+
     def fetch(self, session):
         row = self.rows.get(session["user_id"])
         return dict(row) if row else None
@@ -274,3 +283,33 @@ def test_interrupted_password_change_leaves_the_old_password_working(pair):
     cloud.refuse_password = False
     a.change_password("brand new password")
     b.sign_in("me@example.com", "brand new password")
+
+
+def forgot(engine):
+    engine.send_reset_code("me@example.com")
+    return engine.check_reset_code("me@example.com", " 123 456 ")
+
+
+def test_forgotten_password_with_the_recovery_key_keeps_everything(pair):
+    cloud, a, b, recovery = pair
+    session = forgot(b)
+    with pytest.raises(sync_crypto.WrongKey):
+        b.reset_password("me@example.com", session, "brand new password", "AAAA-BBBB")
+    assert b.reset_password("me@example.com", session, "brand new password", recovery.lower()) is None
+    assert not b.needs_first_choice
+    a.sign_in("me@example.com", "brand new password")
+    a.sync()
+    assert names(a.data) == ["bread"]
+
+
+def test_starting_over_does_not_delete_anything_on_other_devices(pair):
+    cloud, a, b, old_recovery = pair
+    spend(a.data, "only on pc")
+    a.sync()
+    recovery = b.reset_password("me@example.com", forgot(b), "brand new password", None)
+    assert recovery and recovery != old_recovery
+    a.sign_in("me@example.com", "brand new password")
+    assert a.needs_first_choice
+    a.sync()
+    b.sync()
+    assert names(a.data) == names(b.data) == ["bread", "only on pc"]

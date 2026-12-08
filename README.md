@@ -83,7 +83,7 @@ See the list with `select email from private.invites;` and withdraw an invitatio
 `delete from private.invites where email = 'friend@example.com';`. Withdrawing it does not remove
 an existing account: delete that under Authentication > Users.
 
-A password can be changed from any device that is still signed in. There is no reset by email yet.
+A password can be changed from any device that is still signed in. A forgotten password is reset with a code sent by email plus the recovery key. Without the recovery key the online copy cannot be read, and can only be replaced with the data on the device. The email needs a custom SMTP service in Supabase and `{{ .Token }}` in its Reset password template.
 
 ## Several users on one device
 `profiles.py` gives each user their own data folder and sync account. The first user keeps the
