@@ -1219,6 +1219,11 @@ def main(page: ft.Page):
         # titled() colours the icon by meaning; on the filled button it must match the label instead
         salary_today_btn.content.controls[0].color = contrast_text_for_bg(p["primary"])
 
+        sync_btn = sync_ui.bar_button(
+            page, p, t, color=p["muted"], size=ic_sc(17),
+            style=ft.ButtonStyle(shape=ft.RoundedRectangleBorder(radius=6), padding=6),
+        )
+
         return ft.Container(
             bgcolor=p["surface"],
             border=ft.Border.only(bottom=ft.BorderSide(1, p["border"])),
@@ -1234,6 +1239,7 @@ def main(page: ft.Page):
                     ),
                     ft.Row(
                         [
+                            *([sync_btn] if sync_btn else []),
                             ghost(ft.Icons.FOLDER_OPEN_OUTLINED, t("btn_view_file"), on_view_file_click),
                             ghost(ft.Icons.FILE_DOWNLOAD_OUTLINED, t("btn_export_csv"), on_export_csv_click),
                             ghost(ft.Icons.SAVE_OUTLINED, t("tip_save_now"), do_manual_save, data_mgr.view_mode),
@@ -6514,7 +6520,8 @@ def main(page: ft.Page):
         apply_page_theme()
         render_all()
 
-    sync_ui.start(page, data_mgr, t, after_sync)
+    if sync_ui.start(page, data_mgr, t, after_sync).signed_in:
+        render_all()  # show the top bar button
     if not data_mgr.onboarding_completed:
         open_onboarding_dialog()
         return

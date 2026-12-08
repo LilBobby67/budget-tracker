@@ -1023,7 +1023,8 @@ def main(page: ft.Page):
         bar_scale = min(data_mgr.ui_scale, 1.15)
         scale_control_tree(month_selector, bar_scale)
         width = page.width or 400
-        others = (160 + (40 if is_mobile else 70)) * bar_scale + 80
+        sync_btn = sync_ui.bar_button(page, p, t, color=p["text"])
+        others = (160 + (40 if is_mobile else 70)) * bar_scale + 80 + (44 if sync_btn else 0)
         title_items: List[ft.Control] = [month_selector]
         if width >= others + 125:
             title_items.insert(0, ft.Image(
@@ -1058,6 +1059,7 @@ def main(page: ft.Page):
             ),
             center_title=False,
             actions=[
+                *([sync_btn] if sync_btn else []),
                 ft.IconButton(
                     icon=ft.Icons.TUNE_ROUNDED,
                     icon_color=p["text"],
@@ -7434,7 +7436,7 @@ def main(page: ft.Page):
         else:
             refresh_all()
 
-    sync_ui.start(page, data_mgr, t, after_sync)
+    sync_ui.start(page, data_mgr, t, after_sync)  # before the shell is mounted: it shows the button
     if not data_mgr.onboarding_completed:
         open_onboarding_screen()
     else:

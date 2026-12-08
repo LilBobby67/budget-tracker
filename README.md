@@ -68,6 +68,23 @@ The Windows app installs an update only if its checksum file is signed by the pu
 Until this is done the release workflow fails at "Sign checksums". Versions released before signing
 update normally to the first signed release.
 
+## Sync between devices
+Optional. The budget is encrypted on the device (`sync_crypto.py`), merged record by record
+(`sync_merge.py`) and stored in Supabase; `supabase/schema.sql` holds the database rules.
+
+Only invited addresses can create an account. To invite someone, run this in the Supabase
+SQL Editor, in lowercase (do not save real addresses in this repository):
+
+```sql
+insert into private.invites (email) values ('friend@example.com') on conflict do nothing;
+```
+
+See the list with `select email from private.invites;` and withdraw an invitation with
+`delete from private.invites where email = 'friend@example.com';`. Withdrawing it does not remove
+an existing account: delete that under Authentication > Users.
+
+There is no password reset screen yet.
+
 ## Backups and damaged files
 *Settings -> Backup & restore* saves everything to a file you choose. The app also keeps rolling snapshots
 in `backups/`. A data file that cannot be read is never overwritten: the app offers to restore the latest

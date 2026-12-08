@@ -27,17 +27,25 @@ class SyncController:
         self.engine = sync_engine.SyncEngine(data_mgr)
         self.lock = asyncio.Lock()
         self.state = ("idle", "")  # (translation suffix, time)
-        self.listener: Optional[Callable[[], None]] = None
+        self.listener: Optional[Callable[[], None]] = None  # the Settings block
+        self.bar_listener: Optional[Callable[[], None]] = None  # the top bar button
+        self.signed_in = self.engine.account is not None
         self.synced: Optional[bytes] = None  # local data as of the last successful sync
         self.last_pull = 0.0
 
     def _set(self, state: str, when: str = "") -> None:
         self.state = (state, when)
-        if self.listener is not None:
-            try:
-                self.listener()
-            except Exception:  # the screen it belonged to is gone
-                self.listener = None
+        signed_in = self.engine.account is not None
+        if signed_in != self.signed_in:
+            self.signed_in = signed_in
+            self.refresh()  # the top bar gains or loses its button
+        for name in ("listener", "bar_listener"):
+            callback = getattr(self, name)
+            if callback is not None:
+                try:
+                    callback()
+                except Exception:  # the screen it belonged to is gone
+                    setattr(self, name, None)
 
     def status_text(self) -> str:
         state, when = self.state
@@ -261,6 +269,61 @@ def open_first_choice(controller: SyncController, p: Dict[str, str]) -> None:
         [_text(p, t("sync_choice_body")), *options],
         [ft.TextButton(content=ft.Text(t("cal_cancel")), on_click=lambda _e: page.pop_dialog())],
     )
+
+
+# --- top bar button ---
+
+def bar_button(
+    page: ft.Page, p: Dict[str, str], t: Translate, *, color: str, size: Optional[float] = None,
+    style: Optional[ft.ButtonStyle] = None,
+) -> Optional[ft.IconButton]:
+    """Icon-only "Sync now" for the top bar. None until someone has signed in."""
+    controller: Optional[SyncController] = getattr(page, "_budget_sync", None)
+    if controller is None or not controller.signed_in:
+        return None
+    button = ft.IconButton(icon_size=size, style=style)
+    flash = {"done": False}
+
+    def paint() -> None:
+        state = controller.state[0]
+        if state in ("offline", "failed", "signed_out", "choose"):
+            button.icon, button.icon_color = ft.Icons.SYNC_PROBLEM_OUTLINED, p["warning"]
+        elif state == "busy":
+            button.icon, button.icon_color = ft.Icons.SYNC_ROUNDED, p["primary"]
+        elif flash["done"]:
+            button.icon, button.icon_color = ft.Icons.CLOUD_DONE_OUTLINED, p["success"]
+        else:
+            button.icon, button.icon_color = ft.Icons.SYNC_ROUNDED, color
+        status = controller.status_text()
+        button.tooltip = t("sync_btn_now") + (f"\n{status}" if status else "")
+
+    def redraw() -> None:
+        paint()
+        button.update()
+
+    async def press(_e=None) -> None:
+        if controller.engine.needs_first_choice:
+            open_first_choice(controller, p)
+        elif controller.state[0] == "signed_out":
+            open_account_dialog(controller, p, create=False)
+        elif not controller.lock.locked() and await controller.run(manual=True):
+            flash["done"] = True
+            _try(redraw)
+            await asyncio.sleep(1.5)
+            flash["done"] = False
+            _try(redraw)
+
+    button.on_click = press
+    paint()
+    controller.bar_listener = redraw
+    return button
+
+
+def _try(action: Callable[[], None]) -> None:
+    try:
+        action()
+    except Exception:  # the bar was rebuilt in the meantime
+        pass
 
 
 # --- settings block ---
