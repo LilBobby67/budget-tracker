@@ -1234,6 +1234,11 @@ def main(page: ft.Page):
             view = build_home_view()
         elif key == 1:
             view = build_recurring_view()
+            shown = rec_live.get("shown")
+            if shown is not None and content_area.content is shown:
+                shown.controls = list(scale_control_tree(view).controls)  # the list on screen keeps its place
+                tab_cache[key] = shown
+                return
         elif key == 2:
             view = build_impulse_view()
             impulse_built_at[0] = time.monotonic()
@@ -1244,6 +1249,8 @@ def main(page: ft.Page):
         scaled = scale_control_tree(view)
         tab_cache[key] = scaled
         content_area.content = scaled
+        if key == 1:
+            rec_live["shown"] = scaled
 
     def refresh_all():
         cancel_search_debounce()
@@ -3773,6 +3780,8 @@ def main(page: ft.Page):
     # Tab 1: Recurring Bills (Clean Summary + Tap-to-Edit Cards)
     # -----------------------------------------------------------------------
 
+    rec_live: Dict[str, Any] = {}  # the Recurring list on screen: refilled in place, so it keeps its scroll position
+
     def build_recurring_view() -> ft.Control:
         p = pal()
         lang = data_mgr.language
@@ -3819,7 +3828,9 @@ def main(page: ft.Page):
         def build_bill_card(bill: Dict[str, Any]) -> ft.Control:
             cat = bill.get("category", "Housing")
             cat_color = readable(CATEGORY_COLORS.get(cat, "#3B82F6"))
-            status_text, status_color = recurring_bill_status(bill, ref_month, lang, p_s, p_e)
+            status_text, status_color = recurring_bill_status(
+                bill, ref_month, lang, p_s, p_e, paid_now=bool((rec_entries.get(bill["id"]) or {}).get("paid"))
+            )
             status_text = strip_emoji(status_text)
             end_disp = (bill.get("end_date") or "").strip() or t("rec_ongoing_word")
             linked = rec_entries.get(bill["id"])
@@ -3947,7 +3958,7 @@ def main(page: ft.Page):
         lang = data_mgr.language
         ref_month = data_mgr.active_display_month if data_mgr.view_mode else data_mgr.current_month
         status_text, status_color = recurring_bill_status(
-            bill, ref_month, lang, data_mgr.period_start, data_mgr.period_end
+            bill, ref_month, lang, data_mgr.period_start, data_mgr.period_end, paid_now=data_mgr.bill_entry_paid(bill["id"])
         )
         status_text = strip_emoji(status_text)
         end_disp = (bill.get("end_date") or "").strip() or t("rec_ongoing_word")

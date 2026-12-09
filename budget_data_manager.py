@@ -970,8 +970,10 @@ def recurring_bill_status(
     lang: str = "en",
     period_start: Optional[date] = None,
     period_end: Optional[date] = None,
+    paid_now: bool = False,
 ) -> Tuple[str, str]:
-    """Return localized (status_text, hex_color) matching budget_app.py."""
+    """Return localized (status_text, hex_color) matching budget_app.py.
+    ``paid_now``: this period's payment is already marked paid, so it no longer counts as "left"."""
     start_dt = parse_iso_date(bill.get("start_date", ""))
     if start_dt is None:
         return tr(lang, "rec_status_invalid"), "#EF4444"
@@ -993,11 +995,23 @@ def recurring_bill_status(
     if end_str:
         end_dt = parse_iso_date(end_str)
         if end_dt is not None:
-            months_left = (end_dt.year - m_start.year) * 12 + (end_dt.month - m_start.month) + 1
-            if months_left <= 1:
+            months_left = (end_dt.year - m_start.year) * 12 + (end_dt.month - m_start.month) + 1 - int(paid_now)
+            if months_left <= 0:
+                return tr(lang, "rec_status_paid_off"), "#10B981"
+            if months_left == 1:
                 return tr(lang, "rec_status_active_1"), "#10B981"
             return tr(lang, "rec_status_active_n", n=months_left), "#10B981"
     return tr(lang, "rec_status_ongoing"), "#10B981"
+
+
+def entry_day(entry: Dict[str, Any]) -> str:
+    """The day an entry counts on in the spending calendar: a paid recurring bill sits on the day it was
+    marked paid, anything else on its own date."""
+    if entry.get("recurring_id") is not None and entry.get("paid"):
+        paid_on = str(entry.get("paid_date", "") or "")
+        if parse_iso_date(paid_on) is not None:
+            return paid_on
+    return str(entry.get("date", ""))
 
 
 def billing_date_for_month(
@@ -3669,6 +3683,10 @@ class BudgetDataManager:
         if not target or target.get("recurring_id") is None:
             return None
         target["paid"] = not bool(target.get("paid", False))
+        if target["paid"]:
+            target["paid_date"] = date.today().isoformat()
+        else:
+            target.pop("paid_date", None)
         self.save_current_month()
         # Keep a linked to-do task in step with its bill entry.
         bill = next((b for b in self.recurring_bills if b.get("id") == target.get("recurring_id")), None)
@@ -4149,6 +4167,10 @@ class BudgetDataManager:
             for e in self.entries:
                 if task.get("bill_id") is not None and e.get("recurring_id") == task["bill_id"]:
                     e["paid"] = new_done
+                    if new_done:
+                        e["paid_date"] = date.today().isoformat()
+                    else:
+                        e.pop("paid_date", None)
                     changed = True
             if changed:
                 self.save_current_month()
@@ -4273,11 +4295,15 @@ class BudgetDataManager:
         self.category_limits = {c: v for c, v in clean.items() if v > 0}
         self.save_config()
 
+    def bill_entry_paid(self, bill_id: int) -> bool:
+        """Is this recurring bill's payment in the displayed period marked paid?"""
+        return any(e.get("recurring_id") == bill_id and e.get("paid") for e in self.entries)
+
     def spend_by_day(self) -> Dict[str, float]:
         """ISO date -> total spent in the displayed period."""
         out: Dict[str, float] = {}
         for entry in self.entries:
-            day = str(entry.get("date", ""))
+            day = entry_day(entry)
             out[day] = round(out.get(day, 0.0) + float(entry.get("price", 0.0) or 0.0), 2)
         return out
 

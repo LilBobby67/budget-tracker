@@ -100,6 +100,7 @@ from budget_data_manager import (
     parse_iso_date,
     project_savings_growth,
     recurring_bill_status,
+    entry_day,
     resolve_theme_palette,
     validate_iso_date,
 )
@@ -619,6 +620,11 @@ def main(page: ft.Page):
         width = page.width if isinstance(page.width, (int, float)) and page.width > 0 else 1536
         return width >= 1250 * data_mgr.ui_scale
 
+    def field_pad_v() -> float:
+        """Vertical padding of a text field: what is left of its fixed height around one line of text, so
+        a larger UI size cannot push the bottom of the text out of the box."""
+        return max(1.0, min(10.0, (FIELD_H - 8 - 1.5 * fsc(12.5)) / 2))
+
     def make_textfield(
         value: str = "",
         hint_text: str = "",
@@ -654,7 +660,7 @@ def main(page: ft.Page):
             border=_input_border(p, disabled=greyed),
             dense=dense,
             height=FIELD_H,
-            content_padding=ft.Padding.symmetric(horizontal=10, vertical=sc(10)),
+            content_padding=ft.Padding.symmetric(horizontal=10, vertical=field_pad_v()),
             on_change=on_change,
             on_submit=on_submit,
         )
@@ -2593,7 +2599,7 @@ def main(page: ft.Page):
             row_no[0] = 0
             filtered: List[Dict[str, Any]] = []
             for entry in ordered_entries:
-                if state["filter_date"] and entry.get("date") != state["filter_date"]:
+                if state["filter_date"] and entry_day(entry) != state["filter_date"]:
                     continue
                 if state["filter_type"] != "All" and entry.get("type") != state["filter_type"]:
                     continue
@@ -3225,6 +3231,10 @@ def main(page: ft.Page):
         )
         page.show_dialog(dlg)
 
+    # The Recurring tab's form, header and bills list on screen. After an edit they are refilled in place:
+    # rebuilding the tab would start the list at the top again.
+    rec_live: Dict[str, Any] = {}
+
     def build_recurring_tab() -> ft.Control:
         p = pal()
         lang = data_mgr.language
@@ -3400,7 +3410,7 @@ def main(page: ft.Page):
             form_items.append(
                 ft.TextButton(
                     content=ft.Text(t("btn_cancel_edit"), size=fsc(11.5), color=p["danger"]),
-                    on_click=lambda _e: (reset_rec_form(), render_active_tab(push=True), show_toast(t("toast_rec_edit_cancelled"), kind="info")),
+                    on_click=lambda _e: (reset_rec_form(), refresh_rec_view(), show_toast(t("toast_rec_edit_cancelled"), kind="info")),
                 )
             )
 
@@ -3464,6 +3474,7 @@ def main(page: ft.Page):
                         lang=lang,
                         period_start=data_mgr.period_start,
                         period_end=data_mgr.period_end,
+                        paid_now=data_mgr.bill_entry_paid(b["id"]),
                     )
                     st_txt = strip_emoji(st_txt)
                     st_bg = p["badge_day_bg"] if st_kind == "active" else (p["badge_want_bg"] if st_kind == "upcoming" else p["badge_need_bg"])
@@ -3487,7 +3498,7 @@ def main(page: ft.Page):
                         state["rec_comment"] = str(item.get("comment", ""))
                         picked = set(item.get("months") or [])
                         state["rec_months"] = {"only": bool(picked), "months": picked}
-                        render_active_tab(push=True)
+                        refresh_rec_view()
 
                     rec_rows.append(
                         ft.Container(
@@ -3535,10 +3546,8 @@ def main(page: ft.Page):
                         )
                     )
 
-        right_card = make_card(
-            padding=13,
-            expand=True,
-            content=ft.Column(
+        rec_list = ft.ListView(controls=rec_rows, spacing=7, expand=True)
+        rec_right = ft.Column(
                 [
                     ft.Row(
                         [
@@ -3567,12 +3576,13 @@ def main(page: ft.Page):
                         vertical_alignment=ft.CrossAxisAlignment.CENTER,
                     ),
                     ft.Divider(height=1, color=p["border"]),
-                    ft.ListView(controls=rec_rows, spacing=7, expand=True),
+                    rec_list,
                 ],
                 spacing=9,
                 expand=True,
-            ),
-        )
+            )
+        right_card = make_card(padding=13, expand=True, content=rec_right)
+        rec_live.update(left=left_col, right=rec_right, list=rec_list)
 
         return ft.Row([left_col, right_card], spacing=10, expand=True, vertical_alignment=ft.CrossAxisAlignment.STRETCH)
 
@@ -6147,17 +6157,22 @@ def main(page: ft.Page):
             placeholder=t("cal_pick_date"),
             allow_clear=True,
             disabled=vm,
+            expand=True,
             on_change_cb=lambda v: state.__setitem__("todo_notify_date", v or ""),
         )
         notify_time_h = TimeField(
             page, p, label=t("todo_lbl_notify_time"), lang=data_mgr.language,
+            look=dict(
+                label_size=fsc(11), label_weight=ft.FontWeight.W_600, text_size=fsc(12), icon_size=ic_sc(15), height=sc(CONTROL_H),
+                radius=6, bgcolor=p["entry_bg"], border=p["entry_border"], padding=ft.Padding(9, 0, 5, 0), spacing=5, label_gap=3,
+            ),
             value=state["todo_notify_time"] or data_mgr.reminder_time,
             cancel=t("cal_cancel"), confirm=t("cal_confirm"), disabled=vm,
             on_change=lambda v: state.__setitem__("todo_notify_time", v),
         )
-        notify_box = ft.Column(
-            [notify_date_h.control, notify_time_h.control], spacing=8, visible=state["todo_notify_on"],
-            horizontal_alignment=ft.CrossAxisAlignment.STRETCH,
+        notify_box = ft.Row(
+            [notify_date_h.control, ft.Container(notify_time_h.control, width=sc(112))], spacing=8,
+            vertical_alignment=ft.CrossAxisAlignment.END, visible=state["todo_notify_on"],
         )
 
         def toggle_notify(e):
@@ -6722,6 +6737,27 @@ def main(page: ft.Page):
         else:
             show_toast(t("dlg_new_month_title") + f": {old_m} → {new_m}", kind="info", duration_sec=5.0)
 
+    def refresh_rec_view() -> None:
+        """Redraw the Recurring tab without moving its list: the old form, header and list are refilled
+        from a freshly built tab. Falls back to rebuilding the tab when it is not on screen."""
+        old = dict(rec_live)
+        if not old or state["active_tab"] != 1:
+            render_active_tab(push=True)
+            return
+        build_recurring_tab()  # builds a fresh tree; rec_live now points at its parts
+        fresh = dict(rec_live)
+        old["left"].content = fresh["left"].content
+        old["list"].controls = list(fresh["list"].controls)
+        old["right"].controls = [*fresh["right"].controls[:-1], old["list"]]
+        rec_live.update(old)
+        tab_versions[1] = state["data_version"]
+        try:
+            old["left"].update()
+            old["right"].update()
+            old["list"].update()
+        except Exception:
+            render_active_tab(push=True)
+
     def render_data_change():
         if data_mgr.rollover_notice:  # payday passed while the app was open
             old_m, new_m = data_mgr.rollover_notice
@@ -6733,6 +6769,13 @@ def main(page: ft.Page):
         s = data_mgr.compute_summary()
         render_sidebar(summary=s)
         idx = state["active_tab"]
+        if idx == 1 and rec_live:
+            refresh_rec_view()
+            try:
+                sidebar_container.update()
+            except Exception:
+                page.update()
+            return
         render_active_tab(summary=s, push=False)
         try:
             sidebar_container.update()

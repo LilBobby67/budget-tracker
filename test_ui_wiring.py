@@ -142,3 +142,67 @@ def test_startup_update_popup_only_for_a_newer_release(monkeypatch, version, pop
         close = next(c for c in walk(page.dialogs[0].title) if isinstance(c, ft.IconButton))
         close.on_click(None)
         assert not page.dialogs
+
+
+def desktop_tab_buttons(page):
+    found = {}
+    for control in walk([page.controls]):
+        handler = getattr(control, "on_click", None)
+        code = getattr(handler, "__code__", None)
+        if code and "switch_tab" in code.co_freevars and handler.__defaults__:
+            found[handler.__defaults__[0]] = handler
+    return found
+
+
+def test_every_desktop_tab_builds_and_the_todo_form_shows_notification_fields(storage_dir):
+    page = fake_page()
+    budget_desktop_ui.main(page)
+    buttons = desktop_tab_buttons(page)
+    assert len(buttons) >= 6
+    for index in sorted(buttons):
+        buttons[index](None)
+        assert list(walk([page.controls]))
+    buttons[5](None)  # To-Do: switch the notification option on and look for its date and time
+    box = next(c for c in walk([page.controls]) if isinstance(c, ft.Checkbox) and c.on_change is not None)
+    box.value = True
+    box.on_change(MagicMock(control=box))
+    assert any(isinstance(c, ft.Row) and len(c.controls) == 2 and not c.visible is False for c in walk([page.controls]))
+
+
+def test_desktop_recurring_edit_keeps_its_list(storage_dir, monkeypatch):
+    monkeypatch.setattr(ft.BaseControl, "update", lambda self: None)  # no real page behind the controls
+    m = bdm.BudgetDataManager(base_dir=str(storage_dir))
+    for n in range(3):
+        m.add_recurring_bill({"description": f"Bill {n}", "price": 10 + n, "start_date": "2026-01-01"})
+    page = fake_page()
+    budget_desktop_ui.main(page)
+    desktop_tab_buttons(page)[1](None)
+
+    def bills_list():
+        return next(c for c in walk([page.controls]) if isinstance(c, ft.ListView) and len(c.controls) == 3)
+
+    before = bills_list()
+    edit = next(c for c in walk(before) if isinstance(c, ft.IconButton) and c.icon == ft.Icons.EDIT_OUTLINED)
+    edit.on_click(None)
+    assert bills_list() is before  # refilled in place: the list on screen keeps its scroll position
+    assert any(isinstance(c, ft.FilledButton) for c in walk([page.controls]))
+
+
+def test_phone_recurring_list_survives_a_refresh_in_place(storage_dir, monkeypatch):
+    monkeypatch.setattr(ft.BaseControl, "update", lambda self: None)  # no real page behind the controls
+    m = bdm.BudgetDataManager(base_dir=str(storage_dir))
+    for n in range(3):
+        m.add_recurring_bill({"description": f"Bill {n}", "price": 10 + n, "start_date": "2026-01-01"})
+    page = fake_page()
+    flet_app.main(page)
+    bar = page.navigation_bar
+    bar.selected_index = 1
+    bar.on_change(MagicMock(control=bar))
+
+    def bills():
+        return next(c for c in walk([page.controls]) if isinstance(c, ft.Column) and c.scroll and len(c.controls) == 5)
+
+    before = bills()
+    sync_button = next(c for c in walk(before) if isinstance(c, ft.FilledTonalButton))
+    sync_button.on_click(None)
+    assert bills() is before

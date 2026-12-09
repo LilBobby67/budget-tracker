@@ -909,10 +909,13 @@ class TimeField:
 
     def __init__(
         self, page: ft.Page, p: Dict[str, str], *, label: str, value: str, lang: str,
-        cancel: str, confirm: str, disabled: bool = False, on_change=None,
+        cancel: str, confirm: str, disabled: bool = False, on_change=None, look: Optional[Dict] = None,
     ):
+        """``look`` overrides the field's style to match the neighbouring date fields: label_size,
+        label_weight, text_size, icon_size, height, radius, bgcolor, border, spacing."""
+        look = look or {}
         self.value = value
-        text = ft.Text(value, size=13, weight=ft.FontWeight.W_500, color=p["text"], expand=True)
+        text = ft.Text(value, size=look.get("text_size", 13), weight=ft.FontWeight.W_500, color=p["text"], expand=True)
 
         def chosen(value_now: str) -> None:
             self.value = text.value = value_now
@@ -930,16 +933,18 @@ class TimeField:
         self.open_picker = open_picker
         box = ft.Container(
             content=ft.Row(
-                [ft.Icon(ft.Icons.SCHEDULE_ROUNDED, size=20, color=p["primary"]), text,
-                 ft.Icon(ft.Icons.ARROW_DROP_DOWN_ROUNDED, size=22, color=p["muted"])],
-                spacing=6,
+                [ft.Icon(ft.Icons.SCHEDULE_ROUNDED, size=look.get("icon_size", 20), color=p["primary"]), text,
+                 ft.Icon(ft.Icons.ARROW_DROP_DOWN_ROUNDED, size=look.get("icon_size", 20) + 2, color=p["muted"])],
+                spacing=look.get("spacing", 6), vertical_alignment=ft.CrossAxisAlignment.CENTER,
             ),
-            bgcolor=p["surface_alt"], border=ft.Border.all(1, p["border"]), border_radius=10,
-            padding=ft.Padding(10, 10, 6, 10), ink=not disabled, on_click=None if disabled else open_picker,
+            bgcolor=look.get("bgcolor", p["surface_alt"]), border=ft.Border.all(1, look.get("border", p["border"])),
+            border_radius=look.get("radius", 10), height=look.get("height"),
+            padding=look.get("padding", ft.Padding(10, 10, 6, 10)), ink=not disabled,
+            on_click=None if disabled else open_picker,
         )
         self.control = ft.Column(
-            [ft.Text(label, size=12, weight=ft.FontWeight.W_500, color=p["muted"]), box],
-            spacing=4, tight=True, horizontal_alignment=ft.CrossAxisAlignment.STRETCH,
+            [ft.Text(label, size=look.get("label_size", 12), weight=look.get("label_weight", ft.FontWeight.W_500), color=p["muted"]), box],
+            spacing=look.get("label_gap", 4), tight=True, horizontal_alignment=ft.CrossAxisAlignment.STRETCH,
         )
 
 
