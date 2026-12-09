@@ -660,9 +660,12 @@ class DayRange:
 
 def drag_task(
     content: ft.Control, task_id: int, title: str, p: Dict[str, str], sideways: bool = False, auto: Optional["AutoScroll"] = None,
+    grip: bool = False,
 ) -> ft.Draggable:
-    """Make a task row draggable. ``sideways`` (phone): only a sideways pull lifts it, so a vertical
-    swipe still scrolls the list. ``auto``: the list's AutoScroll, told when a drag starts and ends."""
+    """Make a task row draggable. ``sideways``: only a sideways pull lifts it, so a vertical swipe still
+    scrolls the list. ``grip``: ``content`` is a small handle that lifts the task the moment it is touched
+    (a phone list that scrolls cannot tell a sideways pull from a scroll, and Flet has no press-and-hold).
+    ``auto``: the list's AutoScroll, told when a drag starts and ends."""
     # A Card, not a bare Container: the chip floats outside the page, and text there without a
     # Material behind it is drawn with a debug underline.
     chip = ft.Card(
@@ -679,7 +682,7 @@ def drag_task(
         data=task_id,
         content=content,
         content_feedback=chip,
-        affinity=ft.Axis.HORIZONTAL if sideways else None,
+        affinity=ft.Axis.HORIZONTAL if sideways and not grip else None,
         on_drag_start=auto.touch if auto else None,
         on_drag_complete=auto.end if auto else None,
     )

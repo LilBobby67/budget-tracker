@@ -1570,7 +1570,7 @@ def main(page: ft.Page):
             )
         )
 
-    def build_task_card(task: Dict[str, Any]) -> ft.Control:
+    def build_task_card(task: Dict[str, Any], grip: Optional[ft.Control] = None) -> ft.Control:
         p = pal()
         lang = data_mgr.language
         vm = data_mgr.view_mode
@@ -1626,6 +1626,7 @@ def main(page: ft.Page):
             on_click=None if vm else (lambda e, tk=task: open_todo_sheet(tk)),
             content=ft.Row(
                 [
+                    *([grip] if grip is not None else []),
                     ft.IconButton(
                         icon=ft.Icons.CHECK_CIRCLE if done else ft.Icons.RADIO_BUTTON_UNCHECKED,
                         icon_size=28,
@@ -1793,7 +1794,12 @@ def main(page: ft.Page):
     def movable_card(tk: Dict[str, Any]) -> ft.Control:
         if data_mgr.view_mode:
             return build_task_card(tk)
-        card = drag_task(build_task_card(tk), tk["id"], str(tk.get("title", "")), pal(), sideways=True, auto=todo_auto)
+        # A handle on the card lifts it at once; the rest of the card scrolls the list.
+        handle = ft.Container(
+            content=ft.Icon(ft.Icons.DRAG_INDICATOR_ROUNDED, size=22, color=pal()["muted"]),
+            width=30, height=56, alignment=ft.Alignment.CENTER,
+        )
+        card = build_task_card(tk, grip=drag_task(handle, tk["id"], str(tk.get("title", "")), pal(), grip=True, auto=todo_auto))
         return drop_here(
             card,
             lambda tid, target=tk["id"]: drop_task(tid, target=target),
