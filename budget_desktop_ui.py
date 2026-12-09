@@ -5398,7 +5398,6 @@ def main(page: ft.Page):
             disabled=vm,
             expand=True,
         )
-        sal_tf.helper = t("hint_salary_default")
         # this period alone (a bonus, a cut), in a popup: the default above stays for the periods to come
         period_btn = salary_check.period_button(page, p, t, data_mgr, _reopen_settings, fs=fsc)
         wh_mode = data_mgr.work_hours_mode
@@ -5582,6 +5581,8 @@ def main(page: ft.Page):
             # Income & Hours
             ft.Text(t("settings_sec_income"), size=fsc(13), weight=ft.FontWeight.BOLD, color=p["text"]),
             ft.Row([sal_tf, wh_tf], spacing=8, vertical_alignment=ft.CrossAxisAlignment.START),
+            # not the field's own helper: the field has a fixed height, which the helper line would squeeze
+            ft.Text(t("hint_salary_default"), size=fsc(11), color=p["muted"]),
             *([ft.Row([period_btn])] if period_btn else []),
             ft.Row(
                 [
@@ -5729,7 +5730,6 @@ def main(page: ft.Page):
 
             rem_tf = make_textfield(value=ob_state["rem"], label=_t("onboard_lbl_remaining", cur=cur), hint_text="e.g. 650")
             sal_tf = make_textfield(value=ob_state["sal"], label=_t("onboard_lbl_salary", cur=cur), hint_text="e.g. 2000")
-            sal_tf.helper = _t("salary_net_note")
             sav_tf = make_textfield(value=ob_state["sav"], label=_t("onboard_lbl_savings", cur=cur), hint_text="e.g. 1500")
             preview_txt = ft.Text("", size=fsc(11.5), color=p["text"])
             preview_next_txt = ft.Text("", size=fsc(11), color=p["muted"])
@@ -5846,6 +5846,7 @@ def main(page: ft.Page):
                             ft.Row([lang_dd, cur_dd], spacing=8),
                             rem_tf,
                             sal_tf,
+                            ft.Text(_t("salary_net_note"), size=fsc(11), color=p["muted"]),
                             sav_tf,
                             payday_dd,
                             received_cb,
