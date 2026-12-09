@@ -8,6 +8,7 @@ daily budget & work-hours math, and analytics across both PC (Desktop) and Mobil
 import calendar
 import copy
 import csv
+from calendar_spans import MAX_SPAN_DAYS, days_of
 import functools
 import uuid
 from datetime import date, datetime, timedelta
@@ -851,6 +852,23 @@ def clean_todo_due(raw: Any, required: bool = False) -> str:
     if parse_iso_date(due) is None:
         raise ValueError("Invalid due date (expected YYYY-MM-DD).")
     return due
+
+
+def clean_start(raw: Any, due: str) -> str:
+    """A multi-day task's start date. '' for a task on one day (also when start and end are the same)."""
+    start = str(raw or "").strip()
+    if not start:
+        return ""
+    first, last = parse_iso_date(start), parse_iso_date(due)
+    if first is None:
+        raise ValueError("Invalid start date (expected YYYY-MM-DD).")
+    if last is None:
+        raise ValueError("A start date needs an end date.")
+    if first > last:
+        raise ValueError("The end date cannot be before the start date.")
+    if (last - first).days >= MAX_SPAN_DAYS:
+        raise ValueError("A task can last at most a year.")
+    return "" if first == last else start
 
 
 def clean_notify(data: Dict[str, Any]) -> Tuple[str, str]:
@@ -1781,6 +1799,7 @@ class BudgetDataManager:
         self.reminder_time: str = DEFAULT_REMINDER_TIME
         self.category_limits: Dict[str, float] = {}
         self.folder_colors: Dict[str, str] = {}  # "rec:<name>" / "todo:<name>" -> "#RRGGBB"
+        self.folder_emojis: Dict[str, str] = {}  # "todo:<name>" -> emoji shown in place of the folder icon
         self.presets: List[Dict[str, Any]] = []
         self.wishlist: List[Dict[str, Any]] = []
         self.recurring_bills: List[Dict[str, Any]] = []
@@ -2472,6 +2491,7 @@ class BudgetDataManager:
             "reminder_time",
             "tx_side_view",
             "folder_colors",
+            "folder_emojis",
             "presets",
             "wishlist",
             "purchases",
@@ -2536,6 +2556,10 @@ class BudgetDataManager:
                     self.folder_colors = {
                         str(k): v for k, v in raw_colors.items() if isinstance(v, str) and re.fullmatch("#[0-9A-Fa-f]{6}", v)
                     } if isinstance(raw_colors, dict) else {}
+                    raw_emojis = cfg.get("folder_emojis", {})
+                    self.folder_emojis = {
+                        str(k): v.strip() for k, v in raw_emojis.items() if isinstance(v, str) and 0 < len(v.strip()) <= 8
+                    } if isinstance(raw_emojis, dict) else {}
                     raw_groups = cfg.get("recurring_groups", [])
                     self.recurring_groups = (
                         [str(g).strip() for g in raw_groups if str(g).strip()]
@@ -2633,6 +2657,7 @@ class BudgetDataManager:
         self.reminder_time = DEFAULT_REMINDER_TIME
         self.category_limits = {}
         self.folder_colors = {}
+        self.folder_emojis = {}
         self.presets = copy.deepcopy(DEFAULT_PRESETS)
         self.wishlist = []
         self.recurring_bills = []
@@ -2772,6 +2797,7 @@ class BudgetDataManager:
             "reminder_time": self.reminder_time,
             "category_limits": self.category_limits,
             "folder_colors": self.folder_colors,
+            "folder_emojis": self.folder_emojis,
             "presets": self.presets,
             "wishlist": self.wishlist,
             "recurring_bills": self.recurring_bills,
@@ -3165,16 +3191,36 @@ class BudgetDataManager:
     # --- Settings, Payday Period & Income Mutations ---
 
     @_transaction("continue")
-    def set_salary(self, value: float):
+    def set_salary(self, value: float, remember: bool = True):
+        """Salary of the open period. ``remember``: also the salary of the periods to come (otherwise
+        only this period's salary differs, e.g. a bonus month)."""
         if self.view_mode:
             return
         new_val = _money(value)
-        if abs(new_val - round(self.salary, 2)) < 0.01:
+        if abs(new_val - round(self.salary, 2)) < 0.01 and (not remember or abs(new_val - self.default_salary) < 0.01):
             return
         self.salary = new_val
-        if not (self.is_initial_period and self.default_salary > 0):
+        if remember and not (self.is_initial_period and self.default_salary > 0):
             self.default_salary = self.salary
         self.save_current_month()
+        self.save_config()
+
+    @_transaction("continue")
+    def set_default_salary(self, value: float):
+        """The salary new periods start with (Settings). The running period follows along only while
+        it still has the old default: a salary corrected for this period alone is left as it is, and so
+        is the first period's starting balance."""
+        if self.view_mode:
+            return
+        new_val = _money(value)
+        old = round(self.default_salary, 2)
+        if abs(new_val - old) < 0.01:
+            return
+        follows = not self.is_initial_period and abs(round(self.salary, 2) - old) < 0.01
+        self.default_salary = new_val
+        if follows:
+            self.salary = new_val
+            self.save_current_month()
         self.save_config()
 
     @_transaction("continue")
@@ -3906,8 +3952,8 @@ class BudgetDataManager:
             "price": task["amount"],
             "category": TODO_CATEGORY,
             "necessity": "Essential",
-            "start_date": task["due_date"],
-            "end_date": task["due_date"],
+            "start_date": task.get("start_date") or task["due_date"],  # a trip is paid for before it starts
+            "end_date": task.get("start_date") or task["due_date"],
             "comment": task.get("note", ""),
         }
         if bill is None:
@@ -3927,6 +3973,7 @@ class BudgetDataManager:
             raise ValueError("A task needs a title.")
         amount, mode, due = self._clean_todo_money(data)
         notify_date, notify_time = clean_notify(data)
+        start_date = clean_start(data.get("start_date"), due)
         task: Dict[str, Any] = {
             "id": next_id(self.todo_tasks),
             "title": title,
@@ -3937,6 +3984,7 @@ class BudgetDataManager:
             "amount": amount,
             "pay_mode": mode,
             "due_date": due,
+            "start_date": start_date,
             "notify_date": notify_date,
             "notify_time": notify_time,
             "bill_id": None,
@@ -3948,6 +3996,13 @@ class BudgetDataManager:
         self._sync_todo_bill(task)
         self.save_config()
         return task
+
+    @staticmethod
+    def _start_for(task: Dict[str, Any], data: Dict[str, Any]) -> str:
+        """The start date to keep: the one given, else the old one while there is still an end date."""
+        if "start_date" in data:
+            return clean_start(data["start_date"], task["due_date"])
+        return clean_start(task.get("start_date", ""), task["due_date"]) if task["due_date"] else ""
 
     @_transaction("continue")
     def update_todo(self, task_id: int, data: Dict[str, Any]) -> Optional[Dict[str, Any]]:
@@ -3967,8 +4022,84 @@ class BudgetDataManager:
         if not task.get("done"):
             amount, mode, due = self._clean_todo_money(data)
             task["amount"], task["pay_mode"], task["due_date"] = amount, mode, due
+            task["start_date"] = self._start_for(task, data)
         elif task.get("pay_mode") != TODO_PAY_SCHEDULED:
             task["due_date"] = clean_todo_due(data.get("due_date", task.get("due_date", "")))
+            task["start_date"] = self._start_for(task, data)
+        self._sync_todo_bill(task)
+        self.save_config()
+        return task
+
+    @_transaction("continue")
+    def move_todo_to_folder(self, task_id: int, folder: str) -> Optional[Dict[str, Any]]:
+        """Put a task at the end of ``folder`` ("" = no folder), also when it had no folder before."""
+        return self._place_todo(task_id, None, folder)
+
+    @_transaction("continue")
+    def place_todo(self, task_id: int, target_id: int) -> Optional[Dict[str, Any]]:
+        """Drop an open task onto another one: it takes that task's place in the list (and its folder)."""
+        return self._place_todo(task_id, target_id, None)
+
+    def _todo_display_order(self) -> List[Dict[str, Any]]:
+        """Open tasks in the order the list shows them (folder by folder when there are folders)."""
+        open_t = self.todo_sections()[0]
+        if not self.todo_folders:
+            return open_t
+        return [t for _name, items in self.todo_folder_buckets(open_t) for t in items]
+
+    def todo_drop_side(self, task_id: int, target_id: int) -> Optional[str]:
+        """Where a task dropped on ``target_id`` lands: "after" when it moves down inside the same folder,
+        otherwise "before". None when the drop would do nothing (onto itself, or not an open task)."""
+        seq = self._todo_display_order()
+        pos = {t["id"]: i for i, t in enumerate(seq)}
+        if task_id == target_id or task_id not in pos or target_id not in pos:
+            return None
+        task, target = seq[pos[task_id]], seq[pos[target_id]]
+        same = (task.get("folder") or "") == (target.get("folder") or "")
+        return "after" if same and pos[task_id] < pos[target_id] else "before"
+
+    def _place_todo(self, task_id: int, target_id: Optional[int], folder: Optional[str]) -> Optional[Dict[str, Any]]:
+        task = self._todo_by_id(task_id)
+        if task is None or self.view_mode or task.get("done"):
+            return None
+        side = None
+        if target_id is not None:
+            side = self.todo_drop_side(task_id, target_id)
+            if side is None:
+                return None
+            folder = str(self._todo_by_id(target_id).get("folder") or "")
+        seq = self._todo_display_order()
+        task["folder"] = self._register_todo_folder(folder or "")
+        rest = [t for t in seq if t["id"] != task_id]
+        if target_id is not None:
+            at = next(i for i, t in enumerate(rest) if t["id"] == target_id)
+            at += 1 if side == "after" else 0
+        else:
+            same = [i for i, t in enumerate(rest) if (t.get("folder") or "") == task["folder"]]
+            at = same[-1] + 1 if same else len(rest)
+        rest.insert(at, task)
+        for i, t in enumerate(rest):
+            t["order"] = i
+        self.save_config()
+        return task
+
+    @_transaction("continue")
+    def move_todo_to_today(self, task_id: int, today: Optional[date] = None) -> Optional[Dict[str, Any]]:
+        """Put an overdue open task on today. A multi-day task starts today and keeps its length; its
+        notification date moves by the same number of days."""
+        task = self._todo_by_id(task_id)
+        today = today or date.today()
+        due = parse_iso_date(str(task.get("due_date") or "")) if task else None
+        if task is None or self.view_mode or task.get("done") or due is None or due >= today:
+            return None
+        start = parse_iso_date(str(task.get("start_date") or ""))
+        shift = today - (start or due)
+        task["due_date"] = (due + shift).isoformat()
+        if start:
+            task["start_date"] = (start + shift).isoformat()
+        notify = parse_iso_date(str(task.get("notify_date") or ""))
+        if notify:
+            task["notify_date"] = (notify + shift).isoformat()
         self._sync_todo_bill(task)
         self.save_config()
         return task
@@ -4169,30 +4300,45 @@ class BudgetDataManager:
             self.folder_colors = {**self.folder_colors, f"{kind}:{name}": color}
         self.save_config()
 
+    def folder_emoji(self, kind: str, name: str) -> str:
+        """Emoji chosen for a folder, "" for the standard folder icon."""
+        return self.folder_emojis.get(f"{kind}:{name}", "")
+
+    @_transaction()
+    def set_folder_emoji(self, kind: str, name: str, emoji: str):
+        emojis = dict(self.folder_emojis)
+        emojis.pop(f"{kind}:{name}", None)
+        if name and emoji.strip():
+            emojis[f"{kind}:{name}"] = emoji.strip()
+        self.folder_emojis = emojis
+        self.save_config()
+
     def _move_folder_color(self, kind: str, old: str, new: Optional[str]) -> None:
-        """Carry a folder's colour over on rename; drop it when ``new`` is None."""
-        colors = dict(self.folder_colors)
-        color = colors.pop(f"{kind}:{old}", "")
-        if color and new:
-            colors[f"{kind}:{new}"] = color
-        self.folder_colors = colors
+        """Carry a folder's colour and emoji over on rename; drop them when ``new`` is None."""
+        for attr in ("folder_colors", "folder_emojis"):
+            values = dict(getattr(self, attr))
+            value = values.pop(f"{kind}:{old}", "")
+            if value and new:
+                values[f"{kind}:{new}"] = value
+            setattr(self, attr, values)
 
     def todo_sections(self) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
-        """(open, done). Open: dated payments first (soonest due), then newest. Done: most recent first."""
+        """(open, done). Open: in the order the user arranged them; without one, dated payments first
+        (soonest due), then newest. Done: most recent first."""
         open_t = [t for t in self.todo_tasks if not t.get("done")]
         done_t = [t for t in self.todo_tasks if t.get("done")]
         open_t.sort(key=lambda t: (0, t.get("due_date", "")) if t.get("pay_mode") == TODO_PAY_SCHEDULED else (1, ""))
+        # Once the user has rearranged tasks, their order wins; tasks added since stay on top.
+        open_t.sort(key=lambda t: (0, 0) if t.get("order") is None else (1, int(t["order"])))
         done_t.sort(key=lambda t: t.get("done_date", ""), reverse=True)
         return open_t, done_t
 
     def todo_tasks_by_date(self) -> Dict[str, List[Dict[str, Any]]]:
-        """Tasks that have a due date, grouped by ISO date (open first, then done; alphabetical)."""
+        """Tasks by ISO date, a multi-day task on each of its days (open first, then done; alphabetical)."""
         out: Dict[str, List[Dict[str, Any]]] = {}
         for t in self.todo_tasks:
-            d = str(t.get("due_date") or "")
-            if parse_iso_date(d) is None:
-                continue
-            out.setdefault(d, []).append(t)
+            for day in days_of(t):
+                out.setdefault(day.isoformat(), []).append(t)
         for lst in out.values():
             lst.sort(key=lambda t: (bool(t.get("done")), str(t.get("title", "")).lower()))
         return out

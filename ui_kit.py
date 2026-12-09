@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
+import asyncio
 import re
-from datetime import time
+from datetime import date, time
 from typing import Callable, Dict, Optional
 
 import flet as ft
@@ -127,6 +128,36 @@ def emoji_picker(on_pick: Callable[[str], None], p: Dict[str, str], size: float 
     items = [cell(ft.Icon(ft.Icons.BLOCK_ROUNDED, size=size, color=p["muted"]), "")]
     items += [cell(ft.Text(e, size=size), e) for e in PRESET_EMOJIS]
     return ft.Row(items, wrap=True, spacing=2, run_spacing=2)
+
+
+def emoji_choice(page: ft.Page, p: Dict[str, str], current: str, tooltip: str, size: float = 16,
+                 empty_icon=ft.Icons.FOLDER_ROUNDED, empty_color: Optional[str] = None):
+    """(box, picker, chosen): a square showing the chosen emoji (or ``empty_icon``) that opens
+    ``emoji_picker`` below it. ``chosen["emoji"]`` holds the pick ("" = none)."""
+    chosen = {"emoji": current}
+
+    def mark() -> ft.Control:
+        if chosen["emoji"]:
+            return ft.Text(chosen["emoji"], size=size * 1.4)
+        return ft.Icon(empty_icon, size=size * 1.4, color=empty_color or p["muted"])
+
+    def toggle(_e) -> None:
+        picker.visible = not picker.visible
+        page.update()
+
+    def pick(value: str) -> None:
+        chosen["emoji"] = value
+        box.content = mark()
+        picker.visible = False
+        page.update()
+
+    box = ft.Container(
+        content=mark(), width=size * 3, height=size * 3, border=ft.Border.all(1, p["border"]), border_radius=8,
+        bgcolor=p.get("surface_alt", p["surface"]), alignment=ft.Alignment.CENTER, ink=True, tooltip=tooltip, on_click=toggle,
+    )
+    picker = emoji_picker(pick, p, size)
+    picker.visible = False
+    return box, picker, chosen
 
 
 def _title_icon_color(icon, text_color: Optional[str]) -> Optional[str]:
@@ -458,6 +489,411 @@ CATEGORY_COLORS: Dict[str, str] = {
     "Tasks": "#E11D48",
     "Other": "#64748B",
 }
+
+
+SPAN_COLORS = ("#6366F1", "#10B981", "#F59E0B", "#EC4899", "#06B6D4", "#8B5CF6")
+
+
+def weekend_fill(p: Dict[str, str], base: str) -> str:
+    """Saturday and Sunday cells: the usual fill with a touch of red."""
+    return blend_hex_colors(base, p["danger"], 0.10)
+
+
+def weekend_text(p: Dict[str, str]) -> str:
+    return blend_hex_colors(p["text"], p["danger"], 0.55)
+
+
+def span_color(p: Dict[str, str], task: Dict[str, object], today: date, index: int = 0) -> str:
+    if task.get("done"):
+        return p["success"]
+    if str(task.get("due_date") or "") < today.isoformat():
+        return p["danger"]
+    return SPAN_COLORS[index % len(SPAN_COLORS)]
+
+
+def span_overlay(
+    lanes, hidden: int, p: Dict[str, str], today: date, *, top: float, bar_h: float, size: float, more: str,
+    colors: Optional[Dict] = None, gap: float = 2,
+) -> Optional[ft.Control]:
+    """The bars of multi-day tasks for one week, to lay over the week's seven cells in a Stack.
+
+    The cells must have no gap between them (give each a margin of `gap` instead), so that a bar
+    spanning n cells is exactly n columns wide and lines up with them.
+    """
+    if not lanes:
+        return None
+    rows = []
+    for row in lanes:
+        parts, column = [], 0
+        for seg in row:
+            if seg.first > column:
+                parts.append(ft.Container(expand=seg.first - column))
+            color = span_color(p, seg.task, today, (colors or {}).get(seg.task.get("id"), 0))
+            round_left, round_right = 0 if seg.from_before else 5, 0 if seg.goes_on else 5
+            parts.append(ft.Container(
+                expand=seg.last - seg.first + 1,
+                height=bar_h,
+                bgcolor=with_alpha(color, 0.32),
+                border=None if seg.from_before else ft.Border.only(left=ft.BorderSide(3, color)),
+                border_radius=ft.BorderRadius(top_left=round_left, top_right=round_right, bottom_left=round_left, bottom_right=round_right),
+                margin=ft.Margin(gap, 0, gap, 0),  # the same inset as the day cells, so every bar lines up
+                padding=ft.Padding(7 if seg.from_before else 4, 0, 2, 0),  # text lines up with or without the accent stripe
+                alignment=ft.Alignment.CENTER_LEFT,
+                content=ft.Text(
+                    str(seg.task.get("title", "")), size=size, weight=ft.FontWeight.W_600, color=p["text"],
+                    max_lines=1, overflow=ft.TextOverflow.ELLIPSIS,
+                    style=ft.TextStyle(decoration=ft.TextDecoration.LINE_THROUGH) if seg.task.get("done") else None,
+                ),
+            ))
+            column = seg.last + 1
+        if column < 7:
+            parts.append(ft.Container(expand=7 - column))  # the rest of the week: keeps the bar its own width
+        rows.append(ft.Row(parts, spacing=0))
+    if hidden:
+        rows.append(ft.Text(more, size=size, color=p["text"], height=bar_h))
+    return ft.Container(
+        left=0, right=0, top=top, ignore_interactions=True, content=ft.Column(rows, spacing=2),
+    )
+
+
+def span_height(lanes, hidden: int, bar_h: float) -> float:
+    """Room to keep free in each cell of a week for its bars."""
+    return (len(lanes) + (1 if hidden else 0)) * (bar_h + 2)
+
+
+class DayRange:
+    """Drag across calendar days to pick several of them, for a multi-day task.
+
+    ``wrap(iso, cell)`` makes a day cell a start and an end of the drag; a tap on the cell still does
+    what it did before. While dragging, the days from the first one to the one under the pointer are
+    lit; on release ``on_pick(first_iso, last_iso)`` is called with the earlier day first.
+    ``sideways`` (phone): only a sideways pull starts it, so a vertical swipe still scrolls.
+    """
+
+    GROUP = "day_range"
+
+    def __init__(self, page, p: Dict[str, str], on_pick: Callable[[str, str], None], sideways: bool = False):
+        self.page, self.p, self.on_pick, self.sideways = page, p, on_pick, sideways
+        self.cells: Dict[str, tuple] = {}  # iso -> (cell, its own fill, its own border)
+        self.anchor: Optional[str] = None
+        self.hover: Optional[str] = None
+        self.lit: set = set()
+
+    def wrap(self, iso: str, cell: ft.Container) -> ft.Control:
+        self.cells[iso] = (cell, cell.bgcolor, cell.border)
+        cell.expand = None  # the outer control takes the cell's share of the row
+        chip = ft.Card(
+            bgcolor=self.p["primary"],
+            elevation=6,
+            shape=ft.RoundedRectangleBorder(radius=8),
+            content=ft.Container(padding=8, content=ft.Icon(ft.Icons.DATE_RANGE_ROUNDED, size=20, color=contrast_text_for_bg(self.p["primary"]))),
+        )
+        drag = ft.Draggable(
+            group=self.GROUP,
+            data=iso,
+            content=cell,
+            content_feedback=chip,
+            affinity=ft.Axis.HORIZONTAL if self.sideways else None,
+            on_drag_start=lambda _e: self._start(iso),
+        )
+        # A plain Container takes the cell's share of the row (DragTarget itself does not stretch).
+        return ft.Container(
+            expand=True,
+            content=ft.DragTarget(
+                group=self.GROUP,
+                content=drag,
+                on_will_accept=lambda _e: self._over(iso),
+                on_leave=lambda _e: self._leave(iso),
+                on_accept=lambda _e: self._drop(iso),
+            ),
+        )
+
+    def _start(self, iso: str) -> None:
+        self.anchor = self.hover = iso
+        self._paint()
+
+    def _over(self, iso: str) -> None:
+        if self.anchor is None or iso == self.hover:
+            return
+        self.hover = iso
+        self._paint()
+
+    def _leave(self, iso: str) -> None:
+        if self.hover == iso:
+            self.hover = None
+            self.page.run_task(self._clear_if_gone)
+
+    async def _clear_if_gone(self) -> None:
+        # Moving to the next day leaves this one first: wait a moment before treating it as "left the calendar".
+        await asyncio.sleep(0.15)
+        if self.hover is None:
+            self._paint()
+
+    def _drop(self, iso: str) -> None:
+        first = self.anchor or iso
+        self.anchor = self.hover = None
+        self._paint()
+        a, b = sorted((first, iso))
+        self.on_pick(a, b)
+
+    def _paint(self) -> None:
+        want = set()
+        if self.anchor and self.hover:
+            a, b = sorted((self.anchor, self.hover))
+            want = {iso for iso in self.cells if a <= iso <= b}
+        changed = []
+        for iso in want ^ self.lit:
+            cell, fill, border = self.cells[iso]
+            if iso in want:
+                cell.bgcolor = with_alpha(self.p["primary"], 0.30)
+                cell.border = ft.Border.all(2, self.p["primary"])
+            else:
+                cell.bgcolor, cell.border = fill, border
+            changed.append(cell)
+        self.lit = want
+        if changed:
+            try:
+                self.page.update(*changed)
+            except Exception:
+                pass  # the calendar was rebuilt meanwhile
+
+
+def drag_task(
+    content: ft.Control, task_id: int, title: str, p: Dict[str, str], sideways: bool = False, auto: Optional["AutoScroll"] = None,
+) -> ft.Draggable:
+    """Make a task row draggable. ``sideways`` (phone): only a sideways pull lifts it, so a vertical
+    swipe still scrolls the list. ``auto``: the list's AutoScroll, told when a drag starts and ends."""
+    # A Card, not a bare Container: the chip floats outside the page, and text there without a
+    # Material behind it is drawn with a debug underline.
+    chip = ft.Card(
+        bgcolor=p["primary"],
+        elevation=6,
+        shape=ft.RoundedRectangleBorder(radius=8),
+        content=ft.Container(
+            padding=ft.Padding(12, 8, 12, 8),
+            content=ft.Text(title, size=13, no_wrap=True, max_lines=1, color=contrast_text_for_bg(p["primary"]), weight=ft.FontWeight.W_600),
+        ),
+    )
+    return ft.Draggable(
+        group="todo",
+        data=task_id,
+        content=content,
+        content_feedback=chip,
+        affinity=ft.Axis.HORIZONTAL if sideways else None,
+        on_drag_start=auto.touch if auto else None,
+        on_drag_complete=auto.end if auto else None,
+    )
+
+
+def drop_here(
+    content: ft.Control,
+    on_drop: Callable[[int], None],
+    p: Dict[str, str],
+    side: Optional[Callable[[int], Optional[str]]] = None,
+    gap: float = 6,
+    auto: Optional["AutoScroll"] = None,
+) -> ft.DragTarget:
+    """Accept a dragged task (``on_drop(task_id)``).
+
+    Without ``side`` (a folder header) the content is outlined while a task is over it. With ``side``
+    (a task row) a line is drawn in the gap above ("before") or below ("after") the row instead, where
+    ``side(dragged_id)`` says the task will land. ``auto`` is kept informed that a drag is going on.
+    Only entering and leaving are reported, not every pointer movement: each event is a round trip to
+    Python, and per-movement events made dragging lag badly."""
+    alive = auto.touch if auto else (lambda _e=None: None)
+    # The drop itself hides the edge zones: the dragged row is rebuilt at once, so the Draggable's own
+    # "drag completed" event never arrives.
+    finished = auto.end if auto else (lambda _e=None: None)
+    if side is not None:
+        line = ft.Container(height=3, left=6, right=6, border_radius=2, bgcolor=p["primary"], visible=False)
+        holder = ft.Stack([content, line], clip_behavior=ft.ClipBehavior.NONE)
+
+        def _line(e, on: bool):
+            where = None
+            if on:
+                alive()
+                try:
+                    where = side(int(e.src.data))
+                except (AttributeError, TypeError, ValueError):
+                    where = None
+            line.visible = where is not None
+            edge = -(gap / 2) - 1.5
+            line.top, line.bottom = (edge, None) if where == "before" else (None, edge)
+            line.update()
+
+        def _drop_row(e):
+            _line(e, False)
+            finished()
+            try:
+                task_id = int(e.src.data)
+            except (TypeError, ValueError):
+                return
+            on_drop(task_id)
+
+        return ft.DragTarget(
+            group="todo",
+            content=holder,
+            on_will_accept=lambda e: _line(e, True),
+            on_leave=lambda e: _line(e, False),
+            on_accept=_drop_row,
+        )
+
+    box = content.content if isinstance(content, ft.Draggable) else content
+    saved = {}
+
+    def _mark(on: bool):
+        if on:
+            alive()
+        if not hasattr(box, "border"):
+            return
+        if on:
+            saved.setdefault("border", box.border)
+            box.border = ft.Border.all(2, p["primary"])
+        elif "border" in saved:
+            box.border = saved.pop("border")
+        box.update()
+
+    def _drop(e):
+        _mark(False)
+        finished()
+        try:
+            task_id = int(e.src.data)
+        except (TypeError, ValueError):
+            return
+        on_drop(task_id)
+
+    return ft.DragTarget(
+        group="todo",
+        content=content,
+        on_will_accept=lambda e: _mark(True),
+        on_leave=lambda e: _mark(False),
+        on_accept=_drop,
+    )
+
+
+def glide_plan(speed: float, pos=None):
+    """Where to glide and how long it takes, for auto-scroll at ``speed`` px/s (negative = up).
+    ``pos`` is [pixels, min, max] of the list when known. Returns (offset, milliseconds), or None when
+    the list is already at that end. Offset -1 means "the very end" (used while the range is unknown)."""
+    if not speed:
+        return None
+    if pos is None:
+        return (-1 if speed > 0 else 0), int(3000 / abs(speed) * 1000)
+    pixels, lo, hi = pos
+    target = hi if speed > 0 else lo
+    distance = abs(target - pixels)
+    if distance < 1:
+        return None
+    return target, max(1, int(distance / abs(speed) * 1000))
+
+
+class AutoScroll:
+    """While a dragged task is near the top or bottom of a list, scroll the list that way so the task can
+    be carried further than the screen shows.
+
+    Two thin drop zones lie over the list's top and bottom edges, shown only while a task is being dragged
+    (they would block clicks otherwise). A task over one of them makes the list glide towards that end; the
+    glide is animated by the app window itself, so Python sends one message when the task enters an edge
+    and one when it leaves, nothing in between (step-by-step scrolling, or adjusting the speed on every
+    pointer movement, queued up messages and made the PC version lag). Zones hide again on any drop;
+    after a drop outside the list, the first click on one hides it.
+    One AutoScroll serves the list for the app's lifetime; ``wrap`` attaches it to a newly built list."""
+
+    SPEED = 700  # px/s
+
+    def __init__(self, page, zone: float = 48):
+        self.page = page
+        self.zone = zone
+        self.list = None
+        self.zones: list = []
+        self.gliding = 0  # -1 up, 1 down, 0 still
+        self.pos = None  # [pixels, min, max] of the list's scroll range, from its scroll events
+
+    def wrap(self, lst: ft.Control) -> ft.Control:
+        self.list = lst
+        self.pos = None
+        lst.scroll_interval = 250
+        lst.on_scroll = self._scrolled
+        self.zones = [
+            ft.Container(left=0, right=0, top=0, height=self.zone, visible=False, content=self._edge(up=True)),
+            ft.Container(left=0, right=0, bottom=0, height=self.zone, visible=False, content=self._edge(up=False)),
+        ]
+        # Catches a task dropped in a gap between rows, so the zones still go away.
+        body = ft.DragTarget(group="todo", content=ft.Container(content=lst, expand=True), on_accept=self.end)
+        return ft.Stack([body, *self.zones], expand=True, fit=ft.StackFit.EXPAND)
+
+    def bound(self):
+        return self.list, self.zones, self.pos
+
+    def rebind(self, binding) -> None:
+        """Point back at the list on screen after a fresh list was built only to take its rows."""
+        self.list, self.zones, self.pos = binding
+
+    def _scrolled(self, e) -> None:
+        try:
+            self.pos = [float(e.pixels), float(e.min_scroll_extent), float(e.max_scroll_extent)]
+        except (TypeError, ValueError):
+            pass
+
+    def _edge(self, up: bool) -> ft.DragTarget:
+        return ft.DragTarget(
+            group="todo",
+            content=ft.Container(height=self.zone, on_click=self.end),
+            on_will_accept=lambda e: self._glide(-1 if up else 1),
+            on_leave=self._stop,
+            on_accept=self.end,
+        )
+
+    def _show(self, on: bool) -> None:
+        for zone in self.zones:
+            if zone.visible != on:
+                zone.visible = on
+                try:
+                    zone.update()
+                except Exception:
+                    pass
+
+    def touch(self, _e=None) -> None:
+        """A drag is going on: show the zones (until the drop)."""
+        self._show(True)
+        if self.pos is None and self.list is not None:
+            # The list reports its length only when it scrolls: nudge it so the first glide knows how far
+            # it can go (otherwise it guesses, and a wrong guess makes it crawl).
+            self.page.run_task(self._probe)
+
+    async def _probe(self) -> None:
+        try:
+            await self.list.scroll_to(delta=1, duration=0)
+            await self.list.scroll_to(delta=-1, duration=0)
+        except Exception:
+            pass
+
+    def end(self, _e=None) -> None:
+        self._stop()
+        self._show(False)
+
+    def _stop(self, _e=None) -> None:
+        if self.gliding:
+            self.gliding = 0
+            self.page.run_task(self._send, None)
+
+    def _glide(self, direction: int) -> None:
+        if direction == self.gliding:
+            return
+        self.gliding = direction
+        self.page.run_task(self._send, glide_plan(direction * self.SPEED, self.pos))
+
+    async def _send(self, plan) -> None:
+        if self.list is None:
+            return
+        try:
+            if plan is None:
+                await self.list.scroll_to(delta=0, duration=0)  # stops a glide where it is
+            else:
+                offset, ms = plan
+                await self.list.scroll_to(offset=offset, duration=ms, curve=ft.AnimationCurve.LINEAR)
+        except Exception:
+            pass  # e.g. the list was replaced meanwhile, or a long glide outlived the call's time limit
 
 
 def picker_locale(lang: str) -> ft.Locale:

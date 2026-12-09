@@ -1,6 +1,6 @@
 # Continuing work on another PC
 
-State as of 2026-12-09: `main` is the working branch and v2.4.2 is the latest tag. Older `feature/*`,
+State as of 2026-12-09: `main` is the working branch and v2.5.0 is the latest tag. Older `feature/*`,
 `fix/*` and `ui/*` branches are finished work.
 
 ## Setup
@@ -29,10 +29,13 @@ release. Keep your own safe copy of the keys; never put them in this folder.
 - **CSV import of bank statements** (history for statistics): parked, not started. Needs to know which
   banks are used and a sample export with made-up details. Imported history must not change balances.
 - Phone notifications were confirmed on a real phone with v2.4.1, including with the app swiped closed.
-  If they stop, use Settings -> Test notification: it shows what the phone answered and the last error.
 - `.github/workflows/test-apk.yml` (a test APK on push to `feature/**`) has a fixed build number. Raise
   `BUILD_NUMBER` to the latest release's before using it, or the APK will not install over the app.
-- v2.4.2 is published (Windows EXE and Android APK).
+- v2.5.0 (multi-day to-do tasks with a calendar, salary check at each new period) is tagged; the
+  release workflow builds the Windows EXE and Android APK from the tag.
+- Multi-day task reminders have not yet been checked on a real phone.
+- New Python modules must be added by hand to both lists in `tools/build_windows_exe.ps1`
+  (the Android build takes every file).
 - Android: expense comments and the foreign-currency note are still italic, which looks warped.
 - Android: the summary card at the top of the Bills tab does not reach full width.
 

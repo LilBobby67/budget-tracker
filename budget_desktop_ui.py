@@ -32,11 +32,21 @@ from charts import (
 )
 from update_ui import build_update_section, notify_if_update
 import profiles
+import salary_check
 import sync_engine
 import sync_ui
 import users_ui
 from purchases_ui import build_purchases_card
 from ui_kit import (
+    SPAN_COLORS,
+    AutoScroll,
+    DayRange,
+    drag_task,
+    drop_here,
+    span_height,
+    span_overlay,
+    weekend_fill,
+    weekend_text,
     DUE_HUE,
     OVERDUE_HUE,
     REMINDER_HUE,
@@ -49,12 +59,13 @@ from ui_kit import (
     style_popups,
     heading,
     months_picker,
-    color_picker, emoji_picker, folder_look, header_look, icon_color, nav_tab, readable, refine_palette, strip_emoji, tag, titled,
+    color_picker, emoji_choice, emoji_picker, folder_look, header_look, icon_color, nav_tab, readable, refine_palette, strip_emoji, tag, titled,
     toggle_mark, tr_plain, with_emoji,
 )
 from data_ui import attach, build_backup_section, convert_foreign
 from category_ui import build_category_legend
 import reminders
+from calendar_spans import color_indexes, is_weekend, span_of, week_lanes
 from storage import parse_amount
 from win32_titlebar import apply_win32_dwm_titlebar, find_flet_windows_hwnd
 
@@ -265,6 +276,7 @@ def main(page: ft.Page):
         "todo_note": "",
         "todo_amount": "",
         "todo_due": "",
+        "todo_start": "",
         "todo_notify_on": False,
         "todo_notify_date": "",
         "todo_notify_time": "",
@@ -280,6 +292,7 @@ def main(page: ft.Page):
         "cal_year": date.today().year,
         "cal_month": date.today().month,
         "cal_selected": date.today().isoformat(),
+        "cal_adding": False,  # the calendar's right panel shows the add-task form instead of the day's tasks
         # Impulse inline form state
         "wish_desc": "",
         "wish_price": "",
@@ -1106,13 +1119,20 @@ def main(page: ft.Page):
             body += t("dlg_early_confirm_moved", count=info["moved_count"], early_date=early_date_str)
 
         p = pal()
+        # "Did your salary stay the same?" (only when a salary is set)
+        ask, read_salary = salary_check.question(p, t, cur, data_mgr.default_salary, fs=fsc) if salary_check.wanted(data_mgr) else (None, lambda: None)
 
         def _confirm(_e):
+            try:
+                salary_answer = read_salary()
+            except ValueError:
+                return  # the field says what is wrong
             page.pop_dialog()
             ok2, res2 = data_mgr.trigger_early_payday(early_date_str)
             if not ok2:
                 show_alert(t("dlg_early_invalid_title"), str(res2))
                 return
+            salary_check.apply(data_mgr, salary_answer)
             old_lbl, new_lbl = res2  # type: ignore[misc]
             render_all()
             if info.get("same_day_initial"):
@@ -1128,7 +1148,7 @@ def main(page: ft.Page):
             bgcolor=p["surface"],
             title=heading(ft.Icons.PAYMENTS_OUTLINED, ft.Text(t("dlg_early_confirm_title"), size=fsc(15), weight=ft.FontWeight.BOLD, color=p["text"])),
             content=ft.Container(
-                content=ft.Text(body, size=fsc(13), color=p["text"]),
+                content=ft.Column([ft.Text(body, size=fsc(13), color=p["text"]), *([ask] if ask else [])], spacing=14, tight=True),
                 width=440,
             ),
             actions=[
@@ -1245,10 +1265,7 @@ def main(page: ft.Page):
             style=ft.ButtonStyle(shape=ft.RoundedRectangleBorder(radius=6), padding=6),
         )
 
-        users_btn = users_ui.bar_button(
-            page, p, t, color=p["muted"], size=ic_sc(17),
-            style=ft.ButtonStyle(shape=ft.RoundedRectangleBorder(radius=6), padding=6),
-        )
+        users_btn = users_ui.bar_button(page, p, t, color=p["muted"], size=ic_sc(17), font=fsc(12.5))
 
         return ft.Container(
             bgcolor=p["surface"],
@@ -2131,13 +2148,18 @@ def main(page: ft.Page):
         preset_row = ft.Row(
             [
                 preset_dd,
-                ft.IconButton(
-                    icon=ft.Icons.SETTINGS_OUTLINED,
-                    icon_size=ic_sc(18),
-                    icon_color=p["muted"],
-                    tooltip=t("btn_manage"),
-                    disabled=vm,
-                    on_click=lambda _e: open_preset_manager_dialog(),
+                # the dropdown's box sits a little above the middle of the room it takes: lift the
+                # button by the same amount so the two line up
+                ft.Container(
+                    padding=ft.Padding(0, 0, 0, sc(10)),
+                    content=ft.IconButton(
+                        icon=ft.Icons.SETTINGS_OUTLINED,
+                        icon_size=ic_sc(18),
+                        icon_color=p["muted"],
+                        tooltip=t("btn_manage"),
+                        disabled=vm,
+                        on_click=lambda _e: open_preset_manager_dialog(),
+                    ),
                 ),
             ],
             spacing=4,
@@ -2278,22 +2300,48 @@ def main(page: ft.Page):
             totals = data_mgr.spend_by_day()
             peak = max(totals.values(), default=0.0)
 
-            def cell(day: int) -> ft.Control:
+            def cell(day: int, weekend: bool = False) -> ft.Control:
                 if not day:
                     return ft.Container(expand=True, height=sc(46))
-                iso = date(year, month, day).isoformat()
+                d = date(year, month, day)
+                iso = d.isoformat()
                 spent = totals.get(iso, 0.0)
                 selected = state["filter_date"] == iso
+                is_today = d == date.today()
+                # Days of the shown period look like normal cells; days outside it are faded and flat.
+                in_period = data_mgr.period_start <= d <= data_mgr.period_end
                 heat = 0.08 + 0.3 * (spent / peak) if spent > 0 and peak > 0 else 0.0
-                lines: List[ft.Control] = [ft.Text(str(day), size=fsc(13), weight=ft.FontWeight.BOLD, color=p["text"])]
+                day_color = weekend_text(p) if weekend else p["text"]
+                if is_today:
+                    day_color = contrast_text_for_bg(p["primary"])
+                elif not in_period:
+                    day_color = p["muted"]
+                # Today: the number sits in a filled pill (the clicked day gets a thick border instead).
+                lines: List[ft.Control] = [
+                    ft.Container(
+                        content=ft.Text(str(day), size=fsc(13), weight=ft.FontWeight.BOLD, color=day_color),
+                        bgcolor=p["primary"] if is_today else None,
+                        border_radius=6,
+                        padding=ft.Padding.symmetric(horizontal=6, vertical=0),
+                    )
+                ]
                 if spent:
                     lines.append(ft.Text(fmt_money(spent, 0), size=fsc(11.5), weight=ft.FontWeight.W_600, color=p["text"], max_lines=1))
+                base = weekend_fill(p, p["surface"]) if weekend else p["surface"]
+                if in_period:
+                    # tinted towards the main colour, with a coloured edge
+                    fill, edge = blend_hex_colors(base, p["primary"], max(heat, 0.07)), with_alpha(p["primary"], 0.45)
+                else:
+                    # no fill, a faint edge only
+                    fill, edge = "transparent", with_alpha(p["border"], 0.6)
                 return ft.Container(
                     expand=True,
                     height=sc(46),
                     border_radius=6,
-                    bgcolor=blend_hex_colors(p["surface"], p["primary"], heat),
-                    border=ft.Border.all(2 if selected else 1, p["primary"] if selected else p["border"]),
+                    bgcolor=fill,
+                    border=ft.Border.all(2 if selected else 1, p["primary"] if selected else edge),
+                    tooltip=t("todo_cal_today") if is_today else None,
+                    opacity=1.0 if in_period or selected else 0.55,
                     ink=True,
                     on_click=lambda _e: pick_day(iso),
                     content=ft.Column(lines, spacing=0, horizontal_alignment=ft.CrossAxisAlignment.CENTER, alignment=ft.MainAxisAlignment.CENTER),
@@ -2309,9 +2357,9 @@ def main(page: ft.Page):
                     ],
                     vertical_alignment=ft.CrossAxisAlignment.CENTER,
                 ),
-                ft.Row([ft.Container(expand=True, content=ft.Text(d, size=fsc(12), weight=ft.FontWeight.BOLD, color=p["text"], text_align=ft.TextAlign.CENTER)) for d in weekdays], spacing=3),
+                ft.Row([ft.Container(expand=True, content=ft.Text(d, size=fsc(12), weight=ft.FontWeight.BOLD, color=weekend_text(p) if i >= 5 else p["text"], text_align=ft.TextAlign.CENTER)) for i, d in enumerate(weekdays)], spacing=3),
             ]
-            out += [ft.Row([cell(d) for d in week], spacing=3) for week in calendar.monthcalendar(year, month)]
+            out += [ft.Row([cell(d, i >= 5) for i, d in enumerate(week)], spacing=3) for week in calendar.monthcalendar(year, month)]
             if state["filter_date"]:
                 day_total = totals.get(state["filter_date"], 0.0)
                 out.append(ft.Text(f"{state['filter_date']}: {fmt_money(day_total)}", size=fsc(12), weight=ft.FontWeight.W_600, color=p["text"]))
@@ -5350,6 +5398,9 @@ def main(page: ft.Page):
             disabled=vm,
             expand=True,
         )
+        sal_tf.helper = t("hint_salary_default")
+        # this period alone (a bonus, a cut), in a popup: the default above stays for the periods to come
+        period_btn = salary_check.period_button(page, p, t, data_mgr, _reopen_settings, fs=fsc)
         wh_mode = data_mgr.work_hours_mode
         wd_days = count_month_workdays(data_mgr.get_workday_month())
         auto_hrs = calc_auto_work_hours(data_mgr.get_workday_month())
@@ -5380,7 +5431,7 @@ def main(page: ft.Page):
             except ValueError:
                 show_alert(t("dlg_invalid_salary_title"), t("dlg_invalid_salary_msg"))
                 return
-            data_mgr.set_salary(sv)
+            data_mgr.set_default_salary(sv)
             if data_mgr.work_hours_mode == "manual":
                 try:
                     hv = parse_amount((wh_tf.value or "").replace(",", ".").strip())
@@ -5530,7 +5581,8 @@ def main(page: ft.Page):
         body_items.extend([
             # Income & Hours
             ft.Text(t("settings_sec_income"), size=fsc(13), weight=ft.FontWeight.BOLD, color=p["text"]),
-            ft.Row([sal_tf, wh_tf], spacing=8),
+            ft.Row([sal_tf, wh_tf], spacing=8, vertical_alignment=ft.CrossAxisAlignment.START),
+            *([ft.Row([period_btn])] if period_btn else []),
             ft.Row(
                 [
                     ft.Container(
@@ -5677,6 +5729,7 @@ def main(page: ft.Page):
 
             rem_tf = make_textfield(value=ob_state["rem"], label=_t("onboard_lbl_remaining", cur=cur), hint_text="e.g. 650")
             sal_tf = make_textfield(value=ob_state["sal"], label=_t("onboard_lbl_salary", cur=cur), hint_text="e.g. 2000")
+            sal_tf.helper = _t("salary_net_note")
             sav_tf = make_textfield(value=ob_state["sav"], label=_t("onboard_lbl_savings", cur=cur), hint_text="e.g. 1500")
             preview_txt = ft.Text("", size=fsc(11.5), color=p["text"])
             preview_next_txt = ft.Text("", size=fsc(11), color=p["muted"])
@@ -5843,12 +5896,13 @@ def main(page: ft.Page):
     # TAB 6: TO-DO LIST   |   TAB 7: TO-DO CALENDAR
     # =========================================================================
 
-    def reset_todo_form(due: str = ""):
+    def reset_todo_form(due: str = "", start: str = ""):
         state["editing_todo_id"] = None
         state["todo_title"] = ""
         state["todo_note"] = ""
         state["todo_amount"] = ""
         state["todo_due"] = due
+        state["todo_start"] = start
         state["todo_notify_on"] = False
         state["todo_notify_date"] = state["todo_notify_time"] = ""
         state["todo_folder"] = ""
@@ -5869,11 +5923,13 @@ def main(page: ft.Page):
         amt = float(task.get("amount", 0.0) or 0.0)
         state["todo_amount"] = f"{amt:.2f}" if amt > 0 else ""
         state["todo_due"] = str(task.get("due_date") or "")
+        state["todo_start"] = str(task.get("start_date") or "")
         state["todo_notify_on"] = bool(task.get("notify_date"))
         state["todo_notify_date"] = str(task.get("notify_date") or "")
         state["todo_notify_time"] = str(task.get("notify_time") or "")
         state["todo_folder"] = str(task.get("folder") or "")
         state["todo_new_folder"] = ""
+        state["cal_adding"] = False
         # Editing always happens on the List tab (the form lives there).
         tab_slots[IDX_TODO].content = None
         tab_versions[IDX_TODO] = -1
@@ -5888,7 +5944,7 @@ def main(page: ft.Page):
         res = data_mgr.toggle_todo(task_id)
         if res is None:
             return
-        render_data_change()
+        refill_todo_list(money_changed=True)  # on the To-Do tab: keeps the list where it was scrolled
         title = res["task"].get("title", "")
         if res["charged"] > 0:
             show_toast(t("todo_toast_charged", desc=title, amount=fmt_money(res["charged"])), kind="info")
@@ -5906,7 +5962,9 @@ def main(page: ft.Page):
             data_mgr.delete_todo(task["id"])
             if state["editing_todo_id"] == task["id"]:
                 reset_todo_form()
-            render_data_change()
+                render_data_change()  # the form shows the deleted task: rebuild the whole tab
+            else:
+                refill_todo_list(money_changed=True)
             show_toast(t("todo_toast_deleted"), kind="warn")
 
         page.show_dialog(
@@ -5928,6 +5986,38 @@ def main(page: ft.Page):
                 ],
             )
         )
+
+    todo_live: Dict[str, Any] = {"list": None, "head": None}  # To-Do list and its header on screen, refilled in place
+    todo_auto = AutoScroll(page)  # scrolls the To-Do list while a dragged task is near its top or bottom
+
+    def refill_todo_list(money_changed: bool = False):
+        """After a drag or a tick: put fresh rows into the list already on screen instead of rebuilding the
+        tab, so the list keeps its scroll position without a visible jump. ``money_changed``: also refresh
+        the sidebar totals (completing a task can charge or refund its price)."""
+        old, old_head = todo_live["list"], todo_live["head"]
+        if old is None or state["active_tab"] != IDX_TODO or data_mgr.rollover_notice:
+            render_data_change()
+            return
+        binding = todo_auto.bound()
+        build_todo_tab()  # builds a fresh tree; todo_live now points at its list and header
+        todo_auto.rebind(binding)
+        fresh, fresh_head = todo_live["list"], todo_live["head"]
+        state["data_version"] += 1  # other tabs (calendar, transactions) rebuild when opened
+        old.controls = list(fresh.controls)
+        todo_live["list"] = old
+        if old_head is not None and fresh_head is not None:
+            old_head.controls = list(fresh_head.controls)
+            todo_live["head"] = old_head
+        tab_versions[IDX_TODO] = state["data_version"]
+        try:
+            if money_changed:
+                render_sidebar(summary=data_mgr.compute_summary())
+                sidebar_container.update()
+            old.update()
+            if old_head is not None:
+                old_head.update()
+        except Exception:
+            render_data_change()
 
     def build_todo_row(task: Dict[str, Any]) -> ft.Control:
         """One task row (used by the List tab and the Calendar day panel)."""
@@ -5953,6 +6043,9 @@ def main(page: ft.Page):
         if due_dt and not (done and mode == TODO_PAY_NONE):
             if overdue:
                 badges.append(date_badge(ft.Icons.EVENT_BUSY_ROUNDED, t("todo_badge_overdue", date=due_txt), OVERDUE_HUE, p, fsc(10)))
+            elif span_of(task):
+                first = format_loc_short_date(lang, span_of(task)[0], include_year=False)
+                badges.append(date_badge(ft.Icons.DATE_RANGE_ROUNDED, t("todo_badge_span", start=first, end=due_txt), DUE_HUE, p, fsc(10)))
             else:
                 badges.append(date_badge(ft.Icons.EVENT_ROUNDED, t("todo_badge_due", date=due_txt), DUE_HUE, p, fsc(10)))
         notify_dt = parse_iso_date(task.get("notify_date", ""))
@@ -6003,7 +6096,12 @@ def main(page: ft.Page):
             ),
         )
 
-    def build_todo_tab() -> ft.Control:
+    def close_calendar_form():
+        state["cal_adding"] = False
+        reset_todo_form()
+
+    def build_todo_form(in_calendar: bool = False) -> List[ft.Control]:
+        """The add/edit task form: on the List tab, or (``in_calendar``) in the Calendar's right panel."""
         p = pal()
         cur = data_mgr.currency
         vm = data_mgr.view_mode
@@ -6032,6 +6130,14 @@ def main(page: ft.Page):
             allow_clear=True,
             disabled=vm or due_locked,
             on_change_cb=lambda v: state.__setitem__("todo_due", v or ""),
+        )
+        start_h = make_date_field(
+            label=t("todo_lbl_start_opt"),
+            value=state["todo_start"],
+            placeholder=t("todo_lbl_start_opt"),
+            allow_clear=True,
+            disabled=vm or due_locked,
+            on_change_cb=lambda v: state.__setitem__("todo_start", v or ""),
         )
         hint_txt = ft.Text(t("todo_hint_money"), size=fsc(10.5), color=p["muted"])
         notify_date_h = make_date_field(
@@ -6114,8 +6220,16 @@ def main(page: ft.Page):
             if due and not validate_iso_date(due):
                 show_alert(t("todo_add_header"), t("todo_err_due"))
                 return
+            start = (state["todo_start"] or "").strip()
+            if start and not due:
+                show_alert(t("todo_add_header"), t("todo_err_span_end"))
+                return
+            if start and start > due:
+                show_alert(t("todo_add_header"), t("todo_err_span_order"))
+                return
             folder = (state["todo_new_folder"] or "").strip() or state["todo_folder"]
-            payload = {"title": title, "note": state["todo_note"], "amount": amount, "due_date": due, "folder": folder}
+            payload = {"title": title, "note": state["todo_note"], "amount": amount, "due_date": due,
+                       "start_date": start, "folder": folder}
             on = state["todo_notify_on"]
             try:
                 notify_d, notify_t = clean_notify({
@@ -6136,10 +6250,33 @@ def main(page: ft.Page):
             except ValueError as err:
                 show_alert(t("todo_add_header"), str(err))
                 return
-            reset_todo_form()
+            if in_calendar:
+                close_calendar_form()  # back to the chosen day's tasks
+            else:
+                reset_todo_form()
             render_data_change()
             show_toast(t("todo_toast_added"), kind="ok")
 
+        overdue_note: Optional[ft.Control] = None
+        if edit_task and not vm and not edit_task.get("done") and data_mgr.is_todo_overdue(edit_task):
+            def move_to_today(_e=None):
+                moved = data_mgr.move_todo_to_today(edit_task["id"])
+                if moved is None:
+                    return
+                render_data_change()
+                load_todo_for_edit(next(x for x in data_mgr.todo_tasks if x.get("id") == edit_task["id"]))
+                show_toast(t("todo_toast_moved"), kind="ok")
+
+            overdue_note = ft.Container(
+                bgcolor=with_alpha(p["danger"], 0.12), border=ft.Border.all(1, with_alpha(p["danger"], 0.5)),
+                border_radius=8, padding=10,
+                content=ft.Column([
+                    ft.Text(t("todo_overdue_note", date=format_loc_short_date(
+                        data_mgr.language, parse_iso_date(edit_task["due_date"]), include_year=True)),
+                        size=fsc(11.5), color=p["text"]),
+                    ft.OutlinedButton(content=ft.Text(t("todo_btn_move_today"), size=fsc(11.5)), on_click=move_to_today),
+                ], spacing=6, tight=True),
+            )
         form_items: List[ft.Control] = [
             ft.Text(
                 t("todo_edit_header") if is_edit else t("todo_add_header"),
@@ -6147,8 +6284,10 @@ def main(page: ft.Page):
                 weight=ft.FontWeight.BOLD,
                 color=p["primary"] if is_edit else p["text"],
             ),
+            *([overdue_note] if overdue_note else []),
             title_tf,
             amount_tf,
+            start_h.control,
             due_h.control,
             hint_txt,
             notify_cb,
@@ -6167,13 +6306,20 @@ def main(page: ft.Page):
                 on_click=on_submit_todo,
             ),
         ]
-        if is_edit:
+        if is_edit or in_calendar:
             form_items.append(
                 ft.TextButton(
                     content=ft.Text(t("todo_btn_cancel"), size=fsc(11.5), color=p["danger"]),
-                    on_click=lambda _e: (reset_todo_form(), render_active_tab(push=True)),
+                    on_click=lambda _e: (close_calendar_form() if in_calendar else reset_todo_form(), render_active_tab(push=True)),
                 )
             )
+        return form_items
+
+    def build_todo_tab() -> ft.Control:
+        p = pal()
+        vm = data_mgr.view_mode
+        is_edit = state["editing_todo_id"] is not None
+        form_items = build_todo_form()
         left_col = ft.Container(
             width=sc(360),
             content=make_card(
@@ -6213,12 +6359,15 @@ def main(page: ft.Page):
             name_tf = make_textfield(value=name, hint_text=t("todo_ph_new_folder"))
 
             picked = [data_mgr.folder_color("todo", name)]
+            emoji_box, emoji_grid, emoji = emoji_choice(page, p, data_mgr.folder_emoji("todo", name), t("folder_emoji"), fsc(15))
+            name_tf.expand = True
 
             def _save(_e):
                 new_name = (name_tf.value or "").strip()
                 if not data_mgr.rename_todo_folder(name, new_name):
                     return
                 data_mgr.set_folder_color("todo", new_name, picked[0])
+                data_mgr.set_folder_emoji("todo", new_name, emoji["emoji"])
                 page.pop_dialog()
                 render_data_change()
 
@@ -6227,7 +6376,11 @@ def main(page: ft.Page):
                     modal=True,
                     bgcolor=p["surface"],
                     title=heading(ft.Icons.FOLDER_OUTLINED, ft.Text(t("todo_lbl_folder"), size=fsc(15), color=p["text"])),
-                    content=ft.Container(width=320, content=ft.Column([name_tf, color_picker(picked[0], lambda c: picked.__setitem__(0, c), p)], spacing=12, tight=True)),
+                    content=ft.Container(width=320, content=ft.Column([
+                        ft.Row([emoji_box, name_tf], spacing=8, vertical_alignment=ft.CrossAxisAlignment.CENTER),
+                        emoji_grid,
+                        color_picker(picked[0], lambda c: picked.__setitem__(0, c), p),
+                    ], spacing=12, tight=True)),
                     actions=[
                         ft.TextButton(content=ft.Text(t("cal_cancel")), on_click=lambda _e: page.pop_dialog()),
                         ft.FilledButton(content=ft.Text(t("todo_btn_save")), bgcolor=p["primary"], color=contrast_text_for_bg(p["primary"]), on_click=_save),
@@ -6248,9 +6401,13 @@ def main(page: ft.Page):
                 data_mgr.delete_todo_folder(name)
                 render_data_change()
 
+            color = data_mgr.folder_color("todo", name)
+            emoji = data_mgr.folder_emoji("todo", name) if name else ""
             items: List[ft.Control] = [
                 toggle_mark(collapsed, p),
-                ft.Text(f"{name or t('todo_no_folder')} ({len(tasks)})", size=fsc(12), weight=ft.FontWeight.W_600, color=p["text"], expand=True),
+                ft.Text(emoji, size=fsc(14)) if emoji else
+                ft.Icon(ft.Icons.FOLDER_ROUNDED if name else ft.Icons.FOLDER_OFF_OUTLINED, size=ic_sc(17), color=color or p["muted"]),
+                ft.Text(f"{name or t('todo_no_folder')} ({len(tasks)})", size=fsc(12.5), weight=ft.FontWeight.BOLD, color=p["text"], expand=True),
             ]
             if total > 0:
                 items.append(ft.Text(fmt_money(total), size=fsc(11), color=p["muted"]))
@@ -6259,14 +6416,43 @@ def main(page: ft.Page):
                     ft.IconButton(icon=ft.Icons.EDIT_OUTLINED, icon_size=ic_sc(15), icon_color=icon_color(ft.Icons.EDIT_OUTLINED), disabled=vm, on_click=lambda _e: rename_folder(name)),
                     ft.IconButton(icon=ft.Icons.DELETE_OUTLINE_ROUNDED, icon_size=ic_sc(15), icon_color=icon_color(ft.Icons.DELETE_OUTLINE_ROUNDED), tooltip=t("todo_tip_del_folder"), disabled=vm, on_click=_delete),
                 ]
+            # Without a colour of its own a folder would share the task rows' look: give it a band of
+            # its own (darker fill, a grey stripe) so it reads as a heading, not as one more task.
+            look = folder_look(color, p) if color else {
+                "bgcolor": blend_hex_colors(p["surface"], p["text"], 0.07),
+                "border": ft.Border(left=ft.BorderSide(5, p["muted"]), top=ft.BorderSide(1, p["border"]),
+                                    right=ft.BorderSide(1, p["border"]), bottom=ft.BorderSide(1, p["border"])),
+            }
             return ft.Container(
-                **folder_look(data_mgr.folder_color("todo", name), p),
+                **look,
                 border_radius=6,
                 padding=ft.Padding(10, 3, 8, 3),
                 height=sc(36),
                 ink=True,
                 on_click=_toggle,
                 content=ft.Row(items, spacing=4, vertical_alignment=ft.CrossAxisAlignment.CENTER),
+            )
+
+        def drop_task(task_id: int, folder: str = "", target: Optional[int] = None):
+            """Dropped on a task: take its place. Dropped on a folder header: end of that folder."""
+            if target is not None:
+                moved = data_mgr.place_todo(task_id, target)
+            else:
+                moved = data_mgr.move_todo_to_folder(task_id, folder)
+            if moved is not None:
+                refill_todo_list()
+
+        def movable_row(tk: Dict[str, Any]) -> ft.Control:
+            if vm:
+                return build_todo_row(tk)
+            row = drag_task(build_todo_row(tk), tk["id"], str(tk.get("title", "")), p, auto=todo_auto)
+            return drop_here(
+                row,
+                lambda tid, target=tk["id"]: drop_task(tid, target=target),
+                p,
+                side=lambda tid, target=tk["id"]: data_mgr.todo_drop_side(tid, target),
+                gap=6,
+                auto=todo_auto,
             )
 
         rows: List[ft.Control] = []
@@ -6283,25 +6469,29 @@ def main(page: ft.Page):
             if not state.get("todo_open_collapsed"):
                 if data_mgr.todo_folders:
                     for name, items in data_mgr.todo_folder_buckets(open_tasks):
-                        rows.append(folder_header(name, items))
+                        rows.append(drop_here(folder_header(name, items), lambda tid, n=name: drop_task(tid, folder=n), p, auto=todo_auto))
                         if name not in data_mgr.collapsed_todo_folders:
-                            rows.extend(build_todo_row(tk) for tk in items)
+                            rows.extend(movable_row(tk) for tk in items)
                 else:
-                    rows.extend(build_todo_row(tk) for tk in open_tasks)
+                    rows.extend(movable_row(tk) for tk in open_tasks)
             if done_tasks:
                 rows.append(section_header(t("todo_done_hdr", count=len(done_tasks)), "todo_done_collapsed"))
                 if not state.get("todo_done_collapsed"):
                     rows.extend(build_todo_row(tk) for tk in done_tasks)
 
+        todo_list = ft.ListView(controls=rows, spacing=6, expand=True)
+        todo_live["list"] = todo_list
         header_items: List[ft.Control] = [
             ft.Text(t("todo_tab"), size=fsc(14), weight=ft.FontWeight.BOLD, color=p["text"], expand=True),
         ]
         if pending > 0:
             header_items.append(make_pill(t("todo_pending", amount=fmt_money(pending)), p["badge_want_bg"], p["badge_want_fg"], font_size=11))
+        todo_head = ft.Row(header_items, vertical_alignment=ft.CrossAxisAlignment.CENTER)
+        todo_live["head"] = todo_head
         right_col = ft.Column(
             [
-                make_card(padding=ft.Padding(14, 10, 14, 10), content=ft.Row(header_items, vertical_alignment=ft.CrossAxisAlignment.CENTER)),
-                make_card(padding=10, expand=True, content=ft.ListView(controls=rows, spacing=6, expand=True)),
+                make_card(padding=ft.Padding(14, 10, 14, 10), content=todo_head),
+                make_card(padding=10, expand=True, content=todo_auto.wrap(todo_list)),
             ],
             spacing=8,
             expand=True,
@@ -6352,52 +6542,83 @@ def main(page: ft.Page):
                 ),
             )
 
-        def day_cell(d: Optional[date]) -> ft.Control:
+        bar_h = sc(17)
+
+        def _add_range(first: str, last: str):
+            # days picked by dragging: a new task over them (one day: an ordinary task on that day)
+            state["cal_selected"] = first
+            reset_todo_form(due=last, start=first if first != last else "")
+            state["cal_adding"] = True
+            render_active_tab(push=True)
+
+        days_pick = None if vm else DayRange(page, p, _add_range)
+
+        def day_cell(d: Optional[date], reserve: float, room: float) -> ft.Control:
+            """``reserve``: the space this week's bars take under the day number (chips go below it);
+            ``room``: the bar space of the busiest week, which sets the same height for every week."""
             if d is None:
-                return ft.Container(expand=True, height=sc(92))
+                return ft.Container(expand=True, height=sc(92) + room, margin=2)
             iso = d.isoformat()
-            tasks = by_date.get(iso, [])
+            tasks = [tk for tk in by_date.get(iso, []) if span_of(tk) is None]
             is_today = d == today
             is_sel = iso == sel_iso
             shown = tasks[:2]
+            # Chips and bars run to the cell's edge; only the day number is inset.
             body: List[ft.Control] = [
                 ft.Container(
-                    content=ft.Text(
-                        str(d.day),
-                        size=fsc(13),
-                        weight=ft.FontWeight.BOLD,
-                        color=contrast_text_for_bg(p["primary"]) if is_today else p["text"],
+                    padding=ft.Padding(4, 0, 0, 0),
+                    alignment=ft.Alignment.CENTER_LEFT,
+                    content=ft.Container(
+                        content=ft.Text(
+                            str(d.day),
+                            size=fsc(13),
+                            weight=ft.FontWeight.BOLD,
+                            color=contrast_text_for_bg(p["primary"]) if is_today else (weekend_text(p) if is_weekend(d) else p["text"]),
+                        ),
+                        bgcolor=p["primary"] if is_today else None,
+                        border_radius=6,
+                        padding=ft.Padding.symmetric(horizontal=6, vertical=1),
                     ),
-                    bgcolor=p["primary"] if is_today else None,
-                    border_radius=6,
-                    padding=ft.Padding.symmetric(horizontal=6, vertical=1),
                 )
             ]
+            if reserve:
+                body.append(ft.Container(height=reserve - 2))
             body.extend(chip(tk) for tk in shown)
             if len(tasks) > len(shown):
-                body.append(ft.Text(t("todo_cal_more", n=len(tasks) - len(shown)), size=fsc(10.5), color=p["text"]))
-            return ft.Container(
+                body.append(ft.Container(padding=ft.Padding(4, 0, 0, 0), content=ft.Text(t("todo_cal_more", n=len(tasks) - len(shown)), size=fsc(10.5), color=p["text"])))
+            cell = ft.Container(
                 expand=True,
-                height=sc(92),
-                bgcolor=with_alpha(p["primary"], 0.10) if is_sel else p["surface_alt"],
+                height=sc(92) + room,
+                margin=2,
+                bgcolor=with_alpha(p["primary"], 0.10) if is_sel else (weekend_fill(p, p["surface_alt"]) if is_weekend(d) else p["surface_alt"]),
                 border=ft.Border.all(2 if is_sel else 1, p["primary"] if is_sel else p["border"]),
                 border_radius=6,
-                padding=4,
+                padding=ft.Padding(0, 4, 0, 4),
                 ink=True,
                 on_click=lambda _e, i=iso: _select(i),
-                content=ft.Column(body, spacing=2, tight=True),
+                content=ft.Column(body, spacing=2, tight=True, horizontal_alignment=ft.CrossAxisAlignment.STRETCH),
             )
+            return days_pick.wrap(iso, cell) if days_pick else cell
 
         weeks = calendar.Calendar(firstweekday=0).monthdatescalendar(year, month)
         wd = SHORT_WEEKDAYS.get(lang, SHORT_WEEKDAYS["en"])
         grid: List[ft.Control] = [
             ft.Row(
-                [ft.Container(expand=True, alignment=ft.Alignment.CENTER, content=ft.Text(w, size=fsc(12.5), weight=ft.FontWeight.BOLD, color=p["text"])) for w in wd],
-                spacing=4,
+                [ft.Container(expand=True, alignment=ft.Alignment.CENTER, content=ft.Text(w, size=fsc(12.5), weight=ft.FontWeight.BOLD, color=weekend_text(p) if i >= 5 else p["text"])) for i, w in enumerate(wd)],
+                spacing=0,
             )
         ]
-        for week in weeks:
-            grid.append(ft.Row([day_cell(d if d.month == month else None) for d in week], spacing=4))
+        span_colors = color_indexes(data_mgr.todo_tasks, len(SPAN_COLORS))
+        # Bars stop at the month's edge. Every week gets the room of the busiest one, so the grid stays
+        # even (a week with more bars no longer makes its own row taller than the rest).
+        week_bars = [week_lanes(data_mgr.todo_tasks, week, 2, month=month) for week in weeks]
+        room = max((span_height(lanes, hidden, bar_h) for lanes, hidden in week_bars), default=0)
+        for week, (lanes, hidden) in zip(weeks, week_bars):
+            reserve = span_height(lanes, hidden, bar_h)
+            cells = ft.Row([day_cell(d if d.month == month else None, reserve, room) for d in week], spacing=0)
+            bars = span_overlay(lanes, hidden, p, today, top=sc(30), bar_h=bar_h, size=fsc(11),
+                                more=t("todo_cal_more", n=hidden), colors=span_colors)
+            grid.append(ft.Stack([cells, bars]) if bars else cells)
 
         nav = ft.Row(
             [
@@ -6425,9 +6646,19 @@ def main(page: ft.Page):
             if vm:
                 return
             reset_todo_form(due=sel_dt.isoformat())
-            tab_slots[IDX_TODO].content = None
-            tab_versions[IDX_TODO] = -1
-            switch_tab(IDX_TODO)
+            state["cal_adding"] = True
+            render_active_tab(push=True)
+
+        if state["cal_adding"] and not vm:
+            # adding a task: the form takes the panel's place until it is saved or cancelled
+            day_panel = ft.Container(
+                width=sc(360),
+                content=make_card(
+                    padding=14,
+                    content=ft.Column(build_todo_form(in_calendar=True), horizontal_alignment=ft.CrossAxisAlignment.STRETCH, spacing=8, scroll=ft.ScrollMode.AUTO),
+                ),
+            )
+            return ft.Row([cal_card, ft.Container(width=10), day_panel], spacing=0, expand=True, vertical_alignment=ft.CrossAxisAlignment.STRETCH)
 
         day_panel = ft.Container(
             width=sc(360),
@@ -6483,12 +6714,19 @@ def main(page: ft.Page):
             except Exception:
                 page.update()
 
+    def announce_new_period(old_m: str, new_m: str):
+        """Payday passed and a new period started by itself: ask whether the salary stayed the same."""
+        if salary_check.wanted(data_mgr):
+            salary_check.ask_after_rollover(page, pal(), t, data_mgr, old_m, new_m, render_all, fs=fsc)
+        else:
+            show_toast(t("dlg_new_month_title") + f": {old_m} → {new_m}", kind="info", duration_sec=5.0)
+
     def render_data_change():
         if data_mgr.rollover_notice:  # payday passed while the app was open
             old_m, new_m = data_mgr.rollover_notice
             data_mgr.rollover_notice = None
             render_all()
-            show_toast(t("dlg_new_month_title") + f": {old_m} → {new_m}", kind="info", duration_sec=5.0)
+            announce_new_period(old_m, new_m)
             return
         state["data_version"] += 1
         s = data_mgr.compute_summary()
@@ -6619,7 +6857,7 @@ def main(page: ft.Page):
     if data_mgr.rollover_notice:
         old_m, new_m = data_mgr.rollover_notice
         data_mgr.rollover_notice = None
-        show_toast(t("dlg_new_month_title") + f": {old_m} → {new_m}", kind="info", duration_sec=5.0)
+        announce_new_period(old_m, new_m)
 
 
 if __name__ == "__main__":

@@ -148,17 +148,35 @@ def several(page: ft.Page) -> bool:
 
 
 def bar_button(
-    page: ft.Page, p: Dict[str, str], t: Translate, *, color: str, size: Optional[float] = None,
-    style: Optional[ft.ButtonStyle] = None,
-) -> Optional[ft.IconButton]:
-    """Top-bar shortcut, only once there is someone to switch to."""
+    page: ft.Page, p: Dict[str, str], t: Translate, *, color: str, size: float = 20, font: float = 12.5,
+    name_width: float = 160,
+) -> Optional[ft.Control]:
+    """Top-bar shortcut, only once there is someone to switch to: the icon and whose data is open.
+    A long name is cut short at ``name_width`` pixels."""
     if not several(page):
         return None
     data = profiles.load(page._budget_root)
     current = next(u for u in data["users"] if u["id"] == data["active"])
-    return ft.IconButton(
-        icon=ft.Icons.PEOPLE_OUTLINE, icon_color=color, icon_size=size, style=style,
-        tooltip=f"{t('users_section')}\n{_name(t, current)}",
+    name = _name(t, current)
+    return ft.Container(
+        content=ft.Row(
+            [
+                ft.Icon(ft.Icons.PEOPLE_OUTLINE, color=color, size=size),
+                ft.Text(
+                    name, size=font, weight=ft.FontWeight.W_600, color=color, no_wrap=True, max_lines=1,
+                    overflow=ft.TextOverflow.ELLIPSIS,
+                    # about the name's own width, so a short name leaves no gap; never wider than name_width
+                    width=min(name_width, len(name) * font * 0.56 + 4),
+                ),
+            ],
+            spacing=5,
+            tight=True,
+            vertical_alignment=ft.CrossAxisAlignment.CENTER,
+        ),
+        padding=ft.Padding(6, 4, 8, 4),
+        border_radius=6,
+        ink=True,
+        tooltip=f"{t('users_section')}\n{name}",
         on_click=lambda _e: open_switcher(page, p, t),
     )
 

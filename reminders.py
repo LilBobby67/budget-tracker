@@ -87,8 +87,8 @@ def task_moment(task: Dict[str, Any]) -> Optional[Tuple[date, Optional[time]]]:
             return day, time.fromisoformat(str(task.get("notify_time") or ""))
         except ValueError:
             return day, None
-    due = parse_iso_date(str(task.get("due_date") or ""))
-    return None if due is None else (due, None)
+    first = parse_iso_date(str(task.get("start_date") or "")) or parse_iso_date(str(task.get("due_date") or ""))
+    return None if first is None else (first, None)
 
 
 def task_body(data_mgr: Any, task: Dict[str, Any]) -> str:
@@ -229,7 +229,6 @@ def sync(page: ft.Page, data_mgr: Any, t: Callable[..., str]) -> None:
             exact = await service.can_schedule_exact_alarms()
             mode = (fn.AndroidScheduleMode.EXACT_ALLOW_WHILE_IDLE if exact
                     else fn.AndroidScheduleMode.INEXACT_ALLOW_WHILE_IDLE)
-            failed = None
             for number, (when, title, body) in enumerate(wanted, start=1):
                 # Big text, so a long note can be read by pulling the notification open.
                 # The phone refuses that style without text, so a bare task goes without it.
@@ -238,48 +237,12 @@ def sync(page: ft.Page, data_mgr: Any, t: Callable[..., str]) -> None:
                 try:
                     await service.schedule(
                         number, when=when, title=title, body=body or None, options=options, schedule_mode=mode)
-                except Exception as err:  # one refused reminder must not cost the others
-                    failed = err
-            if failed:
-                raise failed
-            page._budget_notify_error = ""
-        except Exception as err:
+                except Exception:  # one refused reminder must not cost the others
+                    page._budget_reminder_state = None  # try again at the next change
+        except Exception:
             page._budget_reminder_state = None  # try again at the next change
-            page._budget_notify_error = f"{type(err).__name__}: {err}"  # shown by the test button
 
     page.run_task(replace)
-
-
-async def test_notification(page: ft.Page) -> str:
-    """Try each step on the phone and report what it answered, so a failure is not silent."""
-    lines: List[str] = []
-
-    async def step(label: str, action) -> None:
-        try:
-            result = await action()
-            lines.append(f"{label}: {'OK' if result is None else result}")
-        except Exception as err:
-            lines.append(f"{label}: {type(err).__name__}: {err}")
-
-    try:
-        service = _service(page)
-    except Exception as err:
-        return f"{type(err).__name__}: {err}"
-
-    async def pending() -> int:
-        return len(await service.get_pending())
-
-    await step("Permission", service.request_permissions)
-    await step("Enabled", service.are_notifications_enabled)
-    await step("Exact alarms", service.can_schedule_exact_alarms)
-    await step("Show now", lambda: service.show(901, title="Budget Tracker", body="Test: now"))
-    await step("In 1 minute", lambda: service.schedule(
-        902, when=timedelta(minutes=1), title="Budget Tracker", body="Test: 1 minute"))
-    await step("Waiting on phone", pending)
-    lines.append(f"Phone clock in app: {datetime.now():%H:%M}")
-    if getattr(page, "_budget_notify_error", ""):
-        lines.append(f"Last sync: {page._budget_notify_error}")
-    return "\n".join(lines)
 
 
 def startup(page: ft.Page, data_mgr: Any, t: Callable[..., str], toast: Callable) -> None:
@@ -332,18 +295,6 @@ def build_reminder_section(
         )
         picker.control.width = fs(160)
         extra.append(picker.control)
-
-    if mobile:
-        report = ft.Text("", size=fs(11), selectable=True)
-
-        async def test(_e) -> None:
-            report.value = "…"
-            report.update()
-            report.value = await test_notification(page) if _can_notify(page) else t("rem_test_phone_only")
-            report.update()
-
-        extra.append(ft.OutlinedButton(content=ft.Text(t("rem_test"), size=fs(11.5)), on_click=test))
-        extra.append(report)
 
     return ft.Column(
         [

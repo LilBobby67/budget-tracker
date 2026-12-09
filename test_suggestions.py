@@ -142,4 +142,4 @@ def test_a_task_without_a_note_does_not_block_the_notifications(tmp_path, monkey
     page = Page()
     reminders.sync(page, mgr, lambda key, **kw: key)
     assert sent == ["T2", "T3"]
-    assert page._budget_notify_error == ""
+    assert page._budget_reminder_state is not None  # nothing left to retry
