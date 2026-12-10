@@ -226,3 +226,46 @@ def test_phone_recurring_list_survives_a_refresh_in_place(storage_dir, monkeypat
     sync_button = next(c for c in walk(before) if isinstance(c, ft.FilledTonalButton))
     sync_button.on_click(None)
     assert bills() is before
+
+
+def test_phone_income_and_period_open_inside_the_settings_panel(storage_dir):
+    page = fake_page()
+    flet_app.main(page)
+    gear = next(c for c in walk([page.controls, page.appbar])
+                if "open_settings_sheet" in getattr(getattr(getattr(c, "on_click", None), "__code__", None), "co_names", ())
+                + getattr(getattr(getattr(c, "on_click", None), "__code__", None), "co_freevars", ()))
+    gear.on_click(None)
+    panel = page.dialogs[-1]
+
+    def press(title):
+        # the innermost clickable thing carrying this text
+        hits = [c for c in walk(panel) if getattr(c, "on_click", None) and title in texts(c)]
+        hits[-1].on_click(None)
+
+    for title in ("Budget Period (Payday)", "Income & Work Hours"):
+        press(title)
+        assert page.dialogs == [panel]  # nothing new slid up
+        if title == "Income & Work Hours":
+            press("Save Income & Hours")
+        else:
+            next(c for c in walk(panel) if isinstance(c, ft.IconButton) and c.icon == ft.Icons.ARROW_BACK_ROUNDED).on_click(None)
+        assert panel in page.dialogs and "Language & currency" in texts(panel)  # back on the list
+
+
+def test_desktop_settings_keep_their_captions_when_revisited(storage_dir, monkeypatch):
+    monkeypatch.setattr(ft.BaseControl, "update", lambda self: None)  # no real page behind the controls
+    page = fake_page()
+    budget_desktop_ui.main(page)
+    gear = next(c for c in walk([page.controls, page.appbar])
+                if "open_settings_dialog" in getattr(getattr(getattr(c, "on_click", None), "__code__", None), "co_names", ())
+                + getattr(getattr(getattr(c, "on_click", None), "__code__", None), "co_freevars", ()))
+    gear.on_click(None)
+    dialog = page.dialogs[-1]
+
+    def visit(title):
+        next(c for c in walk(dialog) if getattr(c, "on_click", None) and title in texts(c)).on_click(None)
+        return texts(dialog)
+
+    for _ in range(3):
+        assert {"Main currency", "Language"} <= set(visit("General"))
+        assert {"Net salary (€)", "Payday (day of month)"} <= set(visit("Budget"))

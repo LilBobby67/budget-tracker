@@ -1,6 +1,6 @@
 # Continuing work on another PC
 
-State as of 2026-12-10: `main` is the working branch and v2.6.0 is the latest tag. Older `feature/*`,
+State as of 2026-12-10: `main` is the working branch and v2.6.1 is the latest tag. Older `feature/*`,
 `fix/*` and `ui/*` branches are finished work.
 
 ## Setup
@@ -26,6 +26,15 @@ release. Keep your own safe copy of the keys; never put them in this folder.
 
 ## Open items
 
+Ideas not built yet are in [IDEAS.md](IDEAS.md).
+
+- **v2.6.1** (remembered tab, new settings screens) has only been checked in the demos. Not yet tried on a real
+  phone: swiping the settings panel closed (its handle is now drawn by the app), and the new Income and Budget
+  period settings pages.
+- Estonian and Russian wording of the newer features has not been checked by a speaker.
+- Password-reset e-mails still name the sender "Budget Tracker". Change the sender name in Supabase first, then
+  the `sync_forgot_sender` text.
+- Emoji pickers have not been checked on a real phone.
 - **Food / calorie module** is released with v2.6.0, together with the rename to Life Tracker (visible name
   only: package id, file names and data folders keep the old name). Its data syncs with the budget. Camera
   scanning, barcode and online food search are left out; input is mainly on the phone. Food reminders,

@@ -2,12 +2,18 @@
 
 from __future__ import annotations
 
+import os
+
+import json
+
 import asyncio
 import re
 from datetime import date, time
 from typing import Callable, Dict, Optional
 
 import flet as ft
+
+from storage import write_atomic
 
 from budget_data_manager import contrast_text_for_bg
 from charts import blend_hex_colors, with_alpha
@@ -1025,6 +1031,35 @@ class SubtaskEditor:
     def _refresh(self) -> None:
         self._fill(restyle=True)
         self.control.update()
+
+
+def settings_panel(p: Dict[str, str], controls: list, title: str = "", size: float = 13) -> ft.Container:
+    """One framed group on a settings screen."""
+    if title:
+        controls = [ft.Text(title, size=size, weight=ft.FontWeight.BOLD, color=p["text"]), *controls]
+    return ft.Container(
+        content=ft.Column(controls, spacing=10, tight=True, horizontal_alignment=ft.CrossAxisAlignment.STRETCH),
+        bgcolor=p["surface_alt"], border=ft.Border.all(1, p["border"]), border_radius=12, padding=14,
+    )
+
+
+PLACE_FILE = "last_view.json"  # the tab that was open, per profile and per device (never synced)
+
+
+def load_place(base_dir: str) -> dict:
+    try:
+        with open(os.path.join(base_dir, PLACE_FILE), "r", encoding="utf-8") as f:
+            place = json.load(f)
+        return place if isinstance(place, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def save_place(base_dir: str, place: dict) -> None:
+    try:
+        write_atomic(os.path.join(base_dir, PLACE_FILE), json.dumps(place))
+    except OSError:
+        pass  # only a convenience: never in the way of switching tabs
 
 
 def keep_scroll(shown, fresh) -> bool:

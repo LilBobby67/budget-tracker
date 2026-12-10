@@ -25,9 +25,10 @@ import salary_check
 import sync_engine
 import sync_ui
 import users_ui
+from app_version import APP_VERSION
 from data_ui import attach, build_backup_section, convert_foreign
 from nutrition_data import Nutrition
-from nutrition_ui import build_food_toggle, build_food_view, open_add_food
+from nutrition_ui import build_food_view, open_add_food
 from category_ui import build_category_legend
 from storage import parse_amount
 from purchases_ui import build_purchases_card
@@ -35,6 +36,9 @@ from ui_kit import (
     keep_scroll,
     SubtaskEditor,
     subtask_list,
+    settings_panel,
+    load_place,
+    save_place,
     link_dialog,
     SPAN_COLORS,
     AutoScroll,
@@ -489,6 +493,16 @@ def main(page: ft.Page):
     selected_todo_tab = "list"  # "list" or "calendar" inside the To-Do section
     selected_food_tab = "today"  # "today", "library", "progress" or "body" inside the Food section
     food = Nutrition(data_mgr.base_dir)
+    # open where the app was closed
+    place = load_place(data_mgr.base_dir)
+    if place.get("section") in ("finance", "todo", "food"):
+        selected_section = place["section"]
+    if place.get("tab") in range(5):
+        selected_tab_index = place["tab"]
+    if place.get("todo") in ("list", "calendar"):
+        selected_todo_tab = place["todo"]
+    if place.get("food") in ("today", "library", "progress", "body"):
+        selected_food_tab = place["food"]
     search_query = ""
     filter_type = "All"
     filter_necessity = "All Needs/Wants"
@@ -639,7 +653,22 @@ def main(page: ft.Page):
         page.overlay.append(sb)
         page.update()
 
-    def open_sheet(body: ft.Control, max_height: Optional[int] = None):
+    def themed_frame(container: ft.Container, body: ft.Control) -> None:
+        """Handle and frame drawn by us: Flutter keeps the colours a sheet opened with, these follow the theme."""
+        p = pal()
+        body.expand, body.expand_loose = True, True  # still scrolls under the handle
+        handle = ft.Container(
+            content=ft.Container(width=36, height=4, border_radius=2, bgcolor=p["muted"]),
+            alignment=ft.Alignment.CENTER, padding=ft.Padding(0, 12, 0, 16),
+        )
+        container.content = ft.Column(
+            [handle, body], spacing=0, tight=True, horizontal_alignment=ft.CrossAxisAlignment.STRETCH,
+        )
+        container.bgcolor = p["surface"]
+        container.border = ft.Border.all(1, p["border"])
+        container.border_radius = ft.BorderRadius.only(top_left=18, top_right=18)
+
+    def open_sheet(body: ft.Control, max_height: Optional[int] = None, live_theme: bool = False):
         """Open a clean native mobile BottomSheet with safe area & keyboard avoidance."""
         p = pal()
         container = ft.Container(
@@ -657,6 +686,12 @@ def main(page: ft.Page):
             use_safe_area=True,
             maintain_bottom_view_insets_padding=True,
         )
+        if live_theme:
+            sheet.bgcolor, sheet.elevation = ft.Colors.TRANSPARENT, 0
+            sheet.shape = ft.RoundedRectangleBorder(radius=0)
+            sheet.show_drag_handle, sheet.draggable = False, True
+            container.padding = ft.Padding(18, 0, 18, 22)
+            themed_frame(container, container.content)
         page.show_dialog(sheet)
         return sheet, container
 
@@ -1251,7 +1286,15 @@ def main(page: ft.Page):
             search_debounce_state["timer"] = None
         search_debounce_state["gen"] = search_debounce_state.get("gen", 0) + 1
 
+    def remember_place():
+        now = {"section": selected_section, "tab": selected_tab_index, "todo": selected_todo_tab, "food": selected_food_tab}
+        if now != place:
+            place.clear()
+            place.update(now)
+            save_place(data_mgr.base_dir, now)
+
     def render_active_tab(force: bool = True):
+        remember_place()  # every tab switch comes through here
         key = (6 if selected_todo_tab == "calendar" else 5) if selected_section == "todo" else selected_tab_index
         if selected_section == "food":
             key = 7 + ("today", "library", "progress", "body").index(selected_food_tab)
@@ -2459,9 +2502,11 @@ def main(page: ft.Page):
         open_sheet(ft.Column(items, scroll=ft.ScrollMode.ADAPTIVE, spacing=8, tight=True))
 
     def open_income_sheet():
-        """Focused, super-easy Income & Work Hours setup sheet."""
-        if data_mgr.view_mode:
-            return
+        if not data_mgr.view_mode:
+            open_settings_sheet("income")
+
+    def build_income_form(saved: Callable[[], None], autofocus: bool) -> List[ft.Control]:
+        """Income & work hours, a page of the settings panel."""
         p = pal()
         cur = data_mgr.currency
         selected_mode = [data_mgr.work_hours_mode]
@@ -2480,7 +2525,7 @@ def main(page: ft.Page):
             value=f"{data_mgr.default_salary:.2f}" if data_mgr.default_salary > 0 else "",
             helper=t("hint_salary_default"),
             keyboard_type=ft.KeyboardType.NUMBER,
-            autofocus=True,
+            autofocus=autofocus,
         )
         # this period alone (a bonus, a cut), in a popup: the default above stays for the periods to come
         period_btn = salary_check.period_button(page, p, t, data_mgr, refresh_all)
@@ -2626,37 +2671,29 @@ def main(page: ft.Page):
                     page.update()
                     return
 
-            page.pop_dialog()
+            saved()
             changed = sv if sv is not None else data_mgr.default_salary
             show_toast(t("toast_salary_set", cur=cur, amount=f"{changed:,.2f}"), kind="ok")
             refresh_all()
 
-        open_sheet(
-            ft.Column(
-                [
-                    heading(ft.Icons.PAYMENTS_OUTLINED, ft.Text(t("settings_sec_income"), size=18, weight=ft.FontWeight.BOLD, color=p["text"])),
-                    salary_in,
-                    *([period_btn] if period_btn else []),
-                    ft.Text(t("lbl_work_hours"), size=12, weight=ft.FontWeight.W_600, color=p["muted"]),
-                    mode_toggle,
-                    auto_hours_card,
-                    hours_in,
-                    want_in,
-                    ft.Container(height=4),
-                    ft.FilledButton(
-                        content=ft.Text(t("settings_btn_save_income"), size=14, weight=ft.FontWeight.W_600),
-                        bgcolor=p["primary"],
-                        color=contrast_text_for_bg(p["primary"]),
-                        height=46,
-                        width=400,
-                        on_click=save,
-                    ),
-                ],
-                spacing=10,
-                tight=True,
-                horizontal_alignment=ft.CrossAxisAlignment.STRETCH,
-            )
-        )
+        return [
+            salary_in,
+            *([period_btn] if period_btn else []),
+            ft.Text(t("lbl_work_hours"), size=12, weight=ft.FontWeight.W_600, color=p["muted"]),
+            mode_toggle,
+            auto_hours_card,
+            hours_in,
+            want_in,
+            ft.Container(height=4),
+            ft.FilledButton(
+                content=ft.Text(t("settings_btn_save_income"), size=14, weight=ft.FontWeight.W_600),
+                bgcolor=p["primary"],
+                color=contrast_text_for_bg(p["primary"]),
+                height=46,
+                width=400,
+                on_click=save,
+            ),
+        ]
 
     def open_extra_income_sheet(edit_item: Optional[Dict[str, Any]] = None):
         """Quick bottom sheet to add, edit, or delete period Additional / Side Income."""
@@ -2807,9 +2844,11 @@ def main(page: ft.Page):
         )
 
     def open_period_sheet():
-        """Budget Period & Payday settings sheet (salary day 1–31 + Early Payday rollover)."""
-        if data_mgr.view_mode:
-            return
+        if not data_mgr.view_mode:
+            open_settings_sheet("period")
+
+    def build_period_form(moved: Callable[[], None]) -> List[ft.Control]:
+        """Salary day (1–31) and early payday, a page of the settings panel."""
         p = pal()
         lang = data_mgr.language
 
@@ -2846,6 +2885,7 @@ def main(page: ft.Page):
         salary_day_dd = ft.Dropdown(
             label=t("lbl_salary_day"),
             value=str(data_mgr.salary_day),
+            expand=True,
             options=[ft.DropdownOption(key=str(d), text=_day_opt_text(d)) for d in range(1, 32)],
             on_select=on_salary_day_select,
         )
@@ -2866,7 +2906,7 @@ def main(page: ft.Page):
         )
 
         early_in = make_date_field(
-            label=t("period_early_hdr"),
+            label=t("sav_lbl_date"),
             placeholder=t("ph_date"),
             value=date.today().isoformat(),
         )
@@ -2919,6 +2959,7 @@ def main(page: ft.Page):
                 ok2, res = data_mgr.trigger_early_payday(raw_dt)
                 if ok2 and isinstance(res, tuple):
                     salary_check.apply(data_mgr, salary_answer)
+                    moved()  # before the message, which would otherwise be what gets closed
                     old_r, new_r = res
                     if not old_r:
                         toast_txt = t("toast_early_payday_initial_done", new=new_r)
@@ -2935,17 +2976,12 @@ def main(page: ft.Page):
                     show_toast(str(res), kind="warn")
                 refresh_all()
 
-            def do_cancel(e2):
-                page.pop_dialog()
-                open_period_sheet()
-
-            page.pop_dialog()
             dlg = ft.AlertDialog(
                 title=heading(ft.Icons.PAYMENTS_OUTLINED, ft.Text(t("dlg_early_confirm_title"), color=p["text"])), scrollable=True,
                 bgcolor=p["surface"],
                 content=ft.Column([ft.Text(msg, color=p["text"], size=13), *([ask] if ask else [])], spacing=14, tight=True),
                 actions=[
-                    ft.TextButton(content=ft.Text(t("mc_btn_cancel")), on_click=do_cancel),
+                    ft.TextButton(content=ft.Text(t("mc_btn_cancel")), on_click=lambda _e: page.pop_dialog()),
                     ft.FilledButton(
                         content=ft.Text(t("period_early_btn")),
                         bgcolor=p["primary"],
@@ -2956,30 +2992,21 @@ def main(page: ft.Page):
             )
             page.show_dialog(dlg)
 
-        open_sheet(
-            ft.Column(
-                [
-                    heading(ft.Icons.CALENDAR_MONTH_OUTLINED, ft.Text(t("period_sec_title"), size=18, weight=ft.FontWeight.BOLD, color=p["text"])),
-                    salary_day_dd,
-                    period_info_card,
-                    ft.Divider(height=10, color=p["border"]),
-                    ft.Text(t("period_early_hdr"), size=14, weight=ft.FontWeight.BOLD, color=p["text"]),
-                    ft.Text(t("period_early_hint"), size=12, color=p["muted"]),
-                    early_in.control,
-                    ft.FilledTonalButton(
-                        content=ft.Text(t("period_early_btn"), size=14, weight=ft.FontWeight.W_600),
-                        icon=ft.Icons.FAST_FORWARD_ROUNDED,
-                        height=44,
-                        width=400,
-                        on_click=on_early_click,
-                    ),
-                ],
-                scroll=ft.ScrollMode.ADAPTIVE,
-                spacing=10,
-                tight=True,
-                horizontal_alignment=ft.CrossAxisAlignment.STRETCH,
-            )
-        )
+        return [
+            ft.Row([salary_day_dd]),
+            period_info_card,
+            ft.Divider(height=10, color=p["border"]),
+            ft.Text(t("period_early_hdr"), size=14, weight=ft.FontWeight.BOLD, color=p["text"]),
+            ft.Text(t("period_early_hint"), size=12, color=p["muted"]),
+            early_in.control,
+            ft.FilledTonalButton(
+                content=ft.Text(t("period_early_btn"), size=14, weight=ft.FontWeight.W_600),
+                icon=ft.Icons.FAST_FORWARD_ROUNDED,
+                height=44,
+                width=400,
+                on_click=on_early_click,
+            ),
+        ]
 
     # -----------------------------------------------------------------------
     # Tab 0: Home / Transactions (Clean 3-Zone Mobile Layout)
@@ -7051,8 +7078,11 @@ def main(page: ft.Page):
 
     # --- Settings Bottom Sheet (Responsive, Zero Cramped Fixed Box) ---
 
-    def open_settings_sheet():
+    def open_settings_sheet(start: str = ""):
         sheet_ref: List[Any] = [None, None]
+        # "" is the list of settings, otherwise the open subpage. direct: opened straight on a page by a shortcut
+        # elsewhere in the app, so finishing there closes the panel instead of going back to the list
+        at = {"page": start, "direct": bool(start)}
 
         def refresh_settings_in_place():
             cancel_search_debounce()
@@ -7060,13 +7090,21 @@ def main(page: ft.Page):
             apply_page_theme()
             update_chrome()
             render_active_tab(force=True)
-            p_new = pal()
-            sh, cont = sheet_ref[0], sheet_ref[1]
-            if sh is not None and cont is not None:
-                sh.bgcolor = p_new["surface"]
-                cont.bgcolor = p_new["surface"]
-                cont.content = scale_control_tree(build_settings_body())
+            cont = sheet_ref[1]
+            if cont is not None:
+                themed_frame(cont, scale_control_tree(build_settings_body()))
             page.update()
+
+        def go(name: str) -> None:
+            at["page"], at["direct"] = name, False
+            themed_frame(sheet_ref[1], scale_control_tree(build_settings_body()))
+            page.update()
+
+        def finish(back_to: str) -> None:
+            if at["direct"]:
+                page.pop_dialog()
+            else:
+                go(back_to)
 
         def apply_ui_scale(new_val: float, toast: bool = False):
             target = normalize_ui_scale(new_val)
@@ -7240,85 +7278,117 @@ def main(page: ft.Page):
                     )
                 )
 
-            return ft.Column(
-                [
-                    heading(ft.Icons.SETTINGS_OUTLINED, ft.Text(t("settings_title"), size=19, weight=ft.FontWeight.BOLD, color=p["text"])),
-                    make_card(
-                        padding=14,
-                        radius=12,
-                        bgcolor=p["surface_alt"],
-                        on_click=None if data_mgr.view_mode else (lambda e: (page.pop_dialog(), open_income_sheet())),
-                        content=ft.Row(
-                            [
-                                ft.Column(
-                                    [
-                                        ft.Text(t("settings_sec_income"), size=14, weight=ft.FontWeight.BOLD, color=p["text"]),
-                                        ft.Text(
-                                            f"{fmt_money(data_mgr.salary, 0)} • {format_hours(data_mgr.work_hours_per_month)}h/mo ({t('wh_mode_auto') if data_mgr.work_hours_mode == 'auto' else t('wh_mode_manual')})"
-                                            + (f" • {t('kpi_want_title')}: {fmt_money(data_mgr.want_limit, 0)}" if data_mgr.want_limit > 0 else ""),
-                                            size=12,
-                                            color=p["muted"],
-                                        ),
-                                    ],
-                                    expand=True,
-                                    spacing=2,
-                                ),
-                                ft.Icon(ft.Icons.CHEVRON_RIGHT_ROUNDED, color=p["muted"]),
-                            ],
-                            alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
-                        ),
+            view_only = data_mgr.view_mode
+
+            def row(icon: str, title: str, summary: str, on_click, trailing: Optional[ft.Control] = None) -> ft.Control:
+                words: List[ft.Control] = [ft.Text(title, size=14, weight=ft.FontWeight.W_600, color=p["text"])]
+                if summary:
+                    words.append(ft.Text(summary, size=12, color=p["muted"], max_lines=2, overflow=ft.TextOverflow.ELLIPSIS))
+                return ft.Container(
+                    ink=on_click is not None, on_click=on_click, padding=ft.Padding(14, 11, 12, 11),
+                    content=ft.Row(
+                        [
+                            ft.Container(
+                                content=ft.Icon(icon, size=19, color=p["primary"]), width=36, height=36, border_radius=10,
+                                bgcolor=ft.Colors.with_opacity(0.14, p["primary"]), alignment=ft.Alignment.CENTER,
+                            ),
+                            ft.Column(words, spacing=1, expand=True, tight=True),
+                            trailing or ft.Icon(ft.Icons.CHEVRON_RIGHT_ROUNDED, color=p["muted"]),
+                        ],
+                        spacing=12,
                     ),
-                    make_card(
-                        padding=14,
-                        radius=12,
-                        bgcolor=p["surface_alt"],
-                        on_click=None if data_mgr.view_mode else (lambda e: (page.pop_dialog(), open_period_sheet())),
-                        content=ft.Row(
-                            [
-                                ft.Column(
-                                    [
-                                        ft.Text(t("period_sec_title"), size=14, weight=ft.FontWeight.BOLD, color=p["text"]),
-                                        ft.Text(
-                                            f"{t('period_summary_tag', day=data_mgr.salary_day)} • {data_mgr.format_period(compact=True)}",
-                                            size=12,
-                                            color=p["muted"],
-                                        ),
-                                    ],
-                                    expand=True,
-                                    spacing=2,
-                                ),
-                                ft.Icon(ft.Icons.CHEVRON_RIGHT_ROUNDED, color=p["muted"]),
-                            ],
-                            alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
-                        ),
+                )
+
+            def group(label: str, rows: List[ft.Control]) -> List[ft.Control]:
+                lined: List[ft.Control] = []
+                for item in rows:
+                    if lined:
+                        lined.append(ft.Divider(height=1, color=p["border"]))
+                    lined.append(item)
+                return [
+                    ft.Text(label, size=12, weight=ft.FontWeight.BOLD, color=p["primary"]),
+                    ft.Container(
+                        content=ft.Column(lined, spacing=0, tight=True, horizontal_alignment=ft.CrossAxisAlignment.STRETCH),
+                        bgcolor=p["surface_alt"], border=ft.Border.all(1, p["border"]), border_radius=14,
+                        clip_behavior=ft.ClipBehavior.ANTI_ALIAS,
                     ),
-                    ft.Text(t("settings_sec_prefs"), size=13, weight=ft.FontWeight.BOLD, color=p["primary"]),
-                    ft.Dropdown(label=t("settings_lbl_currency"), value=data_mgr.currency, disabled=data_mgr.has_financial_records(), options=[ft.DropdownOption(key=c, text=c) for c in CURRENCIES], on_select=on_curr),
-                    ft.Dropdown(label=t("settings_lbl_lang"), value=data_mgr.language, options=[ft.DropdownOption(key=code, text=label) for code, label in LANGUAGE_LABELS.items()], on_select=on_lang),
-                    scale_card,
-                    ft.Divider(height=10, color=p["border"]),
-                    ft.Text(t("settings_sec_theme"), size=13, weight=ft.FontWeight.BOLD, color=p["primary"]),
-                    ft.ResponsiveRow(swatch_tiles, spacing=8, run_spacing=8),
-                    ft.Divider(height=10, color=p["border"]),
-                    build_food_toggle(food, t, refresh_settings_in_place),
-                    ft.Divider(height=10, color=p["border"]),
-                    reminders.build_reminder_section(page, data_mgr, t, mobile=True, p=p),
-                    ft.Divider(height=10, color=p["border"]),
-                    users_ui.build_users_section(page, p, t, mobile=True),
-                    ft.Divider(height=10, color=p["border"]),
-                    sync_ui.build_sync_section(page, p, t, mobile=True),
-                    ft.Divider(height=10, color=p["border"]),
-                    build_backup_section(page, data_mgr, t, refresh_all, mobile=True),
-                    ft.Divider(height=10, color=p["border"]),
-                    build_update_section(page, p, t, mobile=True),
-                ],
-                scroll=ft.ScrollMode.ADAPTIVE,
-                spacing=10,
-                tight=True,
-                horizontal_alignment=ft.CrossAxisAlignment.STRETCH,
+                ]
+
+            def panel(controls: List[ft.Control], title: str = "") -> ft.Control:
+                return settings_panel(p, controls, title)
+
+            def column(controls: List[ft.Control]) -> ft.Control:
+                return ft.Column(
+                    controls, scroll=ft.ScrollMode.ADAPTIVE, spacing=10, tight=True,
+                    horizontal_alignment=ft.CrossAxisAlignment.STRETCH,
+                )
+
+            language = LANGUAGE_LABELS.get(data_mgr.language, data_mgr.language)
+            look = f"{t(COLOR_THEMES[data_mgr.color_theme]['label_key'])} · {tr_theme(lang, cur_mode)} · {int(round(data_mgr.ui_scale * 100))}%"
+
+            subpages = {
+                "income": (t("settings_sec_income"), lambda: [panel(
+                    build_income_form(lambda: finish(""), at["direct"]), t("settings_sec_income"))]),
+                "period": (t("period_sec_title"), lambda: [panel(
+                    build_period_form(lambda: finish("period")), t("period_sec_title"))]),
+                "general": (t("settings_sec_language"), lambda: [panel([
+                    ft.Row([ft.Dropdown(expand=True, label=t("settings_lbl_currency"), value=data_mgr.currency, disabled=data_mgr.has_financial_records(), options=[ft.DropdownOption(key=c, text=c) for c in CURRENCIES], on_select=on_curr)]),
+                    ft.Row([ft.Dropdown(expand=True, label=t("settings_lbl_lang"), value=data_mgr.language, options=[ft.DropdownOption(key=code, text=label) for code, label in LANGUAGE_LABELS.items()], on_select=on_lang)]),
+                ], t("settings_sec_language"))]),
+                "look": (t("settings_cat_look"), lambda: [scale_card, panel([ft.ResponsiveRow(swatch_tiles, spacing=8, run_spacing=8)], t("settings_sec_theme"))]),
+                "reminders": (t("rem_title"), lambda: [panel([reminders.build_reminder_section(page, data_mgr, t, mobile=True, p=p)])]),
+                "users": (t("users_section"), lambda: [panel([users_ui.build_users_section(page, p, t, mobile=True)])]),
+                "sync": (t("sync_section"), lambda: [panel([sync_ui.build_sync_section(page, p, t, mobile=True)])]),
+                "backup": (t("data_section"), lambda: [panel([build_backup_section(page, data_mgr, t, refresh_all, mobile=True)])]),
+                "updates": (t("settings_cat_updates"), lambda: [panel([build_update_section(page, p, t, mobile=True)])]),
+            }
+            if at["page"] in subpages:
+                _title, make = subpages[at["page"]]  # each box inside carries its own name
+                back = ft.IconButton(icon=ft.Icons.ARROW_BACK_ROUNDED, icon_color=p["text"], on_click=lambda e: go(""))
+                header = ft.Row([back, ft.Text(t("settings_title"), size=18, weight=ft.FontWeight.BOLD, color=p["text"], expand=True)], spacing=4)
+                return column([header, *make()])
+
+            controller = getattr(page, "_budget_sync", None)
+            account = controller.engine.account if controller else None
+            users = profiles.load(page._budget_root) if getattr(page, "_budget_root", None) else None
+            user = next((u for u in users["users"] if u["id"] == users["active"]), None) if users else None
+            income = (
+                f"{fmt_money(data_mgr.salary, 0)} • {format_hours(data_mgr.work_hours_per_month)}h"
+                + (f" • {t('settings_want_limit')}: {fmt_money(data_mgr.want_limit, 0)}" if data_mgr.want_limit > 0 else "")
             )
 
-        sh, cont = open_sheet(build_settings_body())
+            def open_row(name: str, icon: str, summary: str = "") -> ft.Control:
+                return row(icon, subpages[name][0], summary, lambda e: go(name))
+
+            def food_switched(e):
+                food.set_enabled(bool(e.control.value))
+                refresh_settings_in_place()
+
+            return column([
+                heading(ft.Icons.SETTINGS_OUTLINED, ft.Text(t("settings_title"), size=19, weight=ft.FontWeight.BOLD, color=p["text"])),
+                *group(t("settings_cat_budget"), [
+                    row(ft.Icons.PAYMENTS_OUTLINED, t("settings_sec_income"), income,
+                        None if view_only else (lambda e: go("income"))),
+                    row(ft.Icons.EVENT_REPEAT_ROUNDED, t("period_sec_title"),
+                        f"{t('period_summary_tag', day=data_mgr.salary_day)} • {data_mgr.format_period(compact=True)}",
+                        None if view_only else (lambda e: go("period"))),
+                ]),
+                *group(t("settings_cat_app"), [
+                    open_row("general", ft.Icons.LANGUAGE_ROUNDED, f"{language} • {data_mgr.currency}"),
+                    open_row("look", ft.Icons.PALETTE_OUTLINED, look),
+                    row(ft.Icons.RESTAURANT_ROUNDED, t("food_section"), t("food_enable"), None,
+                        ft.Switch(value=food.enabled, on_change=food_switched)),
+                    open_row("reminders", ft.Icons.NOTIFICATIONS_OUTLINED, t("settings_on" if data_mgr.reminders_on else "settings_off")),
+                ]),
+                *group(t("settings_cat_data"), [
+                    open_row("users", ft.Icons.PEOPLE_OUTLINE_ROUNDED, users_ui._name(t, user) if user else ""),
+                    open_row("sync", ft.Icons.SYNC_ROUNDED, account["email"] if account else t("settings_off")),
+                    open_row("backup", ft.Icons.BACKUP_OUTLINED),
+                    open_row("updates", ft.Icons.SYSTEM_UPDATE_ROUNDED, t("upd_current", version=APP_VERSION)),
+                ]),
+            ])
+
+        sh, cont = open_sheet(build_settings_body(), live_theme=True)
         sheet_ref[0], sheet_ref[1] = sh, cont
 
     # --- Month Archive Bottom Sheet ---

@@ -41,6 +41,9 @@ from ui_kit import (
     keep_scroll,
     SubtaskEditor,
     subtask_list,
+    settings_panel,
+    load_place,
+    save_place,
     link_dialog,
     SPAN_COLORS,
     AutoScroll,
@@ -817,15 +820,17 @@ def main(page: ft.Page):
         on_change_cb: Optional[Callable[[str], None]] = None,
         width: Optional[float] = None,
         expand: Any = None,
+        fs: Optional[Callable[[float], float]] = None,
     ):
         """Compact desktop date selector backed by native ft.DatePicker."""
         p = pal()
+        fs = fs or fsc
         lang = data_mgr.language
         ph_text = placeholder or t("cal_pick_date")
 
         val_txt = ft.Text(
             "",
-            size=fsc(12),
+            size=fs(12),
             weight=ft.FontWeight.W_500,
             color=p["text"],
             max_lines=1,
@@ -868,7 +873,7 @@ def main(page: ft.Page):
 
         items_col: List[ft.Control] = []
         if label:
-            items_col.append(ft.Text(label, size=fsc(11), weight=ft.FontWeight.W_600, color=p["muted"]))
+            items_col.append(ft.Text(label, size=fs(11), weight=ft.FontWeight.W_600, color=p["muted"]))
         items_col.append(box)
         col_ctrl = ft.Column(
             items_col,
@@ -1735,6 +1740,7 @@ def main(page: ft.Page):
         state["active_tab"] = idx
         section = current_section()
         state["section_tab"][section] = idx
+        save_place(data_mgr.base_dir, {"tab": idx, "section_tab": state["section_tab"]})
         tab_slots[old_idx].visible = False
         tab_slots[idx].visible = True
         if tab_slots[idx].content is None or tab_versions[idx] != state["data_version"]:
@@ -5509,6 +5515,25 @@ def main(page: ft.Page):
         cur = data_mgr.currency
         vm = data_mgr.view_mode
 
+        def fsz(px: float) -> float:
+            """The dialog has room to spare: its text is a step larger than on the tabs."""
+            return fsc(px * 1.22)
+
+        def roomy(field):
+            field.text_size = fsz(12.5)
+            field.content_padding = ft.Padding.symmetric(horizontal=12, vertical=8)
+            return field
+
+        def captioned(field) -> ft.Control:
+            """The name above the field as plain text: a label on the border is drawn at three quarters size."""
+            name, field.label = field.label, None
+            expand, field.expand = field.expand, True
+            return ft.Column(
+                [ft.Text(name, size=fsz(11.5), color=p["muted"]), ft.Row([field])],
+                spacing=4, tight=True, expand=expand, width=field.width,
+                horizontal_alignment=ft.CrossAxisAlignment.STRETCH,
+            )
+
         def _reopen_settings():
             page.pop_dialog()
             apply_page_theme()
@@ -5526,8 +5551,9 @@ def main(page: ft.Page):
             disabled=vm,
             expand=True,
         )
+        roomy(sal_tf)
         # this period alone (a bonus, a cut), in a popup: the default above stays for the periods to come
-        period_btn = salary_check.period_button(page, p, t, data_mgr, _reopen_settings, fs=fsc)
+        period_btn = salary_check.period_button(page, p, t, data_mgr, _reopen_settings, fs=fsz)
         wh_mode = data_mgr.work_hours_mode
         wd_days = count_month_workdays(data_mgr.get_workday_month())
         auto_hrs = calc_auto_work_hours(data_mgr.get_workday_month())
@@ -5537,8 +5563,9 @@ def main(page: ft.Page):
             label=t("lbl_work_hours"),
             disabled=vm or is_auto_wh,
             read_only=is_auto_wh,
-            width=sc(126),
+            width=sc(170),
         )
+        roomy(wh_tf)
 
         def _set_wh_mode(mode_v: str):
             if vm:
@@ -5594,11 +5621,13 @@ def main(page: ft.Page):
             expand=True,
             on_select=_on_payday_select,
         )
+        roomy(payday_dd)
 
         early_date_h = make_date_field(
             value=date.today().isoformat(),
             disabled=vm,
             expand=True,
+            fs=fsz,
         )
 
         # Section 3: Currency, Language, UI Scale
@@ -5608,7 +5637,7 @@ def main(page: ft.Page):
             label=t("settings_lbl_currency"),
             disabled=vm or data_mgr.has_financial_records(),
             tooltip=t("cur_locked_hint") if data_mgr.has_financial_records() else None,
-            width=sc(110),
+            width=sc(140),
             on_select=lambda e: (data_mgr.set_currency(e.control.value), _reopen_settings(), show_toast(t("toast_currency_set", cur=e.control.value), kind="info")) if e.control.value else None,
         )
         lang_dd = make_dropdown(
@@ -5618,6 +5647,9 @@ def main(page: ft.Page):
             expand=True,
             on_select=lambda e: (data_mgr.set_language(e.control.value), _reopen_settings(), show_toast(t("toast_lang_changed", lang=LANGUAGE_LABELS.get(e.control.value, e.control.value)), kind="info")) if e.control.value else None,
         )
+
+        roomy(cur_dd)
+        roomy(lang_dd)
 
         # Section 4: 7 Color Themes (individual Light / Dark choice per color)
         eff_dark = is_effective_dark()
@@ -5641,7 +5673,7 @@ def main(page: ft.Page):
                     border=ft.Border.all(2 if selected else 1, p["primary"] if selected else p["border"]),
                     border_radius=8,
                     padding=ft.Padding(10, 7, 10, 7),
-                    width=sc(182),
+                    width=sc(190),
                     ink=True,
                     on_click=_pick_theme,
                     content=ft.Column(
@@ -5656,13 +5688,13 @@ def main(page: ft.Page):
                                 ],
                                 spacing=4,
                             ),
-                            ft.Text(lbl, size=fsc(11.5), weight=ft.FontWeight.BOLD if selected else ft.FontWeight.W_500, color=p["text"]),
+                            ft.Text(lbl, size=fsz(11.5), weight=ft.FontWeight.BOLD if selected else ft.FontWeight.W_500, color=p["text"]),
                             ft.Row(
                                 [
                                     ft.Container(
                                         content=ft.Text(
                                             tr_theme(lang, 'Light'),
-                                            size=fsc(9.5),
+                                            size=fsz(9.5),
                                             weight=ft.FontWeight.BOLD if light_active else ft.FontWeight.W_500,
                                             color=contrast_text_for_bg(p["primary"]) if light_active else p["text"],
                                         ),
@@ -5678,7 +5710,7 @@ def main(page: ft.Page):
                                     ft.Container(
                                         content=ft.Text(
                                             tr_theme(lang, 'Dark'),
-                                            size=fsc(9.5),
+                                            size=fsz(9.5),
                                             weight=ft.FontWeight.BOLD if dark_active else ft.FontWeight.W_500,
                                             color=contrast_text_for_bg(p["primary"]) if dark_active else p["text"],
                                         ),
@@ -5701,138 +5733,196 @@ def main(page: ft.Page):
                 )
             )
 
-        body_items: List[ft.Control] = []
-        if vm:
-            body_items.append(make_pill(t("settings_view_mode_note"), p["toast_warn_bg"], p["toast_warn_fg"], font_size=11))
+        # once each, not inside the page builders: those run again on every visit and the name would be gone
+        sal_box, wh_box, payday_box, cur_box, lang_box = map(captioned, (sal_tf, wh_tf, payday_dd, cur_dd, lang_dd))
 
-        body_items.extend([
-            # Income & Hours
-            ft.Text(t("settings_sec_income"), size=fsc(13), weight=ft.FontWeight.BOLD, color=p["text"]),
-            ft.Row([sal_tf, wh_tf], spacing=8, vertical_alignment=ft.CrossAxisAlignment.START),
-            # not the field's own helper: the field has a fixed height, which the helper line would squeeze
-            ft.Text(t("hint_salary_default"), size=fsc(11), color=p["muted"]),
-            *([ft.Row([period_btn])] if period_btn else []),
-            ft.Row(
-                [
-                    ft.Container(
-                        content=ft.Text(t("wh_mode_auto"), size=fsc(11), weight=ft.FontWeight.BOLD, color=contrast_text_for_bg(p["primary"]) if wh_mode == "auto" else p["muted"]),
-                        bgcolor=p["primary"] if wh_mode == "auto" else p["seg_unselected"],
-                        border_radius=6,
-                        padding=ft.Padding.symmetric(horizontal=10, vertical=5),
-                        ink=not vm,
-                        on_click=None if vm else (lambda _e: _set_wh_mode("auto")),
+        def panel(controls: List[ft.Control], title: str = "") -> ft.Control:
+            return settings_panel(p, controls, title, fsz(13))
+
+        def general_page() -> List[ft.Control]:
+            return [
+                panel([ft.Row([cur_box, lang_box], spacing=8)], t("settings_sec_language")),
+                panel([build_food_toggle(food, t, _reopen_settings, fsz)]),
+                panel([reminders.build_reminder_section(page, data_mgr, t, mobile=False, fs=fsz)]),
+            ]
+
+        def look_page() -> List[ft.Control]:
+            return [
+                panel([
+                    ft.Row(
+                        [
+                            ft.Text(t("settings_lbl_ui_scale"), size=fsz(12), color=p["text"], expand=True),
+                            ft.OutlinedButton(content=ft.Text("A−", size=fsz(11.5)), on_click=lambda _e: (step_ui_scale(-UI_SCALE_STEP), _reopen_settings())),
+                            ft.Text(f"{int(round(data_mgr.ui_scale * 100))}%", size=fsz(12.5), weight=ft.FontWeight.BOLD, color=p["primary"]),
+                            ft.OutlinedButton(content=ft.Text("A+", size=fsz(11.5)), on_click=lambda _e: (step_ui_scale(UI_SCALE_STEP), _reopen_settings())),
+                            ft.TextButton(content=ft.Text(t("settings_btn_reset_scale"), size=fsz(11.5)), on_click=lambda _e: (reset_ui_scale(), _reopen_settings())),
+                        ],
+                        spacing=8,
+                        vertical_alignment=ft.CrossAxisAlignment.CENTER,
                     ),
-                    ft.Container(
-                        content=ft.Text(t("wh_mode_manual"), size=fsc(11), weight=ft.FontWeight.BOLD, color=contrast_text_for_bg(p["primary"]) if wh_mode == "manual" else p["muted"]),
-                        bgcolor=p["primary"] if wh_mode == "manual" else p["seg_unselected"],
-                        border_radius=6,
-                        padding=ft.Padding.symmetric(horizontal=10, vertical=5),
-                        ink=not vm,
-                        on_click=None if vm else (lambda _e: _set_wh_mode("manual")),
+                ]),
+                panel([ft.Row(theme_cards, spacing=8, run_spacing=8, wrap=True)], t("settings_sec_theme")),
+            ]
+
+        def budget_page() -> List[ft.Control]:
+            return [
+                *([make_pill(t("settings_view_mode_note"), p["toast_warn_bg"], p["toast_warn_fg"], font_size=fsz(11) / fsc(1))] if vm else []),
+                panel([
+                    ft.Row([sal_box, wh_box], spacing=8, vertical_alignment=ft.CrossAxisAlignment.START),
+                    # not the field's own helper: the field has a fixed height, which the helper line would squeeze
+                    ft.Text(t("hint_salary_default"), size=fsz(11), color=p["muted"]),
+                    *([ft.Row([period_btn])] if period_btn else []),
+                    ft.Row(
+                        [
+                            ft.Container(
+                                content=ft.Text(t("wh_mode_auto"), size=fsz(11), weight=ft.FontWeight.BOLD, color=contrast_text_for_bg(p["primary"]) if wh_mode == "auto" else p["muted"]),
+                                bgcolor=p["primary"] if wh_mode == "auto" else p["seg_unselected"],
+                                border_radius=6,
+                                padding=ft.Padding.symmetric(horizontal=10, vertical=5),
+                                ink=not vm,
+                                on_click=None if vm else (lambda _e: _set_wh_mode("auto")),
+                            ),
+                            ft.Container(
+                                content=ft.Text(t("wh_mode_manual"), size=fsz(11), weight=ft.FontWeight.BOLD, color=contrast_text_for_bg(p["primary"]) if wh_mode == "manual" else p["muted"]),
+                                bgcolor=p["primary"] if wh_mode == "manual" else p["seg_unselected"],
+                                border_radius=6,
+                                padding=ft.Padding.symmetric(horizontal=10, vertical=5),
+                                ink=not vm,
+                                on_click=None if vm else (lambda _e: _set_wh_mode("manual")),
+                            ),
+                            ft.Text(
+                                t("wh_auto_detail", hours=format_hours(auto_hrs), days=wd_days) if wh_mode == "auto" else "",
+                                size=fsz(10.5),
+                                color=p["muted"],
+                                expand=True,
+                            ),
+                            ft.FilledButton(
+                                content=ft.Text(t("settings_btn_save_income"), size=fsz(11.5), weight=ft.FontWeight.BOLD),
+                                bgcolor=p["primary"],
+                                color=contrast_text_for_bg(p["primary"]),
+                                disabled=vm,
+                                on_click=_save_income_hours,
+                            ),
+                        ],
+                        spacing=6,
+                        vertical_alignment=ft.CrossAxisAlignment.CENTER,
                     ),
+                ], t("settings_sec_income")),
+                panel([
+                    payday_box,
                     ft.Text(
-                        t("wh_auto_detail", hours=format_hours(auto_hrs), days=wd_days) if wh_mode == "auto" else "",
-                        size=fsc(10.5),
+                        f"{t('period_active_info', range=data_mgr.format_period(compact=True))}  •  {t('period_next_payday_info', date=data_mgr.display_planned_next_payday.isoformat())}",
+                        size=fsz(11),
                         color=p["muted"],
-                        expand=True,
                     ),
-                    ft.FilledButton(
-                        content=ft.Text(t("settings_btn_save_income"), size=fsc(11.5), weight=ft.FontWeight.BOLD),
-                        bgcolor=p["primary"],
-                        color=contrast_text_for_bg(p["primary"]),
-                        disabled=vm,
-                        on_click=_save_income_hours,
+                    ft.Text(t("period_early_hdr"), size=fsz(11.5), weight=ft.FontWeight.W_600, color=p["text"]),
+                    ft.Row(
+                        [
+                            early_date_h.control,
+                            ft.FilledButton(
+                                content=ft.Text(t("period_early_btn"), size=fsz(11.5), weight=ft.FontWeight.BOLD),
+                                bgcolor=p["success"],
+                                color="#FFFFFF",
+                                disabled=vm,
+                                on_click=lambda _e: (page.pop_dialog(), trigger_early_payday_flow(early_date_h.value)),
+                            ),
+                        ],
+                        spacing=8,
+                        vertical_alignment=ft.CrossAxisAlignment.CENTER,
                     ),
-                ],
-                spacing=6,
-                vertical_alignment=ft.CrossAxisAlignment.CENTER,
-            ),
-            ft.Divider(height=1, color=p["border"]),
-            # Payday Period
-            ft.Text(t("period_sec_title"), size=fsc(13), weight=ft.FontWeight.BOLD, color=p["text"]),
-            ft.Row([payday_dd], spacing=8),
-            ft.Text(
-                f"{t('period_active_info', range=data_mgr.format_period(compact=True))}  •  {t('period_next_payday_info', date=data_mgr.display_planned_next_payday.isoformat())}",
-                size=fsc(11),
-                color=p["muted"],
-            ),
-            ft.Text(t("period_early_hdr"), size=fsc(11.5), weight=ft.FontWeight.W_600, color=p["text"]),
-            ft.Row(
-                [
-                    early_date_h.control,
-                    ft.FilledButton(
-                        content=ft.Text(t("period_early_btn"), size=fsc(11.5), weight=ft.FontWeight.BOLD),
-                        bgcolor=p["success"],
-                        color="#FFFFFF",
-                        disabled=vm,
-                        on_click=lambda _e: (page.pop_dialog(), trigger_early_payday_flow(early_date_h.value)),
+                ], t("period_sec_title")),
+            ]
+
+        def account_page() -> List[ft.Control]:
+            return [
+                panel([users_ui.build_users_section(page, p, t, mobile=False, fs=fsz)]),
+                panel([sync_ui.build_sync_section(page, p, t, mobile=False, fs=fsz)]),
+            ]
+
+        def backup_page() -> List[ft.Control]:
+            return [
+                panel([build_backup_section(page, data_mgr, t, render_all, mobile=False, fs=fsz)]),
+                panel([
+                    ft.Row(
+                        [
+                            ft.OutlinedButton(
+                                content=ft.Text(t("btn_export_csv"), size=fsz(11.5), color=p["secondary_text"]),
+                                style=ft.ButtonStyle(
+                                    bgcolor=p["secondary"],
+                                    side=ft.BorderSide(1, p["border"]),
+                                    shape=ft.RoundedRectangleBorder(radius=6),
+                                    padding=ft.Padding.symmetric(horizontal=10, vertical=8),
+                                ),
+                                on_click=_export_csv_from_settings,
+                            ),
+                        ],
+                        spacing=8,
                     ),
-                ],
-                spacing=8,
-                vertical_alignment=ft.CrossAxisAlignment.CENTER,
-            ),
-            ft.Divider(height=1, color=p["border"]),
-            # Language, Currency & Scale
-            ft.Text(t("settings_sec_prefs"), size=fsc(13), weight=ft.FontWeight.BOLD, color=p["text"]),
-            ft.Row([cur_dd, lang_dd], spacing=8),
-            ft.Row(
-                [
-                    ft.Text(t("settings_lbl_ui_scale"), size=fsc(12), color=p["text"]),
-                    ft.OutlinedButton(content=ft.Text("A−", size=fsc(11.5)), on_click=lambda _e: (step_ui_scale(-UI_SCALE_STEP), _reopen_settings())),
-                    ft.Text(f"{int(round(data_mgr.ui_scale * 100))}%", size=fsc(12.5), weight=ft.FontWeight.BOLD, color=p["primary"]),
-                    ft.OutlinedButton(content=ft.Text("A+", size=fsc(11.5)), on_click=lambda _e: (step_ui_scale(UI_SCALE_STEP), _reopen_settings())),
-                    ft.TextButton(content=ft.Text(t("settings_btn_reset_scale"), size=fsc(11.5)), on_click=lambda _e: (reset_ui_scale(), _reopen_settings())),
-                ],
-                spacing=8,
-                vertical_alignment=ft.CrossAxisAlignment.CENTER,
-            ),
-            ft.Divider(height=1, color=p["border"]),
-            # Color Themes
-            ft.Text(t("settings_sec_theme"), size=fsc(13), weight=ft.FontWeight.BOLD, color=p["text"]),
-            ft.Row(theme_cards, spacing=8, run_spacing=8, wrap=True),
-            ft.Divider(height=1, color=p["border"]),
-            # Data export
-            ft.Row(
-                [
-                    ft.OutlinedButton(
-                        content=ft.Text(t("btn_export_csv"), size=fsc(11.5), color=p["secondary_text"]),
-                        style=ft.ButtonStyle(
-                            bgcolor=p["secondary"],
-                            side=ft.BorderSide(1, p["border"]),
-                            shape=ft.RoundedRectangleBorder(radius=6),
-                            padding=ft.Padding.symmetric(horizontal=10, vertical=8),
-                        ),
-                        on_click=_export_csv_from_settings,
+                ], t("settings_sec_export")),
+            ]
+
+        def updates_page() -> List[ft.Control]:
+            return [panel([build_update_section(page, p, t, mobile=False, fs=fsz)])]
+
+        # categories on the left, the chosen one on the right
+        pages = (
+            ("general", ft.Icons.TUNE_ROUNDED, t("settings_cat_general"), general_page),
+            ("look", ft.Icons.PALETTE_OUTLINED, t("settings_cat_look"), look_page),
+            ("budget", ft.Icons.PAYMENTS_OUTLINED, t("settings_cat_budget"), budget_page),
+            ("account", ft.Icons.PEOPLE_OUTLINE_ROUNDED, t("settings_cat_account"), account_page),
+            ("backup", ft.Icons.BACKUP_OUTLINED, t("data_section"), backup_page),
+            ("updates", ft.Icons.SYSTEM_UPDATE_ROUNDED, t("settings_cat_updates"), updates_page),
+        )
+        nav = ft.Column([], spacing=4, width=220)
+        content = ft.Container(expand=True, padding=ft.Padding(14, 0, 0, 0))
+
+        def show(key: str, push: bool = True) -> None:
+            state["settings_page"] = key
+
+            def item(k: str, icon: str, label: str) -> ft.Control:
+                active = k == key
+                color = p["primary"] if active else p["muted"]
+                return ft.Container(
+                    content=ft.Row(
+                        [
+                            ft.Icon(icon, size=ic_sc(20), color=color),
+                            ft.Text(label, size=fsz(12.5), color=p["text"] if active else p["muted"], expand=True,
+                                    weight=ft.FontWeight.BOLD if active else ft.FontWeight.W_500),
+                        ],
+                        spacing=9,
                     ),
-                ],
-                spacing=8,
-            ),
-            ft.Divider(height=1, color=p["border"]),
-            build_food_toggle(food, t, _reopen_settings),
-            ft.Divider(height=1, color=p["border"]),
-            reminders.build_reminder_section(page, data_mgr, t, mobile=False, fs=fsc),
-            ft.Divider(height=1, color=p["border"]),
-            users_ui.build_users_section(page, p, t, mobile=False, fs=fsc),
-            ft.Divider(height=1, color=p["border"]),
-            sync_ui.build_sync_section(page, p, t, mobile=False, fs=fsc),
-            ft.Divider(height=1, color=p["border"]),
-            build_backup_section(page, data_mgr, t, render_all, mobile=False, fs=fsc),
-            ft.Divider(height=1, color=p["border"]),
-            build_update_section(page, p, t, mobile=False, fs=fsc),
-        ])
+                    bgcolor=with_alpha(p["primary"], 0.16) if active else None,
+                    border_radius=8, padding=ft.Padding(12, 11, 8, 11), ink=True,
+                    on_click=lambda _e: show(k),
+                )
+
+            nav.controls = [item(k, icon, label) for k, icon, label, _make in pages]
+            make = next(make for k, _icon, _label, make in pages if k == key)
+            content.content = ft.Column(
+                make(), spacing=10, scroll=ft.ScrollMode.AUTO, expand=True,
+                horizontal_alignment=ft.CrossAxisAlignment.STRETCH,
+            )
+            if push:
+                nav.update()
+                content.update()
+
+        show(state.get("settings_page", "general"), push=False)
 
         dlg = ft.AlertDialog(
             modal=True,
             bgcolor=p["surface"],
-            title=titled(ft.Icons.SETTINGS_OUTLINED, ft.Text(t("settings_title"), size=fsc(16), weight=ft.FontWeight.BOLD, color=p["text"]), ic_sc(17)),
+            title=titled(ft.Icons.SETTINGS_OUTLINED, ft.Text(t("settings_title"), size=fsz(16), weight=ft.FontWeight.BOLD, color=p["text"]), ic_sc(17)),
             content=ft.Container(
-                width=590,
-                height=560,
-                content=ft.Column(body_items, spacing=9, scroll=ft.ScrollMode.AUTO),
+                width=920,
+                height=640,
+                content=ft.Row(
+                    [nav, ft.VerticalDivider(width=1, color=p["border"]), content],
+                    spacing=0, vertical_alignment=ft.CrossAxisAlignment.STRETCH,
+                ),
             ),
             actions=[
                 ft.FilledButton(
-                    content=ft.Text(t("settings_btn_close"), size=fsc(12), weight=ft.FontWeight.W_600),
+                    content=ft.Text(t("settings_btn_close"), size=fsz(12), weight=ft.FontWeight.W_600),
                     bgcolor=p["primary"],
                     color=contrast_text_for_bg(p["primary"]),
                     on_click=lambda _e: page.pop_dialog(),
@@ -7035,6 +7125,14 @@ def main(page: ft.Page):
         expand=True,
     )
     page.add(root)
+    # open where the app was closed (render_all steps back from Food if it has been switched off since)
+    place = load_place(data_mgr.base_dir)
+    valid = range(len(tab_slots))
+    for section, idx in (place.get("section_tab") or {}).items():
+        if section in state["section_tab"] and idx in valid:
+            state["section_tab"][section] = idx
+    if place.get("tab") in valid:
+        state["active_tab"] = place["tab"]
     render_all()
 
 

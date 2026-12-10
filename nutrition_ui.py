@@ -1532,13 +1532,19 @@ def open_add_food(page, data_mgr, store: Nutrition, *, p, t, on_changed, new_foo
     screen.edit_food() if new_food else screen.add_food()
 
 
-def build_food_toggle(store: Nutrition, t: Callable[..., str], on_toggle: Callable[[], None]) -> ft.Control:
+def build_food_toggle(
+    store: Nutrition, t: Callable[..., str], on_toggle: Callable[[], None], size: Callable[[float], float] = lambda x: x,
+) -> ft.Control:
     """The settings switch that shows or hides the whole section."""
     def changed(e) -> None:
         store.set_enabled(bool(e.control.value))
         on_toggle()
 
     return ft.Column(
-        [ft.Checkbox(label=t("food_enable"), value=store.enabled, on_change=changed), ft.Text(t("food_enable_help"), size=11)],
-        spacing=2, tight=True,
+        [
+            ft.Row([ft.Text(t("food_enable"), size=size(13), weight=ft.FontWeight.BOLD, expand=True),
+                    ft.Switch(value=store.enabled, on_change=changed)]),
+            ft.Text(t("food_enable_help"), size=size(11.5)),
+        ],
+        spacing=6, tight=True,
     )

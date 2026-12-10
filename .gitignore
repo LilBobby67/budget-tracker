@@ -31,6 +31,7 @@ reminders_seen.json
 profiles.json
 profiles/
 nutrition.json
+last_view.json
 fx_key.py
 
 KEY_PASSWORD*.txt

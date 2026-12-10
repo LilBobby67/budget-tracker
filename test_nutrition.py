@@ -5,10 +5,12 @@ import flet as ft
 
 import budget_data_manager
 import budget_desktop_ui
+import flet_app
 import nutrition_data as nd
 import nutrition_ui
 from budget_data_manager import BudgetDataManager
 from nutrition_data import Nutrition
+from ui_kit import save_place
 from nutrition_foods import BASIC_FOODS
 from test_ui_wiring import desktop_section, desktop_tab_buttons, fake_page, walk
 from ui_kit import keep_scroll
@@ -347,3 +349,30 @@ def test_copying_yesterday_asks_first(tmp_path, monkeypatch):
          and any("55 g" in str(getattr(x, "value", "")) for x in walk([c.content]))).on_click(None)
     press("food_copy_ok")  # only the ticked one
     assert [e["grams"] for e in food.entries(TODAY)] == [110, 55]
+
+
+def test_both_apps_open_where_they_were_closed(tmp_path, monkeypatch):
+    monkeypatch.setattr(ft.BaseControl, "update", lambda self: None)
+    monkeypatch.setattr(budget_data_manager, "resolve_storage_dir", lambda is_mobile=False: str(tmp_path))
+    BudgetDataManager(base_dir=str(tmp_path)).skip_onboarding()
+    Nutrition(str(tmp_path)).set_enabled(True)
+
+    page = fake_page()
+    budget_desktop_ui.main(page)
+    desktop_section(page, "food")
+    desktop_tab_buttons(page)[9](None)  # Food > Eating
+
+    again = fake_page()
+    budget_desktop_ui.main(again)
+    assert sorted(desktop_tab_buttons(again)) == [7, 8, 9, 10]
+    assert any(c.value == "This week" for c in walk([again.controls]) if isinstance(c, ft.Text))
+
+    save_place(str(tmp_path), {"section": "food", "tab": 3, "todo": "calendar", "food": "library"})
+    phone = fake_page()
+    flet_app.main(phone)
+    assert phone.navigation_bar.selected_index == 1  # Foods
+
+    Nutrition(str(tmp_path)).set_enabled(False)  # switched off meanwhile: back to Finance
+    phone = fake_page()
+    flet_app.main(phone)
+    assert len(phone.navigation_bar.destinations) == 5 and phone.navigation_bar.selected_index == 3
