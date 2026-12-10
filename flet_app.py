@@ -1064,14 +1064,15 @@ def main(page: ft.Page):
         extra_buttons = [b for b in (sync_btn, users_btn) if b]
         if sync_btn:  # narrower than usual, so the logo keeps its place
             sync_btn.width, sync_btn.padding = 36, 0
-        if extra_buttons and width < 430:
+        money = selected_section != "todo"  # the period and Payday mean nothing to the to-do list
+        if money and extra_buttons and width < 430:
             month_selector.content.controls.pop(0)  # the chart icon: the dates need the room
-        # Always the picture alone: there is no room for the name next to the period.
+        # Next to the period there is room for the picture alone; without it the name fits too.
         title_items: List[ft.Control] = [
             ft.Image(src="logo_mark.png", height=28, width=28, fit=ft.BoxFit.CONTAIN),
-            month_selector,
+            month_selector if money else ft.Text("Life Tracker", size=17, weight=ft.FontWeight.BOLD, color=p["text"]),
         ]
-        if not data_mgr.view_mode:
+        if money and not data_mgr.view_mode:
             salary_today_pill = scale_control_tree(
                 ft.Container(
                     content=_salary_today_content(t("btn_salary_today"), is_mobile),
@@ -1111,7 +1112,7 @@ def main(page: ft.Page):
             toolbar_height=64 if is_mobile else None,
         )
         scale_control_tree(page.appbar, bar_scale)
-        for node in (page.appbar.title, month_selector.content):
+        for node in (page.appbar.title, month_selector.content, *title_items):
             node.wrap = False
 
         if data_mgr.view_mode:

@@ -233,6 +233,7 @@ def main(page: ft.Page):
 
     # Core UI State
     state: Dict[str, Any] = {
+        "section_tab": {"finance": 0, "todo": IDX_TODO},
         "active_tab": 0,  # 0=Transactions, 1=Recurring, 2=Impulse, 3=Savings, 4=Analytics
         "tx_left_width": 344.0,
         # Transactions filters & pagination
@@ -972,6 +973,7 @@ def main(page: ft.Page):
 
     # --- Top-level Layout Slots (updated in place for crisp 60fps reactivity) ---
     top_bar_slot = ft.Container()
+    section_switch_slot = ft.Container()  # Finance | To-Do, inside the top bar
     view_banner_slot = ft.Container(visible=False)
     sidebar_content_col = ft.ListView(spacing=8, expand=True)
     sidebar_container = ft.Container(
@@ -1192,11 +1194,17 @@ def main(page: ft.Page):
             state["editing_extra_inc_id"] = None
             render_all()
 
-        logo = ft.Image(
-            src="logo_wide_dark.png" if is_effective_dark() else "logo_wide_light.png",
-            height=sc(26),
-            fit=ft.BoxFit.CONTAIN,
+        logo = ft.Row(
+            [
+                ft.Image(src="logo_mark.png", height=sc(26), width=sc(26), fit=ft.BoxFit.CONTAIN),
+                ft.Text("Life Tracker", size=fsc(15), weight=ft.FontWeight.BOLD, color=p["text"]),
+            ],
+            spacing=6,
+            tight=True,
+            vertical_alignment=ft.CrossAxisAlignment.CENTER,
         )
+        render_section_switch()
+        money = current_section() == "finance"  # the period and Payday mean nothing to the to-do list
 
         def header_box(content: ft.Control, **kwargs) -> ft.Container:
             """The period picker and the payday button share one size."""
@@ -1281,7 +1289,7 @@ def main(page: ft.Page):
             content=ft.Row(
                 [
                     ft.Row(
-                        [logo, period_dd, salary_today_btn, toast_pill],
+                        [logo, section_switch_slot, *([period_dd, salary_today_btn] if money else []), toast_pill],
                         spacing=8,
                         vertical_alignment=ft.CrossAxisAlignment.CENTER,
                         expand=True,
@@ -1651,19 +1659,77 @@ def main(page: ft.Page):
 
         sidebar_content_col.controls = controls
 
-    # --- Top 5-Tab Workspace Navigation Strip ---
+    # --- Sections (Finance | To-Do) and each section's tab strip ---
+
+    def current_section() -> str:
+        return "todo" if state["active_tab"] in (IDX_TODO, IDX_CAL) else "finance"
+
+    def switch_section(key: str):
+        if key != current_section():
+            switch_tab(state["section_tab"][key])  # back to the tab last used there
+
+    def render_section_switch():
+        p = pal()
+        open_cnt = sum(1 for x in data_mgr.todo_tasks if not x.get("done"))
+
+        def pill(key: str, icon: str, label: str) -> ft.Control:
+            active = current_section() == key
+            fg = contrast_text_for_bg(p["primary"]) if active else p["muted"]
+            return ft.Container(
+                bgcolor=p["primary"] if active else None,
+                border_radius=6,
+                padding=ft.Padding.symmetric(horizontal=14),
+                alignment=ft.Alignment.CENTER,
+                ink=True,
+                on_click=lambda _e, k=key: switch_section(k),
+                content=ft.Row(
+                    [
+                        ft.Icon(icon, size=ic_sc(15), color=fg),
+                        ft.Text(label, size=fsc(12.5), weight=ft.FontWeight.BOLD if active else ft.FontWeight.W_500, color=fg),
+                    ],
+                    spacing=6,
+                    tight=True,
+                    vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                ),
+            )
+
+        todo_label = t("todo_sec_todo") + (f" ({open_cnt})" if open_cnt else "")
+        section_switch_slot.content = ft.Container(
+            height=sc(CONTROL_H),
+            bgcolor=p["surface_alt"],
+            border=ft.Border.all(1, p["border"]),
+            border_radius=8,
+            padding=2,
+            content=ft.Row(
+                [
+                    pill("finance", ft.Icons.ACCOUNT_BALANCE_WALLET_OUTLINED, t("todo_sec_finance")),
+                    pill("todo", ft.Icons.CHECKLIST_ROUNDED, todo_label),
+                ],
+                spacing=2,
+                tight=True,
+                vertical_alignment=ft.CrossAxisAlignment.STRETCH,
+            ),
+        )
 
     def switch_tab(idx: int):
         old_idx = state["active_tab"]
         if idx == old_idx:
             return
+        old_section = current_section()
         state["active_tab"] = idx
+        section = current_section()
+        state["section_tab"][section] = idx
         tab_slots[old_idx].visible = False
         tab_slots[idx].visible = True
         if tab_slots[idx].content is None or tab_versions[idx] != state["data_version"]:
             tab_slots[idx].content = build_tab_by_index(idx)
             tab_versions[idx] = state["data_version"]
         render_tab_bar()
+        if section != old_section:
+            sidebar_container.visible = section == "finance"
+            top_bar_slot.content = build_top_bar()
+            page.update()
+            return
         try:
             tab_bar_slot.update()
             tab_slots[old_idx].update()
@@ -1679,7 +1745,8 @@ def main(page: ft.Page):
             (2, t("tab_impulse")),
             (3, t("tab_savings")),
             (4, t("tab_analytics")),
-            (IDX_TODO, t("todo_tab")),
+        ] if current_section() == "finance" else [
+            (IDX_TODO, t("todo_list_tab")),
             (IDX_CAL, t("todo_cal_tab")),
         ]
         tab_icons = {
@@ -6024,6 +6091,8 @@ def main(page: ft.Page):
             if money_changed:
                 render_sidebar(summary=data_mgr.compute_summary())
                 sidebar_container.update()
+            render_section_switch()  # the open-task count
+            section_switch_slot.update()
             old.update()
             if old_head is not None:
                 old_head.update()
@@ -6768,6 +6837,11 @@ def main(page: ft.Page):
         state["data_version"] += 1
         s = data_mgr.compute_summary()
         render_sidebar(summary=s)
+        render_section_switch()
+        try:
+            section_switch_slot.update()
+        except Exception:
+            pass
         idx = state["active_tab"]
         if idx == 1 and rec_live:
             refresh_rec_view()
@@ -6792,6 +6866,7 @@ def main(page: ft.Page):
                 slot.content = None
                 tab_versions[i] = -1
         s = data_mgr.compute_summary()
+        sidebar_container.visible = current_section() == "finance"
         top_bar_slot.content = build_top_bar()
         build_view_banner()
         sidebar_container.width = round(SIDEBAR_WIDTH * (0.4 + 0.6 * data_mgr.ui_scale))

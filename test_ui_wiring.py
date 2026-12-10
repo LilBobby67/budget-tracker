@@ -154,14 +154,34 @@ def desktop_tab_buttons(page):
     return found
 
 
+def desktop_section(page, key):
+    for control in walk([page.controls]):
+        handler = getattr(control, "on_click", None)
+        code = getattr(handler, "__code__", None)
+        if code and "switch_section" in code.co_freevars and handler.__defaults__ == (key,):
+            handler(None)
+            return
+    raise AssertionError(f"no {key} section button")
+
+
 def test_every_desktop_tab_builds_and_the_todo_form_shows_notification_fields(storage_dir):
     page = fake_page()
     budget_desktop_ui.main(page)
+    finance = desktop_tab_buttons(page)
+    assert sorted(finance) == [0, 1, 2, 3, 4]
+    for index in sorted(finance):
+        finance[index](None)
+        assert list(walk([page.controls]))
+    desktop_section(page, "todo")
     buttons = desktop_tab_buttons(page)
-    assert len(buttons) >= 6
+    assert sorted(buttons) == [5, 6]  # only the open section's tabs are shown
     for index in sorted(buttons):
         buttons[index](None)
         assert list(walk([page.controls]))
+    desktop_section(page, "finance")
+    assert sorted(desktop_tab_buttons(page)) == [0, 1, 2, 3, 4]
+    desktop_section(page, "todo")
+    buttons = desktop_tab_buttons(page)
     buttons[5](None)  # To-Do: switch the notification option on and look for its date and time
     box = next(c for c in walk([page.controls]) if isinstance(c, ft.Checkbox) and c.on_change is not None)
     box.value = True
