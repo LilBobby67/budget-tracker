@@ -33,6 +33,7 @@ jobs:
       - name: Decode signing key
         run: echo "${{ secrets.ANDROID_KEYSTORE_BASE64 }}" | base64 -d > "$RUNNER_TEMP/release.jks"
       - name: Build APK
+        shell: bash
         run: |
           flet build apk --yes --no-rich-output \
             --project life_tracker_test --product "Life Tracker Test" --artifact LifeTrackerTest \
@@ -45,8 +46,14 @@ jobs:
             --android-signing-key-password "${{ secrets.ANDROID_KEY_PASSWORD }}" \
             --android-signing-key-alias "${{ secrets.ANDROID_KEY_ALIAS }}" \
             --exclude archive_tkinter --exclude tools --exclude .github --exclude exe_build --exclude supabase \
-            --exclude "test_*.py" --exclude API.env --exclude docs --exclude budget_desktop_ui.py --exclude win32_titlebar.py
+            --exclude "test_*.py" --exclude API.env --exclude docs --exclude budget_desktop_ui.py --exclude win32_titlebar.py 2>&1 | tee build.log
           cp build/apk/*.apk LifeTrackerTest.apk
+      - name: Report the build error
+        if: failure()
+        run: |
+          # shown on the run page, readable without opening the full log
+          msg=$(grep -iE -A2 'error|exception|went wrong|failed' build.log | tail -40 | sed 's/%/%25/g' | awk '{printf "%s%%0A", $0}')
+          echo "::error title=APK build::${msg:-no error lines in build.log}"
       - uses: actions/upload-artifact@v4
         with:
           name: LifeTrackerTest-apk
