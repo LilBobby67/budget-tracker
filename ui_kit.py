@@ -105,10 +105,30 @@ def toggle_mark(collapsed: bool, p: Dict[str, str], size: float = 14) -> ft.Cont
     )
 
 
-PRESET_EMOJIS = [
-    "🎮", "🕹️", "☕", "🍔", "🍕", "🥗", "🛒", "🍺", "🥤", "🍫", "⛽", "🚗", "🚌", "🚕", "✈️",
-    "🎬", "🎵", "📺", "📚", "🎁", "👕", "👟", "💄", "💊", "🏋️", "🐶", "🏠", "💡", "📱", "💻",
-]
+# Grouped by theme. Kept to long-standing emoji (no flags or combined ones), so Windows and older phones draw them all.
+PRESET_EMOJIS = (
+    # food and drink
+    "☕ 🍵 🥤 🧃 🍺 🍻 🍷 🍸 🍹 🥂 🍾 🥛 🍔 🍟 🍕 🌭 🥪 🌮 🌯 🥙 🍝 🍜 🍲 🍛 🍣 🍱 🍤 🥟 🍙 🍚 "
+    "🥗 🍿 🥞 🧇 🥓 🥩 🍗 🍖 🧀 🥚 🍳 🥐 🍞 🥖 🥨 🍩 🍪 🎂 🍰 🧁 🍫 🍬 🍭 🍦 🍨 🍯 "
+    "🍎 🍐 🍊 🍋 🍌 🍉 🍇 🍓 🍒 🍑 🍍 🥝 🥑 🍅 🥕 🌽 🥦 🥒 🥔 🍆 🍄 🥜 "
+    # shopping, clothes and care
+    "🛒 🛍️ 🎁 👕 👚 👔 👖 👗 🧥 🧣 🧤 🧦 👟 👞 👠 👢 👓 🕶️ 👜 🎒 👑 🧢 💍 💎 ⌚ "
+    "💄 💅 💇 🧴 🧼 🪒 🧽 🧻 💊 💉 🩺 🦷 🏥 "
+    # home
+    "🏠 🏡 🏢 🔑 🛋️ 🛏️ 🚪 🚿 🛁 🚽 💡 🔌 🔥 💧 ❄️ 🧹 🧺 🔨 🔧 🛠️ 🧰 🪴 🌱 🌷 🌹 🌻 🌳 🎄 "
+    # travel and transport
+    "🚗 🚙 🚕 🚌 🚎 🚐 🚚 🏍️ 🛵 🚲 🛴 ⛽ 🅿️ 🚆 🚇 🚊 ✈️ 🚀 🚢 ⛵ 🚁 🗺️ 🧳 🏖️ 🏝️ ⛰️ 🏕️ ⛺ 🏨 🗼 "
+    # fun, sport and hobbies
+    "🎮 🕹️ 🎲 🧩 ♟️ 🎯 🎳 🎬 🎞️ 📺 🎭 🎨 🖌️ 🎵 🎧 🎤 🎸 🎹 🥁 🎺 🎻 📷 📸 🎥 📚 📖 🎟️ 🎪 🎡 🎢 "
+    "⚽ 🏀 🏈 ⚾ 🎾 🏐 🏓 🏸 🏒 ⛳ 🥊 🥋 🏋️ 🧘 🏊 🏄 🚴 🧗 🎿 🏂 ⛸️ 🎣 🏆 🥇 "
+    # work, tech and money
+    "💻 🖥️ ⌨️ 🖱️ 🖨️ 📱 ☎️ 🔋 💾 📡 💼 📁 📂 🗂️ 📅 📌 📎 ✂️ ✏️ 🖊️ 📝 📊 📈 📉 📦 ✉️ 📮 🔒 "
+    "💰 💵 💶 💷 💳 🪙 🏦 🧾 🐷 🎓 🏫 "
+    # family, pets and animals
+    "👶 🍼 🧸 🎈 🎉 🎊 💒 👪 🐶 🐱 🐭 🐹 🐰 🦊 🐻 🐼 🐨 🐯 🦁 🐮 🐴 🦄 🐔 🐦 🐠 🐟 🐢 🦎 🐾 🦋 "
+    # symbols
+    "❤️ 🧡 💛 💚 💙 💜 🖤 ⭐ 🌟 ✨ ⚡ 🌈 ☀️ 🌙 ☁️ ✅ ❗ ❓ ⚠️ ⏰ ⏳ 🔔 🚩 🔴 🟢 🔵 ♻️ 🙏 👍 💪"
+).split()
 
 
 def with_emoji(label: str, emoji: str) -> str:
@@ -120,14 +140,20 @@ def with_emoji(label: str, emoji: str) -> str:
     return f"{emoji} {rest}".strip()
 
 
-def emoji_picker(on_pick: Callable[[str], None], p: Dict[str, str], size: float = 16) -> ft.Row:
-    """Wrapping row of emoji buttons plus a 'none' button."""
+def emoji_picker(on_pick: Callable[[str], None], p: Dict[str, str], size: float = 16) -> ft.Container:
+    """Scrolling box of emoji buttons, the 'none' button first."""
     def cell(content: ft.Control, value: str) -> ft.Container:
         return ft.Container(content=content, padding=4, border_radius=6, ink=True, on_click=lambda _e: on_pick(value))
 
     items = [cell(ft.Icon(ft.Icons.BLOCK_ROUNDED, size=size, color=p["muted"]), "")]
     items += [cell(ft.Text(e, size=size), e) for e in PRESET_EMOJIS]
-    return ft.Row(items, wrap=True, spacing=2, run_spacing=2)
+    return ft.Container(
+        content=ft.Column(
+            [ft.Row(items, wrap=True, spacing=2, run_spacing=2)],
+            scroll=ft.ScrollMode.AUTO, horizontal_alignment=ft.CrossAxisAlignment.STRETCH,
+        ),
+        height=size * 10, border=ft.Border.all(1, p["border"]), border_radius=8, padding=4,
+    )
 
 
 def emoji_choice(page: ft.Page, p: Dict[str, str], current: str, tooltip: str, size: float = 16,

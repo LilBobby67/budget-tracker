@@ -1,6 +1,6 @@
 # Continuing work on another PC
 
-State as of 2026-12-10: `main` is the working branch and v2.5.4 is the latest tag. Older `feature/*`,
+State as of 2026-12-10: `main` is the working branch and v2.5.5 is the latest tag. Older `feature/*`,
 `fix/*` and `ui/*` branches are finished work.
 
 ## Setup

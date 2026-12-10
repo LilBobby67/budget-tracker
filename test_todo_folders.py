@@ -1,5 +1,5 @@
 from budget_data_manager import BudgetDataManager
-from ui_kit import with_emoji
+from ui_kit import PRESET_EMOJIS, strip_emoji, with_emoji
 
 
 def test_todo_folders_roundtrip(tmp_path):
@@ -21,6 +21,12 @@ def test_hidden_panels_persist(tmp_path):
     m = BudgetDataManager(base_dir=str(tmp_path))
     assert m.toggle_panel("search") is False
     assert BudgetDataManager(base_dir=str(tmp_path)).hidden_panels == ["search"]
+
+
+def test_every_preset_emoji_is_recognised():
+    # a pick must be removable again, or renaming a label would pile emojis up
+    assert len(set(PRESET_EMOJIS)) == len(PRESET_EMOJIS)
+    assert [e for e in PRESET_EMOJIS if strip_emoji(f"{e} Name") != "Name"] == []
 
 
 def test_with_emoji():
