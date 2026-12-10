@@ -2591,7 +2591,6 @@ def main(page: ft.Page):
             label=t("extra_inc_lbl_tag"),
             value=init_tag if init_tag in INCOME_TAGS else "Side Income",
             options=[ft.DropdownOption(key=tg, text=tr_income_tag(lang, tg)) for tg in INCOME_TAGS],
-            expand=True,
         )
         comment_in = ft.TextField(
             label=t("extra_inc_lbl_comment"),

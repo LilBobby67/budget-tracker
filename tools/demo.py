@@ -93,6 +93,10 @@ if not _m.todo_folders:
             _m.move_todo_to_folder(_task["id"], _folder)
         else:
             _m.add_todo_folder(_folder)
+# a bill with an end date, to see how many months it has left
+if not any(x.get("description") == "Phone instalments" for x in _m.recurring_bills):
+    _m.add_recurring_bill({"description": "Phone instalments", "price": 35, "start_date": ago(40),
+                           "end_date": (date.today() + timedelta(days=200)).isoformat(), "group": "Home"})
 # one folder with an emoji in place of the folder icon, one with the standard icon
 if "Home" in _m.todo_folders and not _m.folder_emojis:
     _m.set_folder_emoji("todo", "Home", "🏠")

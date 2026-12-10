@@ -10,14 +10,14 @@ BILL = {"start_date": "2026-12-01", "end_date": "2027-12-31", "months": []}
 
 def test_months_left_counts_only_unpaid_months():
     p = (date(2026, 12, 1), date(2026, 12, 31))
-    assert "13 mos" in recurring_bill_status(BILL, "2026-12", "en", *p)[0]
-    assert "12 mos" in recurring_bill_status(BILL, "2026-12", "en", *p, paid_now=True)[0]
+    assert "13 months" in recurring_bill_status(BILL, "2026-12", "en", *p)[0]
+    assert "12 months" in recurring_bill_status(BILL, "2026-12", "en", *p, paid_now=True)[0]
 
 
 def test_last_month_paid_reads_all_paid():
     last = {**BILL, "end_date": "2026-12-31"}
     p = (date(2026, 12, 1), date(2026, 12, 31))
-    assert "1 mo" in recurring_bill_status(last, "2026-12", "en", *p)[0]
+    assert "1 month left" in recurring_bill_status(last, "2026-12", "en", *p)[0]
     assert "All paid" in recurring_bill_status(last, "2026-12", "en", *p, paid_now=True)[0]
 
 
