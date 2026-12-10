@@ -26,11 +26,15 @@ release. Keep your own safe copy of the keys; never put them in this folder.
 
 ## Open items
 
+- **Food / calorie module** is being built on `feature/food`, not on main. Tags (releases) only go on
+  main. Fix finance and to-do things on main and merge main into the branch. Pushing the branch builds
+  "Life Tracker Test" (Actions > Test APK), a separate app with its own data and no update offers.
+  The rename to Life Tracker (visible name only) is on this branch too. Package id, file names and data
+  folders must keep the old name. Camera scanning is left out; input is mainly on the phone; sync of
+  food data comes late.
 - **CSV import of bank statements** (history for statistics): parked, not started. Needs to know which
   banks are used and a sample export with made-up details. Imported history must not change balances.
 - Phone notifications were confirmed on a real phone with v2.4.1, including with the app swiped closed.
-- `.github/workflows/test-apk.yml` (a test APK on push to `feature/**`) has a fixed build number. Raise
-  `BUILD_NUMBER` to the latest release's before using it, or the APK will not install over the app.
 - v2.5.0 (multi-day to-do tasks with a calendar, salary check at each new period) is tagged; the
   release workflow builds the Windows EXE and Android APK from the tag.
 - Multi-day task reminders have not yet been checked on a real phone.

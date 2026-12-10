@@ -63,7 +63,7 @@ jobs:
       - name: Build APK
         run: |
           flet build apk --yes --no-rich-output \
-            --project budget_tracker --product "Budget Tracker" --artifact BudgetTracker \
+            --project budget_tracker --product "Life Tracker" --artifact BudgetTracker \
             --org com.lilbobby67 \
             --android-permissions android.permission.SCHEDULE_EXACT_ALARM=true android.permission.USE_EXACT_ALARM=true \
             --build-version "$VER" --build-number "${{ github.run_number }}" \

@@ -65,12 +65,12 @@ $packArgs = @(
     "--hidden-import", "sync_merge",
     "--hidden-import", "sync_crypto",
     "--hidden-import", "sync_cloud",
-    "--product-name", "Budget Tracker",
-    "--file-description", "Budget Tracker",
+    "--product-name", "Life Tracker",
+    "--file-description", "Life Tracker",
     "--product-version", $ver,
     "--file-version", $fileVer,
-    "--company-name", "Budget Tracker",
-    "--copyright", "(c) Budget Tracker",
+    "--company-name", "Life Tracker",
+    "--copyright", "(c) Life Tracker",
     "--distpath", $dist,
     "--yes"
 )

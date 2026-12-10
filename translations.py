@@ -337,8 +337,8 @@ def canon_cooldown(val):
 TRANSLATIONS = {
     "en": {
         # App & Header
-        "app_title": "Budget Tracker — Personal Finance",
-        "brand_pill": "  💰 Budget Tracker  ",
+        "app_title": "Life Tracker",
+        "brand_pill": "  💰 Life Tracker  ",
         "month_current_suffix": "(Current)",
         "btn_view_file": "📂 View File",
         "lbl_salary": "Net salary",
@@ -425,6 +425,7 @@ TRANSLATIONS = {
         "sync_err_too_soon": 'Too many attempts. Wait a minute and try again.',
         "sync_err_recovery": 'That recovery key does not fit this account.',
         "upd_section": 'App updates',
+        "upd_test_build": "Test app: updates are switched off.",
         "upd_current": 'Installed version: {version}',
         "upd_btn_check": 'Check for updates',
         "upd_checking": 'Checking…',
@@ -1034,7 +1035,7 @@ TRANSLATIONS = {
         "rem_denied": "Notifications are blocked. Allow them in the phone's settings.",
         "rem_bill": "Bill due today",
         "rem_payday": "Payday",
-        "rem_payday_body": "Open Budget Tracker to start the new period.",
+        "rem_payday_body": "Open Life Tracker to start the new period.",
         "rem_purchase": "Planned purchase",
         "rem_purchase_body": "Still to add this month: {cur}{amount} for {name}",
         "data_auto": "Automatic backups",
@@ -1179,7 +1180,7 @@ TRANSLATIONS = {
         "dlg_del_extra_inc_msg": "Remove +{cur}{amount} ({tag}) from this period's income?",
         "btn_add_extra_income_pill": "+ Income",
         # First-Start Onboarding & Initial Period
-        "onboard_title": "Welcome to Budget Tracker",
+        "onboard_title": "Welcome to Life Tracker",
         "onboard_badge": "  👋 Welcome  ",
         "onboard_heading": "Quick First-Time Setup",
         "onboard_subtitle": "Enter what you have right now. Your first period runs from today until your next payday — after that, regular pay periods start automatically.",
@@ -1217,8 +1218,8 @@ TRANSLATIONS = {
     },
     "et": {
         # App & Header
-        "app_title": "Eelarve jälgija",
-        "brand_pill": "  💰 Eelarve jälgija  ",
+        "app_title": "Life Tracker",
+        "brand_pill": "  💰 Life Tracker  ",
         "month_current_suffix": "(Jooksev)",
         "btn_view_file": "📂 Ava fail",
         "lbl_salary": "Netopalk",
@@ -1305,6 +1306,7 @@ TRANSLATIONS = {
         "sync_err_too_soon": 'Liiga palju katseid. Oota minut ja proovi uuesti.',
         "sync_err_recovery": 'See taastevõti ei sobi selle kontoga.',
         "upd_section": 'Rakenduse uuendused',
+        "upd_test_build": "Testrakendus: uuendused on välja lülitatud.",
         "upd_current": 'Paigaldatud versioon: {version}',
         "upd_btn_check": 'Kontrolli uuendusi',
         "upd_checking": 'Kontrollin…',
@@ -1914,7 +1916,7 @@ TRANSLATIONS = {
         "rem_denied": "Teated on blokeeritud. Luba need telefoni seadetes.",
         "rem_bill": "Arve tähtaeg on täna",
         "rem_payday": "Palgapäev",
-        "rem_payday_body": "Ava Budget Tracker uue perioodi alustamiseks.",
+        "rem_payday_body": "Ava Life Tracker uue perioodi alustamiseks.",
         "rem_purchase": "Plaanitud ost",
         "rem_purchase_body": "Sel kuul veel lisada: {cur}{amount} – {name}",
         "data_auto": "Automaatsed varukoopiad",
@@ -2059,7 +2061,7 @@ TRANSLATIONS = {
         "dlg_del_extra_inc_msg": "Kas eemaldada +{cur}{amount} ({tag}) selle perioodi tulust?",
         "btn_add_extra_income_pill": "+ Tulu",
         # First-Start Onboarding & Initial Period
-        "onboard_title": "Tere tulemast Eelarve jälgijasse",
+        "onboard_title": "Tere tulemast rakendusse Life Tracker",
         "onboard_badge": "  👋 Tere tulemast  ",
         "onboard_heading": "Kiire esmane seadistus",
         "onboard_subtitle": "Sisesta, kui palju raha sul praegu on. Esimene periood kestab tänasest järgmise palgapäevani — sealt edasi algavad tavapärased palgaperioodid automaatselt.",
@@ -2097,8 +2099,8 @@ TRANSLATIONS = {
     },
     "ru": {
         # App & Header
-        "app_title": "Бюджет: личные финансы",
-        "brand_pill": "  💰 Трекер бюджета  ",
+        "app_title": "Life Tracker",
+        "brand_pill": "  💰 Life Tracker  ",
         "month_current_suffix": "(Текущий)",
         "btn_view_file": "📂 Открыть файл",
         "lbl_salary": "Зарплата на руки",
@@ -2185,6 +2187,7 @@ TRANSLATIONS = {
         "sync_err_too_soon": 'Слишком много попыток. Подождите минуту и повторите.',
         "sync_err_recovery": 'Этот ключ восстановления не подходит к аккаунту.',
         "upd_section": 'Обновления приложения',
+        "upd_test_build": "Тестовое приложение: обновления отключены.",
         "upd_current": 'Установленная версия: {version}',
         "upd_btn_check": 'Проверить обновления',
         "upd_checking": 'Проверяю…',
@@ -2794,7 +2797,7 @@ TRANSLATIONS = {
         "rem_denied": "Уведомления заблокированы. Разрешите их в настройках телефона.",
         "rem_bill": "Счёт к оплате сегодня",
         "rem_payday": "День зарплаты",
-        "rem_payday_body": "Откройте Budget Tracker, чтобы начать новый период.",
+        "rem_payday_body": "Откройте Life Tracker, чтобы начать новый период.",
         "rem_purchase": "Запланированная покупка",
         "rem_purchase_body": "Ещё отложить в этом месяце: {cur}{amount} — {name}",
         "data_auto": "Автокопии",
@@ -2939,7 +2942,7 @@ TRANSLATIONS = {
         "dlg_del_extra_inc_msg": "Удалить +{cur}{amount} ({tag}) из дохода этого периода?",
         "btn_add_extra_income_pill": "+ Доход",
         # First-Start Onboarding & Initial Period
-        "onboard_title": "Добро пожаловать в Трекер бюджета",
+        "onboard_title": "Добро пожаловать в Life Tracker",
         "onboard_badge": "  👋 Добро пожаловать  ",
         "onboard_heading": "Быстрая настройка",
         "onboard_subtitle": "Укажите, сколько денег у вас есть сейчас. Первый период продлится с сегодняшнего дня до следующей зарплаты, после чего начнутся обычные расчётные периоды.",

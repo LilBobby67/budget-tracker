@@ -1,4 +1,4 @@
-# Budget Tracker
+# Life Tracker
 
 Personal budgeting app built with [Flet](https://flet.dev): one codebase, two UIs.
 

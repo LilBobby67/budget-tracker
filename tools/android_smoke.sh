@@ -4,7 +4,7 @@
 set -euo pipefail
 NEW="$1"
 OLD="${2:-}"
-PKG=com.lilbobby67.budget_tracker
+PKG="${PKG:-com.lilbobby67.budget_tracker}"
 
 launch() {
   adb logcat -c

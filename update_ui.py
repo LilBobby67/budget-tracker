@@ -10,6 +10,7 @@ import flet as ft
 
 from ui_kit import heading
 
+import app_version
 import updater
 from app_version import APP_VERSION
 
@@ -33,6 +34,8 @@ def build_update_section(
     found: Optional[Dict[str, str]] = None,
 ) -> ft.Control:
     """`found` is a newer release already looked up: show it with its install button only."""
+    if app_version.TEST_BUILD:
+        return ft.Text(t("upd_test_build"), size=fs(12), color=p["muted"])
     if mobile:
         # We are running, so any APK left from a previous update is no longer needed.
         updater.cleanup_downloaded_apks()
@@ -190,6 +193,8 @@ async def notify_if_update(
     fs: Callable[[float], float] = lambda x: x,
 ) -> None:
     """Start-up check: pop up only when a newer release exists; stay silent when offline."""
+    if app_version.TEST_BUILD:
+        return
     try:
         info = await asyncio.to_thread(updater.check_latest)
     except updater.UpdateError:

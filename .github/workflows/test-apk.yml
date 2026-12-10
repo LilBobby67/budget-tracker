@@ -1,7 +1,7 @@
 name: Test APK
 
-# Builds a signed APK from a feature branch for trying on a phone. Publishes no release,
-# so installed apps are not offered it.
+# Builds "Life Tracker Test" from a feature branch for trying on a phone. It is a separate app
+# (own package and data, no update offers), installs beside the real one and publishes no release.
 on:
   push:
     branches: ["feature/**"]
@@ -10,9 +10,7 @@ permissions:
   contents: read
 
 env:
-  # Build number of the last release, so this installs over it and the next release over this.
-  BUILD_NUMBER: "24"
-  BUILD_VERSION: "2.4.1"
+  BUILD_VERSION: "2.6.0"
 
 jobs:
   android:
@@ -27,17 +25,20 @@ jobs:
         with:
           python-version: "3.13"
       - name: Stamp version
-        run: sed -i "s/^APP_VERSION = .*/APP_VERSION = \"$BUILD_VERSION\"/" app_version.py
+        run: |
+          sed -i "s/^APP_VERSION = .*/APP_VERSION = \"$BUILD_VERSION\"/" app_version.py
+          sed -i "s/^TEST_BUILD = .*/TEST_BUILD = True/" app_version.py
+          grep -q "^TEST_BUILD = True" app_version.py
       - run: pip install -c constraints.txt flet flet-cli
       - name: Decode signing key
         run: echo "${{ secrets.ANDROID_KEYSTORE_BASE64 }}" | base64 -d > "$RUNNER_TEMP/release.jks"
       - name: Build APK
         run: |
           flet build apk --yes --no-rich-output \
-            --project budget_tracker --product "Budget Tracker" --artifact BudgetTracker \
+            --project life_tracker_test --product "Life Tracker Test" --artifact LifeTrackerTest \
             --org com.lilbobby67 \
             --android-permissions android.permission.SCHEDULE_EXACT_ALARM=true android.permission.USE_EXACT_ALARM=true \
-            --build-version "$BUILD_VERSION" --build-number "$BUILD_NUMBER" \
+            --build-version "$BUILD_VERSION" --build-number "${{ github.run_number }}" \
             --android-adaptive-icon-background "#0B1325" --splash-color "#0B1325" --splash-dark-color "#0B1325" \
             --android-signing-key-store "$RUNNER_TEMP/release.jks" \
             --android-signing-key-store-password "${{ secrets.ANDROID_KEYSTORE_PASSWORD }}" \
@@ -45,11 +46,11 @@ jobs:
             --android-signing-key-alias "${{ secrets.ANDROID_KEY_ALIAS }}" \
             --exclude archive_tkinter --exclude tools --exclude .github --exclude exe_build --exclude supabase \
             --exclude "test_*.py" --exclude API.env --exclude docs --exclude budget_desktop_ui.py --exclude win32_titlebar.py
-          cp build/apk/*.apk BudgetTracker-test.apk
+          cp build/apk/*.apk LifeTrackerTest.apk
       - uses: actions/upload-artifact@v4
         with:
-          name: BudgetTracker-test-apk
-          path: BudgetTracker-test.apk
+          name: LifeTrackerTest-apk
+          path: LifeTrackerTest.apk
 
   smoke:
     needs: [android]
@@ -58,12 +59,8 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
-          name: BudgetTracker-test-apk
+          name: LifeTrackerTest-apk
           path: out
-      - name: Fetch the published APK
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: gh release download --pattern BudgetTracker.apk --dir previous
       - name: Enable KVM
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
@@ -73,4 +70,4 @@ jobs:
         with:
           api-level: 34
           arch: x86_64
-          script: bash tools/android_smoke.sh out/BudgetTracker-test.apk previous/BudgetTracker.apk
+          script: PKG=com.lilbobby67.life_tracker_test bash tools/android_smoke.sh out/LifeTrackerTest.apk
