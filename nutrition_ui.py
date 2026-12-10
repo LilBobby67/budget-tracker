@@ -15,7 +15,7 @@ import flet.canvas as cv
 from budget_data_manager import contrast_text_for_bg, parse_amount
 from charts import build_vertical_bar_chart, make_responsive_canvas, with_alpha
 from nutrition_data import (
-    ACTIVITY, ADULT_AGE, FLOOR, MEALS, PACES, Nutrition, bmi, bmi_body_fat, bmi_category, healthy_weights, meal_for_hour, recipe_per100,
+    ACTIVITY, ADULT_AGE, FLOOR, MAX_PORTIONS, MEALS, PACES, Nutrition, bmi, bmi_body_fat, bmi_category, healthy_weights, meal_for_hour, recipe_per100,
     recipe_totals, scaled, tape_body_fat, waist_category,
 )
 from translations import SHORT_WEEKDAYS, format_short_date
@@ -171,6 +171,10 @@ class _Screen:
             )
         )
 
+    def log_day(self) -> str:
+        """The day on screen, but never a future one: food is logged when it is eaten."""
+        return min(self.store.day, date.today().isoformat())
+
     def close(self, count: int = 1) -> None:
         for _ in range(count):
             self.page.pop_dialog()
@@ -228,7 +232,7 @@ class _Screen:
         meal_dd = self.meal_dropdown(meal)
         preview = self.text("", 14, bold=True)
         price = self.field(f"{self.t('food_price')} ({self.data_mgr.currency})", "", number=True)
-        show_price = self.store.day == date.today().isoformat() and not self.data_mgr.view_mode
+        show_price = self.log_day() == date.today().isoformat() and not self.data_mgr.view_mode
 
         def refresh(e=None) -> None:
             try:
@@ -258,7 +262,7 @@ class _Screen:
             cost = self.read(price) if show_price else 0.0
             if amount is None or cost is None:
                 return
-            self.store.log_food(self.store.day, meal_dd.value or meal, food, amount)
+            self.store.log_food(self.log_day(), meal_dd.value or meal, food, amount)
             self.add_expense(food["name"], cost)
             self.close(depth)
 
@@ -288,7 +292,7 @@ class _Screen:
         fat = self.field(self.t("food_fat_g"), "", number=True)
         meal_dd = self.meal_dropdown(meal)
         price = self.field(f"{self.t('food_price')} ({self.data_mgr.currency})", "", number=True)
-        show_price = self.store.day == date.today().isoformat() and not self.data_mgr.view_mode
+        show_price = self.log_day() == date.today().isoformat() and not self.data_mgr.view_mode
         full = not self.store.data["protein_first"]
 
         def save(e) -> None:
@@ -600,19 +604,21 @@ class _Screen:
     def day_bar(self) -> ft.Control:
         today = date.today()
         day = date.fromisoformat(self.store.day)
-        label = {0: self.t("food_today"), -1: self.t("food_yesterday")}.get((day - today).days) or format_short_date(
+        furthest = max(today, date.fromisoformat(self.store.last_planned_day() or today.isoformat()))
+        names = {0: self.t("food_today"), -1: self.t("food_yesterday"), 1: self.t("food_tomorrow")}
+        label = names.get((day - today).days) or format_short_date(
             self.data_mgr.language, day, include_year=day.year != today.year)
 
         def go(step: int):
             def handler(e):
-                self.store.day = min(today, day + timedelta(days=step)).isoformat()
+                self.store.day = min(furthest, day + timedelta(days=step)).isoformat()
                 self.on_changed()
             return handler
 
         weekday = SHORT_WEEKDAYS.get(self.data_mgr.language, SHORT_WEEKDAYS["en"])[day.weekday()]
         return self.stepper(
             label, f"{weekday}, {format_short_date(self.data_mgr.language, day)}",
-            go(-1), go(1) if day < today else None,
+            go(-1), go(1) if day < furthest else None,
             self.icon_button(ft.Icons.NOTIFICATIONS_NONE_ROUNDED, lambda e: self.reminder_settings(), self.t("food_reminders")),
             self.icon_button(ft.Icons.TRACK_CHANGES, lambda e: self.settings(), self.t("food_targets")),
         )
@@ -882,9 +888,47 @@ class _Screen:
             ))
         return self.card([header, *rows])
 
+    def planned_card(self) -> Optional[ft.Control]:
+        """The meal-prep portions waiting on the day on screen."""
+        items = self.store.planned(self.store.day)
+        if not items:
+            return None
+        arrived = self.store.day <= date.today().isoformat()
+        controls: List[ft.Control] = [self.text(self.t("food_planned"), 13.5, bold=True)]
+        for item in items:
+            def eat(e, ident=item["id"]):
+                self.store.eat_planned(ident)
+                self.on_changed()
+
+            def skip(e, ident=item["id"]):
+                self.store.skip_planned(ident)
+                self.on_changed()
+
+            controls.append(ft.Row(
+                [
+                    ft.Column(
+                        [self.text(f"{item['name']} · {_num(item['grams'])} g", 12.5),
+                         self.muted(f"{self.t('food_meal_' + item['meal'])} · {self.macro_line(item)}", 10.5)],
+                        spacing=0, tight=True, expand=True,
+                    ),
+                    *([self.button(self.t("food_eaten"), eat, filled=True, icon=ft.Icons.CHECK)] if arrived else []),
+                    self.icon_button(ft.Icons.CLOSE, skip, self.t("food_skip"), points=16),
+                ],
+                spacing=6,
+            ))
+        if not arrived:
+            controls.append(self.muted(self.t("food_prep_future"), 10.5))
+        return self.card(controls)
+
     def today(self) -> ft.Control:
+        planned = self.planned_card()
+        if self.store.day > date.today().isoformat():  # nothing can be logged ahead, only looked at
+            ahead = [self.day_bar(), *([planned] if planned else [])]
+            if self.mobile:
+                return self.scroller(ahead)
+            return ft.Column([ft.Container(c, width=self.size(420)) for c in ahead], spacing=10, expand=True)
         quick = self.quick_log()
-        top = [self.summary(), self.actions(), *([quick] if quick else [])]
+        top = [self.summary(), *([planned] if planned else []), self.actions(), *([quick] if quick else [])]
         meals = [self.meal_card(m) for m in MEALS]
         if self.mobile:
             return self.scroller([self.day_bar(), *top, *meals, self.water_card(), ft.Container(height=80)])
@@ -934,18 +978,103 @@ class _Screen:
         if recipe and not self.data_mgr.view_mode:
             shop = self.button(self.t("food_shop"), lambda e: self.shop(recipe), icon=ft.Icons.ADD_SHOPPING_CART)
             shop.tooltip = self.t("food_to_todo")
+        prep = None
+        if recipe and not self.data_mgr.view_mode:
+            prep = self.button(self.t("food_prep"), lambda e: self.prep_dialog(recipe, food), icon=ft.Icons.EVENT_REPEAT)
+        wide = [b for b in (prep, shop) if b]
         # on a phone the buttons get their own line, so a long name stays readable
         if self.mobile:
             icons = ft.Row(buttons, spacing=0, tight=True)
             actions = ft.Row(
-                [shop, icons] if shop else [icons], wrap=True, vertical_alignment=ft.CrossAxisAlignment.CENTER,
-                alignment=ft.MainAxisAlignment.SPACE_BETWEEN if shop else ft.MainAxisAlignment.END,
+                [*wide, icons], wrap=True, spacing=8, vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                alignment=ft.MainAxisAlignment.END,
             )
             content: ft.Control = ft.Column([label, actions], spacing=4, tight=True, horizontal_alignment=ft.CrossAxisAlignment.STRETCH)
         else:
             label.expand = True
-            content = ft.Row([label, *([shop] if shop else []), *buttons], spacing=2)
+            content = ft.Row([label, *wide, *buttons], spacing=2)
         return self.card([content])
+
+    def short_day(self, iso: str) -> str:
+        return format_short_date(self.data_mgr.language, date.fromisoformat(iso))
+
+    def prep_dialog(self, recipe: Dict[str, Any], food: Dict[str, Any]) -> None:
+        """Split a cooked batch of ``recipe`` into portions for the coming days."""
+        cooked = float(recipe.get("cooked_g", 0) or 0) or sum(float(i.get("grams", 0) or 0) for i in recipe["ingredients"])
+        count = self.field(self.t("food_prep_portions"), 4, number=True)
+        meal_dd = self.meal_dropdown("lunch")
+        today = date.today()
+        start = ft.Dropdown(
+            label=self.t("food_prep_start"), value="1",
+            options=[ft.DropdownOption(key="0", text=self.t("food_today")),
+                     ft.DropdownOption(key="1", text=self.t("food_tomorrow"))],
+        )
+        preview = self.text("", 12.5, bold=True)
+
+        def portions() -> int:
+            try:
+                number = int((count.value or "").strip())
+            except ValueError:
+                return 0
+            return number if 1 <= number <= MAX_PORTIONS else 0
+
+        def first_day() -> date:
+            return today + timedelta(days=int(start.value or "1"))
+
+        def refresh(e=None) -> None:
+            number = portions()
+            grams = cooked / number if number else 0
+            preview.value = self.t(
+                "food_prep_each", n=number, grams=_num(grams), kcal=_num(scaled(food, grams)["kcal"]),
+                date=self.short_day((first_day() + timedelta(days=number - 1)).isoformat()),
+            ) if number else self.t("food_prep_bad", max=MAX_PORTIONS)
+            if e is not None:
+                preview.update()
+
+        count.on_change = refresh
+        start.on_select = refresh
+
+        def save(e) -> None:
+            number = portions()
+            if not number:
+                refresh()
+                self.page.update()
+                return
+            self.store.plan_batch(food, cooked, number, meal_dd.value or "lunch", first_day().isoformat())
+            self.page.pop_dialog()
+            self.page.show_dialog(ft.SnackBar(content=ft.Text(self.t("food_prep_done", n=number))))
+            self.on_changed()
+
+        refresh()
+        self.dialog(ft.Icons.EVENT_REPEAT, recipe["name"], [count, meal_dd, start, preview], self.t("food_prep_save"), save)
+
+    def batch_list(self) -> List[ft.Control]:
+        batches = self.store.batches()
+        if not batches:
+            return []
+        controls: List[ft.Control] = [self.text(self.t("food_prep_card"), 14, bold=True)]
+        for batch in batches:
+            def delete(e, ident=batch["batch"], name=batch["name"], left=batch["left"]):
+                def confirm(ev):
+                    self.store.delete_batch(ident)
+                    self.close()
+
+                self.dialog(ft.Icons.DELETE_OUTLINE_ROUNDED, name, [self.text(self.t("food_prep_delete", n=left))],
+                            self.t("food_delete"), confirm)
+
+            controls.append(self.card([ft.Row(
+                [
+                    ft.Column(
+                        [self.text(batch["name"], 13, bold=True),
+                         self.muted(self.t("food_prep_left", n=batch["left"], grams=_num(batch["grams"]),
+                                           date=self.short_day(batch["last"])), 10.5)],
+                        spacing=0, tight=True, expand=True,
+                    ),
+                    self.icon_button(ft.Icons.DELETE_OUTLINE_ROUNDED, delete, self.t("food_delete"), self.p["danger"]),
+                ],
+                spacing=4,
+            )]))
+        return controls
 
     def library(self) -> ft.Control:
         recipes = {f"r:{r['id']}": r for r in self.store.data["recipes"]}
@@ -955,6 +1084,7 @@ class _Screen:
                  self.button(self.t("food_new_recipe"), lambda e: self.edit_recipe(), icon=ft.Icons.MENU_BOOK_OUTLINED)],
                 wrap=True, spacing=8, run_spacing=8,
             ),
+            *self.batch_list(),
             self.text(self.t("food_my_recipes"), 14, bold=True),
         ]
         controls += [self.food_row(f, recipes[f["key"]]) for f in self.store.recipe_foods()] or [self.muted(self.t("food_no_recipes"))]

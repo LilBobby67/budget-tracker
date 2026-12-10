@@ -1,6 +1,6 @@
 # Continuing work on another PC
 
-State as of 2026-12-10: `main` is the working branch and v2.6.1 is the latest tag. Older `feature/*`,
+State as of 2026-12-11: `main` is the working branch and v2.7.0 is the latest tag. Older `feature/*`,
 `fix/*` and `ui/*` branches are finished work.
 
 ## Setup
@@ -28,6 +28,13 @@ release. Keep your own safe copy of the keys; never put them in this folder.
 
 Ideas not built yet are in [IDEAS.md](IDEAS.md).
 
+- **v2.7.0** adds meal prep (a cooked batch split into planned portions, `prepped` in `nutrition.json`), a new
+  logo and a fix for white text on light themes at other UI sizes. Not yet checked on a real phone: meal prep,
+  its sync between PC and phone, and the new home screen icon. A device on an older version does not show
+  planned portions.
+- The logo files are `assets/icon.png` (1024, also the Android icon, white background in the two build
+  workflows), `assets/logo_mark.png` (top bar) and `assets/app_icon.ico` (Windows). The thin lines are faint at
+  the smallest phone top-bar size; a thicker-line variant was offered, not asked for.
 - **v2.6.1** (remembered tab, new settings screens) has only been checked in the demos. Not yet tried on a real
   phone: swiping the settings panel closed (its handle is now drawn by the app), and the new Income and Budget
   period settings pages.

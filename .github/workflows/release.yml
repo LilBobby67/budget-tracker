@@ -67,7 +67,7 @@ jobs:
             --org com.lilbobby67 \
             --android-permissions android.permission.SCHEDULE_EXACT_ALARM=true android.permission.USE_EXACT_ALARM=true \
             --build-version "$VER" --build-number "${{ github.run_number }}" \
-            --android-adaptive-icon-background "#0B1325" --splash-color "#0B1325" --splash-dark-color "#0B1325" \
+            --android-adaptive-icon-background "#FFFFFF" --splash-color "#0B1325" --splash-dark-color "#0B1325" \
             --android-signing-key-store "$RUNNER_TEMP/release.jks" \
             --android-signing-key-store-password "${{ secrets.ANDROID_KEYSTORE_PASSWORD }}" \
             --android-signing-key-password "${{ secrets.ANDROID_KEY_PASSWORD }}" \

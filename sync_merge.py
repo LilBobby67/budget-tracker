@@ -36,7 +36,7 @@ REFERENCES = {
 }
 
 # The food document (nutrition.json): lists of records, and settings merged entry by entry.
-FOOD_RECORDS = ("foods", "recipes", "meals")
+FOOD_RECORDS = ("foods", "recipes", "meals", "prepped")
 FOOD_MAPS = ("targets", "body", "goal", "last_grams", "prices", "weights", "shopped")
 
 _MISSING = object()

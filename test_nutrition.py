@@ -376,3 +376,41 @@ def test_both_apps_open_where_they_were_closed(tmp_path, monkeypatch):
     phone = fake_page()
     flet_app.main(phone)
     assert len(phone.navigation_bar.destinations) == 5 and phone.navigation_bar.selected_index == 3
+
+
+def batch(food, portions=4, first=TODAY):
+    rice = food.find("b:rice_dry", "en")
+    food.save_recipe("Rice", [{"name": rice["name"], "grams": 100, **{k: rice[k] for k in nd.MACROS}}], 300)
+    dish = food.find(f"r:{food.data['recipes'][-1]['id']}", "en")
+    food.plan_batch(dish, 300, portions, "lunch", first)
+
+
+def test_a_batch_is_planned_one_portion_a_day_and_counts_only_when_eaten(tmp_path):
+    food = Nutrition(str(tmp_path))
+    batch(food)
+    tomorrow = (date.today() + timedelta(days=1)).isoformat()
+    assert food.batches()[0]["left"] == 4 and food.batches()[0]["grams"] == 75
+    assert food.last_planned_day() == (date.today() + timedelta(days=3)).isoformat()
+    assert food.totals(TODAY)["kcal"] == 0
+    food.eat_planned(food.planned(TODAY)[0]["id"])
+    assert food.totals(TODAY, "lunch")["kcal"] == 90 and not food.planned(TODAY)
+    assert set(food.entries(TODAY)[0]) == {"id", "meal", "name", "key", "grams", *nd.MACROS}
+    food.skip_planned(food.planned(tomorrow)[0]["id"])
+    again = Nutrition(str(tmp_path))
+    assert again.batches()[0]["left"] == 2 and not again.entries(tomorrow)
+    again.delete_batch(again.batches()[0]["batch"])
+    assert not again.batches() and again.last_planned_day() == ""
+
+
+def test_future_days_show_planned_portions_and_log_nothing_ahead(tmp_path, monkeypatch):
+    monkeypatch.setattr(ft.BaseControl, "update", lambda self: None)
+    data_mgr = BudgetDataManager(base_dir=str(tmp_path))
+    food = Nutrition(str(tmp_path))
+    batch(food, portions=2)
+    palette = dict.fromkeys(("surface", "border", "primary", "muted", "text", "danger"), "#000000")
+    food.day = food.last_planned_day()
+    screen = nutrition_ui._Screen(
+        fake_page(), data_mgr, food, palette, lambda key, **kw: key, True, lambda x: x, lambda: None)
+    assert screen.log_day() == TODAY
+    words = [getattr(c, "value", None) for c in walk(screen.today())]
+    assert "food_planned" in words and "food_prep_future" in words

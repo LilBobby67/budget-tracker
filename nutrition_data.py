@@ -19,6 +19,7 @@ from storage import next_id, write_atomic
 FILE = "nutrition.json"
 MEALS = ("breakfast", "lunch", "dinner", "snack")
 MACROS = ("kcal", "protein", "carbs", "fat")
+MAX_PORTIONS = 14
 _LANG_COLUMN = {"en": 1, "et": 2, "ru": 3}
 
 
@@ -41,6 +42,7 @@ def default_data() -> Dict[str, Any]:
         "body": {"sex": "", "birth_year": 0, "waist": 0, "neck": 0, "hip": 0, "lower_limits": False, "activity": ""},
         "goal": {"weight": 0, "pace": "steady"},
         "meals": [],  # saved meals, logged again in one tap
+        "prepped": [],  # portions of a cooked batch waiting on their day to be eaten
         "prices": {},  # food key -> what a pack costs and weighs
         "reminders": {"dinner_on": False, "dinner_at": "19:00", "weigh_on": False, "weigh_at": "08:00", "weigh_day": "0"},
     }
@@ -435,6 +437,60 @@ class Nutrition:
         if not target or not logged:
             return None
         return _round(sum(target - self.totals(d)["kcal"] for d in logged))
+
+    # --- meal prep ---
+
+    def plan_batch(self, dish: Dict[str, Any], cooked_g: float, portions: int, meal: str, first: str) -> None:
+        """Split a cooked dish into equal portions, one a day from ``first``. Nothing counts as eaten
+        until a portion is marked so."""
+        if not 1 <= portions <= MAX_PORTIONS or cooked_g <= 0:
+            raise ValueError("A batch needs a cooked weight and a sensible number of portions.")
+        grams = _round(cooked_g / portions)
+        items = self.data["prepped"]
+        batch = next_id(items)
+        for number in range(portions):
+            items.append({
+                "id": next_id(items), "batch": batch, "meal": meal, "name": dish["name"], "key": dish["key"],
+                "day": (date.fromisoformat(first) + timedelta(days=number)).isoformat(),
+                "grams": grams, **scaled(dish, grams),
+            })
+        self.save()
+
+    def planned(self, day: str) -> List[Dict[str, Any]]:
+        """The portions waiting on ``day``, in the order of the meals."""
+        found = [p for p in self.data["prepped"] if p["day"] == day]
+        return sorted(found, key=lambda p: MEALS.index(p["meal"]) if p["meal"] in MEALS else len(MEALS))
+
+    def eat_planned(self, portion_id: int) -> None:
+        """Log a planned portion on its day."""
+        item = next((p for p in self.data["prepped"] if p["id"] == portion_id), None)
+        if item is None:
+            return
+        self._append(item["day"], {k: v for k, v in item.items() if k not in ("id", "batch", "day")})
+        self.skip_planned(portion_id)
+
+    def skip_planned(self, portion_id: int) -> None:
+        self.data["prepped"] = [p for p in self.data["prepped"] if p["id"] != portion_id]
+        self.save()
+
+    def batches(self) -> List[Dict[str, Any]]:
+        """What is left of each batch: portions, size and the days they are planned on."""
+        found: Dict[int, List[Dict[str, Any]]] = {}
+        for item in self.data["prepped"]:
+            found.setdefault(item["batch"], []).append(item)
+        out = [
+            {"batch": batch, "name": items[0]["name"], "left": len(items), "grams": items[0]["grams"],
+             "first": min(i["day"] for i in items), "last": max(i["day"] for i in items)}
+            for batch, items in found.items()
+        ]
+        return sorted(out, key=lambda b: (b["first"], b["name"]))
+
+    def delete_batch(self, batch: int) -> None:
+        self.data["prepped"] = [p for p in self.data["prepped"] if p["batch"] != batch]
+        self.save()
+
+    def last_planned_day(self) -> str:
+        return max((p["day"] for p in self.data["prepped"]), default="")
 
     # --- goal ---
 

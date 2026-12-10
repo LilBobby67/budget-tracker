@@ -11,7 +11,6 @@ Collected on 2026-12-10 from the conversations so far. Nothing here is approved 
 
 ## Food
 - **Barcode and online food search** (Open Food Facts). Suggested because the built-in list is small.
-- Meal-prep split: spread one cooked batch over the coming days.
 - Adaptive calorie target: a weekly suggestion from average intake against the weight trend.
 - The original plan is in `nutrition_module_plan.md`. It was a starting point; the built module differs
   (one `nutrition_ui.py` for both apps, food syncs with the budget). The "kcal avoided" idea was dropped.

@@ -413,7 +413,6 @@ def main(page: ft.Page):
 
         light_pal = resolve_theme_palette(data_mgr.color_theme, False)
         dark_pal = resolve_theme_palette(data_mgr.color_theme, True)
-        scaled_tt = build_scaled_text_theme(data_mgr.ui_scale)
         desktop_font = None
         if sys.platform == "win32" and not getattr(page, "web", False):
             win_build = getattr(sys.getwindowsversion(), "build", 0)
@@ -455,7 +454,7 @@ def main(page: ft.Page):
             color_scheme_seed=light_pal["primary"],
             scaffold_bgcolor=light_pal["bg"],
             card_bgcolor=light_pal["surface"],
-            text_theme=scaled_tt,
+            text_theme=build_scaled_text_theme(data_mgr.ui_scale, light_pal["text"]),
             font_family=desktop_font,
             scrollbar_theme=_build_scrollbar_theme(light_pal, False),
             use_material3=True,
@@ -465,7 +464,7 @@ def main(page: ft.Page):
             color_scheme_seed=dark_pal["primary"],
             scaffold_bgcolor=dark_pal["bg"],
             card_bgcolor=dark_pal["surface"],
-            text_theme=scaled_tt,
+            text_theme=build_scaled_text_theme(data_mgr.ui_scale, dark_pal["text"]),
             font_family=desktop_font,
             scrollbar_theme=_build_scrollbar_theme(dark_pal, True),
             use_material3=True,
@@ -1211,10 +1210,10 @@ def main(page: ft.Page):
 
         logo = ft.Row(
             [
-                ft.Image(src="logo_mark.png", height=sc(26), width=sc(26), fit=ft.BoxFit.CONTAIN),
-                ft.Text("Life Tracker", size=fsc(15), weight=ft.FontWeight.BOLD, color=p["text"]),
+                ft.Image(src="logo_mark.png", height=sc(CONTROL_H), width=sc(CONTROL_H), fit=ft.BoxFit.CONTAIN),
+                ft.Text("Life Tracker", size=fsc(17), weight=ft.FontWeight.BOLD, color=p["text"]),
             ],
-            spacing=6,
+            spacing=8,
             tight=True,
             vertical_alignment=ft.CrossAxisAlignment.CENTER,
         )

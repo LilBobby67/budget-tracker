@@ -170,6 +170,11 @@ if not _food.data["prices"]:
                                  ("b:rice_dry", 2.2, 1000), ("b:oil", 7.5, 750), ("b:pepper", 3.2, 600)):
         _food.set_price(_key, _price, _grams)
 
+# a cooked batch split over the next days, with the first portion waiting today
+if not _food.data["prepped"] and _food.data["recipes"]:
+    _dish = _food.recipe_foods()[0]
+    _food.plan_batch(_dish, _food.data["recipes"][0]["cooked_g"] or 1000, 4, "dinner", date.today().isoformat())
+
 # a few weeks of history for the statistics, added beside whatever was already typed into the demo
 if len(_food.data["log"]) < 5:
     _basic = {f["key"]: f for f in _food.basic_foods("en")}

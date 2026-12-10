@@ -1242,12 +1242,14 @@ class TimeField:
         )
 
 
-def build_scaled_text_theme(scale: float) -> Optional[ft.TextTheme]:
+def build_scaled_text_theme(scale: float, color: str) -> Optional[ft.TextTheme]:
+    """Text sizes for a UI size other than 100%. ``color`` is the theme's text colour: these styles replace
+    the built-in ones, and without a colour of their own plain texts are drawn white, even on light themes."""
     if abs(scale - 1.0) < 1e-3:
         return None
 
     def _ts(base: float) -> ft.TextStyle:
-        return ft.TextStyle(size=round(max(10.0, base * scale), 1))
+        return ft.TextStyle(size=round(max(10.0, base * scale), 1), color=color)
 
     return ft.TextTheme(
         display_large=_ts(57),

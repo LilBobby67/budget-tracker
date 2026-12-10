@@ -593,7 +593,6 @@ def main(page: ft.Page):
 
         light_pal = resolve_theme_palette(data_mgr.color_theme, False)
         dark_pal = resolve_theme_palette(data_mgr.color_theme, True)
-        scaled_tt = build_scaled_text_theme(data_mgr.ui_scale)
         desktop_font = None
         if not is_mobile and sys.platform == "win32" and not getattr(page, "web", False):
             win_build = getattr(sys.getwindowsversion(), "build", 0)
@@ -604,7 +603,7 @@ def main(page: ft.Page):
             color_scheme_seed=light_pal["primary"],
             scaffold_bgcolor=light_pal["bg"],
             card_bgcolor=light_pal["surface"],
-            text_theme=scaled_tt,
+            text_theme=build_scaled_text_theme(data_mgr.ui_scale, light_pal["text"]),
             font_family=desktop_font,
             use_material3=True,
             scrollbar_theme=scrollbar,
@@ -614,7 +613,7 @@ def main(page: ft.Page):
             color_scheme_seed=dark_pal["primary"],
             scaffold_bgcolor=dark_pal["bg"],
             card_bgcolor=dark_pal["surface"],
-            text_theme=scaled_tt,
+            text_theme=build_scaled_text_theme(data_mgr.ui_scale, dark_pal["text"]),
             font_family=desktop_font,
             use_material3=True,
             scrollbar_theme=scrollbar,
@@ -1124,8 +1123,9 @@ def main(page: ft.Page):
         if money and extra_buttons and width < 430:
             month_selector.content.controls.pop(0)  # the chart icon: the dates need the room
         # Next to the period there is room for the picture alone; without it the name fits too.
+        logo_size = 30 if money and extra_buttons else 40  # smaller when sync or users buttons share the bar
         title_items: List[ft.Control] = [
-            ft.Image(src="logo_mark.png", height=28, width=28, fit=ft.BoxFit.CONTAIN),
+            ft.Image(src="logo_mark.png", height=logo_size, width=logo_size, fit=ft.BoxFit.CONTAIN),
             month_selector if money else ft.Text("Life Tracker", size=17, weight=ft.FontWeight.BOLD, color=p["text"]),
         ]
         if money and not data_mgr.view_mode:
