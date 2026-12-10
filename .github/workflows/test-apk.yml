@@ -11,6 +11,9 @@ permissions:
 
 env:
   BUILD_VERSION: "2.6.0"
+  # pypi.flet.dev, where the Android wheels come from, is sometimes slow
+  PIP_DEFAULT_TIMEOUT: "120"
+  PIP_RETRIES: "10"
 
 jobs:
   android:
