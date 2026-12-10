@@ -9,8 +9,9 @@ import hashlib
 import json
 import math
 import os
+import random
 import time
-from typing import Any, Dict, Iterator, Optional
+from typing import Any, Dict, Iterator, List, Optional
 
 JOURNAL_FILE = "txn_journal.json"
 LOCK_FILE = ".budget.lock"
@@ -218,3 +219,20 @@ class Store:
         self.seen = seen  # so the caller notices the files changed under it
         os.remove(journal_path)
         return True
+
+
+def next_id(items: List[Dict[str, Any]]) -> int:
+    """Generate a unique integer ID.
+
+    Based on the clock, so that two synced devices do not hand out the same number and a deleted
+    record's number is not used again. Stays below 2**53.
+    """
+    max_id = 0
+    for item in items:
+        try:
+            val = int(item.get("id", 0))
+            if val > max_id:
+                max_id = val
+        except (TypeError, ValueError):
+            continue
+    return max(max_id + 1, time.time_ns() // 1_000_000 * 1000 + random.randrange(1000))

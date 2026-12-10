@@ -26,10 +26,16 @@ import sync_engine
 import sync_ui
 import users_ui
 from data_ui import attach, build_backup_section, convert_foreign
+from nutrition_data import Nutrition
+from nutrition_ui import build_food_toggle, build_food_view, open_add_food
 from category_ui import build_category_legend
 from storage import parse_amount
 from purchases_ui import build_purchases_card
 from ui_kit import (
+    keep_scroll,
+    SubtaskEditor,
+    subtask_list,
+    link_dialog,
     SPAN_COLORS,
     AutoScroll,
     DayRange,
@@ -57,6 +63,7 @@ from ui_kit import (
 )
 
 from budget_data_manager import (
+    entry_amount,
     BudgetDataManager,
     CATEGORIES,
     clean_notify,
@@ -480,6 +487,8 @@ def main(page: ft.Page):
     selected_tab_index = 0
     selected_section = "finance"  # "finance" (5 tabs) or "todo"; finance tab index is kept while in todo
     selected_todo_tab = "list"  # "list" or "calendar" inside the To-Do section
+    selected_food_tab = "today"  # "today", "library", "progress" or "body" inside the Food section
+    food = Nutrition(data_mgr.base_dir)
     search_query = ""
     filter_type = "All"
     filter_necessity = "All Needs/Wants"
@@ -906,7 +915,16 @@ def main(page: ft.Page):
     def update_fab():
         p = pal()
         fab_fg = contrast_text_for_bg(p["primary"])
-        if selected_section == "todo":
+        if selected_section == "food":
+            page.floating_action_button = None if selected_food_tab in ("progress", "body") else ft.FloatingActionButton(
+                icon=ft.Icons.ADD,
+                bgcolor=p["primary"],
+                foreground_color=fab_fg,
+                tooltip=t("food_add" if selected_food_tab == "today" else "food_new_food"),
+                on_click=lambda e: open_add_food(
+                    page, data_mgr, food, p=pal(), t=t, on_changed=refresh_all, new_food=selected_food_tab == "library"),
+            )
+        elif selected_section == "todo":
             page.floating_action_button = None if data_mgr.view_mode else ft.FloatingActionButton(
                 icon=ft.Icons.ADD,
                 bgcolor=p["primary"],
@@ -1026,6 +1044,9 @@ def main(page: ft.Page):
         page.show_dialog(dlg)
 
     def update_chrome():
+        nonlocal selected_section
+        if selected_section == "food" and not food.enabled:
+            selected_section = "finance"
         p = pal()
         period_lbl = data_mgr.format_period(compact=True)
         month_text = (
@@ -1064,7 +1085,7 @@ def main(page: ft.Page):
         extra_buttons = [b for b in (sync_btn, users_btn) if b]
         if sync_btn:  # narrower than usual, so the logo keeps its place
             sync_btn.width, sync_btn.padding = 36, 0
-        money = selected_section != "todo"  # the period and Payday mean nothing to the to-do list
+        money = selected_section == "finance"  # the period and Payday mean nothing to the other sections
         if money and extra_buttons and width < 430:
             month_selector.content.controls.pop(0)  # the chart icon: the dates need the room
         # Next to the period there is room for the picture alone; without it the name fits too.
@@ -1183,6 +1204,20 @@ def main(page: ft.Page):
             on_change=on_nav_change,
         )
         scale_control_tree(page.navigation_bar)
+        if selected_section == "food":
+            page.navigation_bar = ft.NavigationBar(
+                bgcolor=p["surface"],
+                indicator_color=ft.Colors.with_opacity(0.16, p["primary"]),
+                destinations=[
+                    ft.NavigationBarDestination(icon=colored_icon(ft.Icons.TODAY_OUTLINED), selected_icon=colored_icon(ft.Icons.TODAY), label=t("food_tab_today")),
+                    ft.NavigationBarDestination(icon=colored_icon(ft.Icons.MENU_BOOK_OUTLINED), selected_icon=colored_icon(ft.Icons.MENU_BOOK), label=t("food_tab_library")),
+                    ft.NavigationBarDestination(icon=colored_icon(ft.Icons.TRENDING_UP_OUTLINED), selected_icon=colored_icon(ft.Icons.TRENDING_UP), label=t("food_tab_progress")),
+                    ft.NavigationBarDestination(icon=colored_icon(ft.Icons.MONITOR_WEIGHT_OUTLINED), selected_icon=colored_icon(ft.Icons.MONITOR_WEIGHT), label=t("food_tab_body")),
+                ],
+                selected_index=("today", "library", "progress", "body").index(selected_food_tab),
+                on_change=on_food_nav_change,
+            )
+            scale_control_tree(page.navigation_bar)
         if selected_section == "todo":
             # To-Do has its own two bottom tabs; Finance's selected tab is remembered separately.
             page.navigation_bar = ft.NavigationBar(
@@ -1202,6 +1237,7 @@ def main(page: ft.Page):
     TX_PAGE_SIZE = 40
     SAV_PAGE_SIZE = 40
     tab_cache: Dict[int, ft.Control] = {}
+    live_views: Dict[int, ft.Control] = {}  # the view last shown per tab: redrawn in place to keep its scroll position
     impulse_built_at: List[float] = [0.0]
     search_debounce_state: Dict[str, Any] = {"timer": None, "gen": 0}
 
@@ -1217,6 +1253,8 @@ def main(page: ft.Page):
 
     def render_active_tab(force: bool = True):
         key = (6 if selected_todo_tab == "calendar" else 5) if selected_section == "todo" else selected_tab_index
+        if selected_section == "food":
+            key = 7 + ("today", "library", "progress", "body").index(selected_food_tab)
         if not force and key in tab_cache:
             if (
                 key != 2
@@ -1227,7 +1265,15 @@ def main(page: ft.Page):
                 return
 
         reminders.sync(page, data_mgr, t)
-        if key == 5:
+        shown = live_views.get(key)
+        on_screen = shown is not None and content_area.content is shown  # a redraw, not a tab switch
+        if key == 5 and on_screen and todo_live["list"] is not None:
+            refill_todo_list()
+            tab_cache[key] = shown
+            return
+        if key >= 7:
+            view = build_food_view(page, data_mgr, food, selected_food_tab, p=pal(), t=t, on_changed=refresh_all, mobile=True)
+        elif key == 5:
             view = build_todo_view()
         elif key == 6:
             view = build_todo_calendar_view()
@@ -1235,11 +1281,6 @@ def main(page: ft.Page):
             view = build_home_view()
         elif key == 1:
             view = build_recurring_view()
-            shown = rec_live.get("shown")
-            if shown is not None and content_area.content is shown:
-                shown.controls = list(scale_control_tree(view).controls)  # the list on screen keeps its place
-                tab_cache[key] = shown
-                return
         elif key == 2:
             view = build_impulse_view()
             impulse_built_at[0] = time.monotonic()
@@ -1248,13 +1289,15 @@ def main(page: ft.Page):
         else:
             view = build_analytics_view()
         scaled = scale_control_tree(view)
-        tab_cache[key] = scaled
+        if on_screen and keep_scroll(shown, scaled):
+            tab_cache[key] = shown
+            return
+        tab_cache[key] = live_views[key] = scaled
         content_area.content = scaled
-        if key == 1:
-            rec_live["shown"] = scaled
 
     def refresh_all():
         cancel_search_debounce()
+        food.reload()  # a restored backup replaces the file
         tab_cache.clear()
         rollover = data_mgr.check_month_rollover() or data_mgr.rollover_notice
         data_mgr.rollover_notice = None
@@ -1300,11 +1343,18 @@ def main(page: ft.Page):
         "cal_selected": date.today().isoformat(),
     }
 
+    def reset_week():
+        """The calories chart opens on the current week again after switching tabs."""
+        if food.week:
+            food.week = 0
+            tab_cache.pop(9, None)
+
     def switch_section(key: str):
         nonlocal selected_section
         if key == selected_section:
             return
         cancel_search_debounce()
+        reset_week()
         selected_section = key  # Finance keeps its own selected_tab_index, so it is restored on return
         update_chrome()
         render_active_tab(force=False)
@@ -1318,6 +1368,17 @@ def main(page: ft.Page):
         selected_todo_tab = new_tab
         update_fab()
         render_active_tab(force=False)
+        page.update()
+
+    def on_food_nav_change(e):
+        nonlocal selected_food_tab
+        new_tab = ("today", "library", "progress", "body")[e.control.selected_index]
+        if new_tab == selected_food_tab:
+            return
+        reset_week()
+        selected_food_tab = new_tab
+        update_fab()
+        render_active_tab(force=True)
         page.update()
 
     def build_section_switch():
@@ -1356,6 +1417,7 @@ def main(page: ft.Page):
                     [
                         pill("finance", ft.Icons.ACCOUNT_BALANCE_WALLET_OUTLINED, t("todo_sec_finance")),
                         pill("todo", ft.Icons.CHECKLIST_ROUNDED, todo_label),
+                        *([pill("food", ft.Icons.RESTAURANT_ROUNDED, t("food_section"))] if food.enabled else []),
                     ],
                     spacing=3,
                 ),
@@ -1457,6 +1519,11 @@ def main(page: ft.Page):
         )
         new_folder_in = ft.TextField(label=t("todo_ph_new_folder"))
         note_in = ft.TextField(label=t("todo_lbl_note"), value=task.get("note", "") if task else "", multiline=True, min_lines=1, max_lines=3)
+        subs = SubtaskEditor(
+            p, {"items": [dict(x) for x in (task or {}).get("subtasks", [])], "new": ""}, add_label=t("todo_add_subtask"),
+            field=lambda **kw: ft.TextField(dense=True, capitalization=ft.TextCapitalization.SENTENCES, **kw),
+            style=scale_control_tree,
+        )
 
         overdue_note: Optional[ft.Control] = None
         if task and not locked and data_mgr.is_todo_overdue(task):
@@ -1523,7 +1590,8 @@ def main(page: ft.Page):
             start_in.error = None
             chosen = "" if folder_dd.value in (None, "-") else folder_dd.value
             folder = (new_folder_in.value or "").strip() or chosen
-            payload = {"title": title, "note": note_in.value or "", "amount": amount, "due_date": due_v, "start_date": start_v, "folder": folder}
+            payload = {"title": title, "note": note_in.value or "", "amount": amount, "due_date": due_v, "start_date": start_v,
+                       "folder": folder, "subtasks": subs.values()}
             notify_d = (notify_date_in.value or "") if notify_sw.value else ""
             notify_t = (notify_time_in.value or "") if notify_sw.value else ""
             try:
@@ -1554,6 +1622,8 @@ def main(page: ft.Page):
                     heading(ft.Icons.CHECKLIST_ROUNDED, ft.Text(t("todo_edit_header") if is_edit else t("todo_add_header"), size=18, weight=ft.FontWeight.BOLD, color=p["text"])),
                     *([overdue_note] if overdue_note else []),
                     title_in,
+                    ft.Text(t("todo_subtasks"), size=13, weight=ft.FontWeight.W_600, color=p["text"]),
+                    subs.control,
                     amount_in,
                     start_in.control,
                     due_in.control,
@@ -1624,6 +1694,20 @@ def main(page: ft.Page):
             text_col.append(ft.Row(badges, spacing=6, wrap=True))
         if note:
             text_col.append(ft.Text(note, size=12, color=p["muted"], max_lines=2, overflow=ft.TextOverflow.ELLIPSIS))
+        subtasks = task.get("subtasks") or []
+        if subtasks:
+            def expand(tid=task["id"]):
+                todo_toggled_subs.symmetric_difference_update({tid})
+                refresh_todo_in_place()
+
+            def tick(sub_id, tid=task["id"]):
+                data_mgr.toggle_subtask(tid, sub_id)
+                refresh_todo_in_place()
+
+            text_col.append(subtask_list(
+                subtasks, p, label=t("todo_subtasks_count", done=sum(bool(x.get("done")) for x in subtasks), total=len(subtasks)),
+                expanded=(not done) != (task["id"] in todo_toggled_subs), on_expand=expand, on_tick=tick, money=fmt_money, disabled=vm,
+            ))
         right: List[ft.Control] = []
         if amount > 0:
             right.append(ft.Text(fmt_money(amount), size=15, weight=ft.FontWeight.BOLD, color=p["muted"] if done else p["text"]))
@@ -1658,7 +1742,8 @@ def main(page: ft.Page):
                         horizontal_alignment=ft.CrossAxisAlignment.END,
                     ),
                 ],
-                vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                # a tall card with child tasks keeps its tick, price and buttons beside the title
+                vertical_alignment=ft.CrossAxisAlignment.START if subtasks else ft.CrossAxisAlignment.CENTER,
                 spacing=2,
             ),
         )
@@ -1763,6 +1848,7 @@ def main(page: ft.Page):
         if moved is not None:
             refill_todo_list()
 
+    todo_toggled_subs: set = set()  # tasks whose child tasks were opened or closed by hand
     todo_live: Dict[str, Any] = {"list": None}  # the To-Do list on screen, refilled in place after a drag
     todo_auto = AutoScroll(page)  # scrolls the To-Do list while a dragged task is near its top or bottom
 
@@ -3220,12 +3306,20 @@ def main(page: ft.Page):
                     )
                 )
 
+            parent = data_mgr.linked_parent(item)
+            children = data_mgr.linked_children(item)
+            if parent is not None:
+                entry_tags.append(tag(t("link_tag_part", name=parent.get("description", "")), p["primary"], p, 11))
+            elif children:
+                entry_tags.append(tag(t("link_tag_includes", total=fmt_money(sum(map(entry_amount, children)))), p["primary"], p, 11))
+
             right_items: List[ft.Control] = [
                 ft.Text(
-                    fmt_money(float(item.get("price", 0.0))),
+                    fmt_money(entry_amount(item)),
                     size=15,
                     weight=ft.FontWeight.BOLD,
-                    color=price_col,
+                    color=sub_col if parent is not None else price_col,
+                    style=ft.TextStyle(decoration=ft.TextDecoration.LINE_THROUGH) if parent is not None else None,
                 ),
             ]
             fx_txt = fx.foreign_note(item)
@@ -3238,6 +3332,12 @@ def main(page: ft.Page):
                         on_click=None if data_mgr.view_mode else (lambda e, eid=item_id: on_toggle_paid(eid)),
                     )
                 )
+            elif not data_mgr.view_mode:
+                right_items.append(ft.IconButton(
+                    icon=ft.Icons.LINK_ROUNDED, icon_size=20, tooltip=t("link_tip"),
+                    icon_color=p["primary"] if parent is not None or children else p["muted"],
+                    on_click=lambda e, eid=item_id: open_link_dialog(eid),
+                ))
 
             return make_card(
                 bgcolor=card_bg,
@@ -3662,6 +3762,12 @@ def main(page: ft.Page):
             spacing=10,
         )
 
+    def open_link_dialog(entry_id: int):
+        link_dialog(
+            page, data_mgr, entry_id, p=pal(), t=t, money=fmt_money, amount=entry_amount,
+            when=lambda iso: format_short_date(iso), on_changed=refresh_all,
+        )
+
     def open_entry_detail_sheet(item: Dict[str, Any]):
         """Clean tap-to-inspect sheet with big comfortable Edit / Paid / Delete actions."""
         p = pal()
@@ -3691,7 +3797,7 @@ def main(page: ft.Page):
                         spacing=2,
                         expand=True,
                     ),
-                    ft.Text(fmt_money(float(item.get("price", 0.0))), size=20, weight=ft.FontWeight.BOLD, color=p["text"]),
+                    ft.Text(fmt_money(entry_amount(item)), size=20, weight=ft.FontWeight.BOLD, color=p["text"]),
                 ],
                 spacing=12,
                 vertical_alignment=ft.CrossAxisAlignment.CENTER,
@@ -3728,7 +3834,23 @@ def main(page: ft.Page):
                 )
             )
 
+        if not is_rec:
+            parent = data_mgr.linked_parent(item)
+            children = data_mgr.linked_children(item)
+            if parent is not None:
+                rows.append(ft.Text(t("link_tag_part", name=parent.get("description", "")), size=13, color=p["primary"]))
+            elif children:
+                rows.append(ft.Text(t("link_tag_includes", total=fmt_money(sum(map(entry_amount, children)))), size=13, color=p["primary"]))
+
         if not data_mgr.view_mode:
+            if not is_rec:
+                rows.append(
+                    ft.OutlinedButton(
+                        content=ft.Text(t("link_title"), size=13, weight=ft.FontWeight.W_600, color=p["text"]),
+                        icon=ft.Icons.LINK_ROUNDED, height=44,
+                        on_click=lambda e: (page.pop_dialog(), open_link_dialog(item["id"])),
+                    )
+                )
             if is_rec:
                 if not is_paid:
                     rows.append(
@@ -3780,7 +3902,6 @@ def main(page: ft.Page):
     # Tab 1: Recurring Bills (Clean Summary + Tap-to-Edit Cards)
     # -----------------------------------------------------------------------
 
-    rec_live: Dict[str, Any] = {}  # the Recurring list on screen: refilled in place, so it keeps its scroll position
 
     def build_recurring_view() -> ft.Control:
         p = pal()
@@ -5991,7 +6112,7 @@ def main(page: ft.Page):
         is_edit = edit_item is not None
         initial = edit_item or prefill or {}
 
-        init_price = float(initial.get("price", 0.0)) if "price" in initial else 0.0
+        init_price = entry_amount(initial) if "price" in initial else 0.0
         price_in = ft.TextField(
             label=t("ph_price_plain"),
             value=f"{init_price:.2f}" if init_price > 0 else "",
@@ -6079,14 +6200,14 @@ def main(page: ft.Page):
             page.pop_dialog()
 
             if is_edit and edit_item is not None:
-                old_p = float(edit_item.get("price", 0.0))
+                old_p = entry_amount(edit_item)
 
                 def commit_edit():
                     data_mgr.update_entry(edit_item["id"], entry_data)
                     show_toast(t("toast_entry_updated", desc=desc, cur=cur, price=f"{price:,.2f}"), kind="ok")
                     refresh_all()
 
-                if sel_type != "Monthly Bill" and price > old_p:
+                if sel_type != "Monthly Bill" and price > old_p and not edit_item.get("part_of"):
                     run_daily_budget_check(desc, price, commit_edit, exclude_entry_id=edit_item["id"])
                 else:
                     commit_edit()
@@ -7178,6 +7299,8 @@ def main(page: ft.Page):
                     ft.Divider(height=10, color=p["border"]),
                     ft.Text(t("settings_sec_theme"), size=13, weight=ft.FontWeight.BOLD, color=p["primary"]),
                     ft.ResponsiveRow(swatch_tiles, spacing=8, run_spacing=8),
+                    ft.Divider(height=10, color=p["border"]),
+                    build_food_toggle(food, t, refresh_settings_in_place),
                     ft.Divider(height=10, color=p["border"]),
                     reminders.build_reminder_section(page, data_mgr, t, mobile=True, p=p),
                     ft.Divider(height=10, color=p["border"]),

@@ -24,6 +24,7 @@ sys.path.insert(0, REPO)
 import flet as ft  # noqa: E402
 
 import budget_data_manager as bdm  # noqa: E402
+from nutrition_data import Nutrition  # noqa: E402
 import updater  # noqa: E402
 
 mobile = "mobile" in sys.argv[1:]
@@ -123,6 +124,84 @@ if periods:
         _ok, _info = _m.trigger_early_payday(_start.isoformat())
         print("periods demo:", _ok, _info)
     del _m
+
+# sample food data, so the Food section has something to show (it starts switched off in a real install)
+_food = Nutrition(data)
+if not _food.data["log"] and not _food.data["targets"]["kcal"]:
+    _food.set_enabled(True)
+    _food.set_settings({"kcal": 2200, "protein": 140, "carbs": 220, "fat": 70, "water": 2000}, False)
+    _basic = {f["key"]: f for f in _food.basic_foods("en")}
+    _yesterday = (date.today() - timedelta(days=1)).isoformat()
+    for _day, _meal, _key, _grams in (
+        (_yesterday, "breakfast", "b:oats", 60), (_yesterday, "breakfast", "b:milk", 250),
+        (_yesterday, "lunch", "b:chicken", 180), (_yesterday, "lunch", "b:rice", 220),
+        (_yesterday, "dinner", "b:salmon", 150), (_yesterday, "dinner", "b:potato", 270),
+        (date.today().isoformat(), "breakfast", "b:egg", 110), (date.today().isoformat(), "breakfast", "b:bread_rye", 70),
+        (date.today().isoformat(), "lunch", "b:soup", 350),
+    ):
+        _food.log_food(_day, _meal, _basic[_key], _grams)
+    for _key in ("b:coffee", "b:whey", "b:banana"):
+        _food.toggle_pin(_key)
+    _food.add_water(date.today().isoformat(), 750)
+    _food.save_food({"name": "Protein bar", "kcal": 360, "protein": 33, "carbs": 34, "fat": 11, "portions": [["bar", 60]]})
+    _food.save_recipe("Chicken rice pot", [
+        {"name": _basic[_k]["name"], "grams": _g, **{m: _basic[_k][m] for m in ("kcal", "protein", "carbs", "fat")}}
+        for _k, _g in (("b:chicken", 600), ("b:rice_dry", 300), ("b:pepper", 300), ("b:oil", 20))
+    ], 1900)
+    for _ago, _kg in ((24, 84.6), (21, 84.1), (18, 84.3), (14, 83.4), (11, 83.6), (8, 82.9), (4, 82.7), (1, 82.2)):
+        _food.set_weight((date.today() - timedelta(days=_ago)).isoformat(), _kg)
+
+_food.set_enabled(True)  # a demo always shows the section, even if it was switched off last time
+
+if not _food.data["height_cm"]:
+    _food.set_height(180)  # so the BMI card has something to show
+
+if not _food.data["body"]["sex"]:
+    _food.set_body(sex="male", birth_year=date.today().year - 32, waist=88, neck=39)
+
+# a goal, a saved meal and some prices, for the plan card, the quick chips and the price list
+if not _food.data["goal"]["weight"]:
+    _food.set_body(activity="light")
+    _food.set_goal(weight=78)
+if not _food.data["meals"] and any(e["meal"] == "breakfast" for e in _food.entries((date.today() - timedelta(days=1)).isoformat())):
+    _food.save_meal("Usual breakfast", (date.today() - timedelta(days=1)).isoformat(), "breakfast")
+if not _food.data["prices"]:
+    for _key, _price, _grams in (("b:chicken", 6.5, 1000), ("b:egg", 2.4, 550), ("b:whey", 24.9, 900),
+                                 ("b:rice_dry", 2.2, 1000), ("b:oil", 7.5, 750), ("b:pepper", 3.2, 600)):
+        _food.set_price(_key, _price, _grams)
+
+# a few weeks of history for the statistics, added beside whatever was already typed into the demo
+if len(_food.data["log"]) < 5:
+    _basic = {f["key"]: f for f in _food.basic_foods("en")}
+    _menus = (
+        (("breakfast", "b:oats", 70), ("breakfast", "b:milk", 250), ("lunch", "b:chicken", 200), ("lunch", "b:rice", 250),
+         ("dinner", "b:salmon", 160), ("dinner", "b:potato", 300), ("snack", "b:banana", 120)),
+        (("breakfast", "b:egg", 165), ("breakfast", "b:bread_rye", 100), ("lunch", "b:soup", 450), ("lunch", "b:bread_rye", 60),
+         ("dinner", "b:chicken", 220), ("dinner", "b:rice", 200), ("snack", "b:whey", 40)),
+        (("breakfast", "b:oats", 80), ("breakfast", "b:banana", 120), ("lunch", "b:salmon", 180), ("lunch", "b:potato", 350),
+         ("dinner", "b:soup", 400), ("snack", "b:bread_rye", 70)),
+    )
+    for _ago in range(2, 24):
+        _day = (date.today() - timedelta(days=_ago)).isoformat()
+        if _ago in (9, 17) or _food.entries(_day):
+            continue  # a couple of days stay unlogged
+        for _meal, _key, _grams in _menus[_ago % len(_menus)]:
+            _food.log_food(_day, _meal, _basic[_key], round(_grams * (1.2 + 0.1 * (_ago % 3))))
+        _food.add_water(_day, 1500 + 250 * (_ago % 4))
+
+# a grocery shop to link a recipe's cost into, and a task with subtasks
+_m = bdm.BudgetDataManager(base_dir=data)
+if not any(e.get("description") == "Weekly grocery shop" for e in _m.entries):
+    _m.add_entry({"description": "Weekly grocery shop", "price": 46.3, "category": "Food", "necessity": "Essential", "date": ago(0)})
+# enough small purchases that the linking popup has more than it shows at once
+if not any(e.get("description") == "Bakery" for e in _m.entries):
+    for _what, _price, _day in (("Bakery", 3.4, 0), ("Coffee beans", 8.9, 1), ("Dish soap", 2.6, 2),
+                                ("Vegetables", 6.2, 3), ("Batteries", 4.5, 5), ("Stamps", 1.9, 6)):
+        _m.add_entry({"description": _what, "price": _price, "category": "Shopping", "necessity": "Essential", "date": ago(_day)})
+if not any(x.get("subtasks") for x in _m.todo_tasks):
+    _m.add_todo({"title": "Prepare for the weekend", "subtasks": [
+        {"title": "Charge the camera", "done": True}, {"title": "Pack bags"}, {"title": "Water the plants"}]})
+del _m
 
 bdm.date = date  # back to the real date before the app starts
 

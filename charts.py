@@ -189,6 +189,7 @@ def build_vertical_bar_chart(
     cur: str = "",
     ref_line: Optional[Tuple[float, str, str]] = None,
     height: float = 200.0,
+    blank_zero: bool = False,
 ) -> ft.Container:
     """Responsive vertical bar chart with gridlines, value labels, and optional dashed reference line."""
 
@@ -241,7 +242,7 @@ def build_vertical_bar_chart(
                 cv.Text(
                     x=cx,
                     y=max(8.0, by - 10.0),
-                    value=compact_num(val, cur),
+                    value="" if blank_zero and not val else compact_num(val, cur),
                     alignment=ft.Alignment.CENTER,
                     style=ft.TextStyle(size=round(10.0 * scale, 1), color=p["text"], weight=ft.FontWeight.W_600),
                 )

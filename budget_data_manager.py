@@ -16,15 +16,14 @@ from functools import lru_cache
 import json
 import math
 import os
-import random
 import re
 import shutil
 import tempfile
-import time
 import sys
 from typing import Any, Dict, List, Optional, Tuple, Union
 
-from storage import BudgetError, DamagedFile, Store, parse_amount, parse_document, write_atomic
+import nutrition_data
+from storage import BudgetError, DamagedFile, Store, parse_amount, parse_document, write_atomic, next_id
 from translations import (
     SHORT_MONTHS,
     INCOME_TAGS,
@@ -687,23 +686,6 @@ def resolve_storage_dir(is_mobile: bool = False) -> str:
     return os.getcwd()
 
 
-def next_id(items: List[Dict[str, Any]]) -> int:
-    """Generate a unique integer ID.
-
-    Based on the clock, so that two synced devices do not hand out the same number and a deleted
-    record's number is not used again. Stays below 2**53.
-    """
-    max_id = 0
-    for item in items:
-        try:
-            val = int(item.get("id", 0))
-            if val > max_id:
-                max_id = val
-        except (TypeError, ValueError):
-            continue
-    return max(max_id + 1, time.time_ns() // 1_000_000 * 1000 + random.randrange(1000))
-
-
 def format_hours(val: Any) -> str:
     """Format monthly work hours cleanly (e.g. 168.0 -> '168', 160.5 -> '160.5')."""
     try:
@@ -869,6 +851,34 @@ def clean_start(raw: Any, due: str) -> str:
     if (last - first).days >= MAX_SPAN_DAYS:
         raise ValueError("A task can last at most a year.")
     return "" if first == last else start
+
+
+def entry_amount(entry: Dict[str, Any]) -> float:
+    """What was paid for this purchase. One counted inside a bigger purchase has a "price" of 0, so the
+    money is not subtracted twice, and keeps what was paid in "linked_price"."""
+    return float(entry.get("linked_price" if entry.get("part_of") else "price", 0.0) or 0.0)
+
+
+def clean_subtasks(raw: Any) -> List[Dict[str, Any]]:
+    """A task's child tasks: titled, with an id of their own inside the task. A shopping ingredient
+    also keeps its food name, grams and price."""
+    out: List[Dict[str, Any]] = []
+    used: set = set()
+    items = [i for i in (raw if isinstance(raw, list) else []) if isinstance(i, dict)]
+    spare = max([int(i["id"]) for i in items if isinstance(i.get("id"), int)], default=0)
+    for item in items:
+        title = str(item.get("title", "") or "").strip()
+        if not title:
+            continue
+        ident = item.get("id")
+        if not isinstance(ident, int) or ident in used:
+            spare += 1
+            ident = spare
+        used.add(ident)
+        sub = {"id": ident, "title": title, "done": bool(item.get("done", False))}
+        sub.update({k: item[k] for k in ("name", "grams", "price") if item.get(k) not in (None, "")})
+        out.append(sub)
+    return out
 
 
 def clean_notify(data: Dict[str, Any]) -> Tuple[str, str]:
@@ -1892,6 +1902,24 @@ class BudgetDataManager:
     def legacy_path(self) -> str:
         return os.path.join(self.base_dir, LEGACY_DATA_FILE)
 
+    def category_spent(self, category: str, first: date, last: date) -> float:
+        """What was spent in one category between two dates, over all periods."""
+        paths: Dict[str, str] = {}
+        if os.path.isdir(self.monthly_dir):
+            for name in os.listdir(self.monthly_dir):
+                match = MONTH_FILE_RE.match(name)
+                if match:
+                    paths[match.group(1)] = os.path.join(self.monthly_dir, name)
+        paths.pop(self.active_display_month, None)  # that period is in memory
+        periods = [self.entries] + [(_load_period_file_cached(path) or {}).get("entries", []) for path in paths.values()]
+        total = 0.0
+        for entries in periods:
+            for entry in entries if isinstance(entries, list) else []:
+                day = parse_iso_date(str(entry.get("date", "")))
+                if entry.get("category") == category and day is not None and first <= day <= last:
+                    total += float(entry.get("price", 0.0) or 0.0)
+        return round(total, 2)
+
     def get_month_file_path(self, month_key: str) -> str:
         return os.path.join(self.monthly_dir, f"budget_{month_key}.json")
 
@@ -2062,7 +2090,7 @@ class BudgetDataManager:
             self.reload()
         return restored, failed
 
-    def export_backup(self) -> bytes:
+    def export_backup(self, include_food: bool = False) -> bytes:
         """Everything the app stores (settings, savings, tasks and every period) as one document."""
         if self.damaged:
             raise self._report(BudgetError("damaged"))
@@ -2080,6 +2108,10 @@ class BudgetDataManager:
         if config is None:
             raise self._report(BudgetError("backup_invalid"))
         payload = {"format": BACKUP_FORMAT, "version": 1, "config": config, "periods": periods}
+        if include_food:  # sync, backups and the daily copy all ask for it
+            food_path = os.path.join(self.base_dir, nutrition_data.FILE)
+            if os.path.exists(food_path):
+                payload["food"] = nutrition_data.Nutrition(self.base_dir).data
         return json.dumps(payload, ensure_ascii=False, allow_nan=False).encode("utf-8")
 
     def _auto_backup_dir(self) -> str:
@@ -2091,7 +2123,7 @@ class BudgetDataManager:
         if self.damaged or os.path.exists(path) or not os.path.exists(self.config_path):
             return False
         try:
-            payload = self.export_backup()
+            payload = self.export_backup(include_food=True)
             os.makedirs(self._auto_backup_dir(), exist_ok=True)
             write_atomic(path, payload.decode("utf-8"))
             for _day, old in self.list_auto_backups()[AUTO_BACKUPS_KEPT:]:
@@ -2146,6 +2178,9 @@ class BudgetDataManager:
                 if os.path.exists(self.config_path):
                     shutil.copy2(self.config_path, safety)
                 shutil.copytree(self.monthly_dir, os.path.join(safety, MONTHLY_DIR))
+                food_path = os.path.join(self.base_dir, nutrition_data.FILE)
+                if os.path.exists(food_path):
+                    shutil.copy2(food_path, safety)
             self.store.begin()
             for fname in os.listdir(self.monthly_dir):
                 match = MONTH_FILE_RE.match(fname)
@@ -2154,6 +2189,9 @@ class BudgetDataManager:
             self.store.staged[self.config_path] = json.dumps(config, indent=2, ensure_ascii=False)
             for key, data in periods.items():
                 self.store.staged[self.get_month_file_path(key)] = json.dumps(data, indent=2, ensure_ascii=False)
+            if isinstance(payload.get("food"), dict):  # a backup without it leaves the food data alone
+                food_path = os.path.join(self.base_dir, nutrition_data.FILE)
+                self.store.staged[food_path] = json.dumps(nutrition_data.normalize(payload["food"]), indent=2, ensure_ascii=False)
             self._commit()
         self.reload()
 
@@ -3649,13 +3687,16 @@ class BudgetDataManager:
                 item["category"] = entry_data.get("category", item["category"])
                 item["type"] = entry_data.get("type", item["type"])
                 item["necessity"] = entry_data.get("necessity", item["necessity"])
-                new_price = _money(entry_data.get("price", item["price"]))
-                if new_price != item.get("price"):
+                new_price = _money(entry_data.get("price", entry_amount(item)))
+                if new_price != entry_amount(item):
                     item.pop("orig_currency", None)  # price edited in main currency: foreign note is stale
                     item.pop("orig_amount", None)
                     item.pop("fx_rate", None)
                     item.pop("fx_ts", None)
-                item["price"] = new_price
+                if item.get("part_of"):
+                    item["linked_price"], item["price"] = new_price, 0.0  # still inside the bigger purchase
+                else:
+                    item["price"] = new_price
                 item["comment"] = entry_data.get("comment", item.get("comment", "")).strip()
                 self.save_current_month()
                 return True
@@ -3670,9 +3711,65 @@ class BudgetDataManager:
         rec_id = target.get("recurring_id")
         if rec_id is not None and rec_id not in self.dismissed_recurring_ids:
             self.dismissed_recurring_ids.append(rec_id)
+        for child in self.linked_children(target):
+            self._unlink(child)  # they count on their own again
         self.entries = [e for e in self.entries if e.get("id") != entry_id]
         self.save_current_month()
         return target
+
+    # --- A purchase counted inside a bigger one ---
+
+    def linked_children(self, entry: Dict[str, Any]) -> List[Dict[str, Any]]:
+        uid = entry.get("uid")
+        return [e for e in self.entries if uid and e.get("part_of") == uid]
+
+    def linked_parent(self, entry: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+        uid = entry.get("part_of")
+        return next((e for e in self.entries if uid and e.get("uid") == uid), None)
+
+    def _fits_inside(self, small: Dict[str, Any], big: Dict[str, Any]) -> bool:
+        """Both are one-off purchases, ``big`` is not inside another one and ``small`` holds nothing
+        itself, and what is left of ``big`` covers it."""
+        if small is big or small.get("recurring_id") is not None or big.get("recurring_id") is not None:
+            return False
+        if small.get("part_of") or big.get("part_of") or self.linked_children(small):
+            return False
+        used = sum(entry_amount(e) for e in self.linked_children(big))
+        return 0 < float(small.get("price", 0) or 0) <= float(big.get("price", 0) or 0) - used + 0.005
+
+    def link_candidates(self, entry_id: int) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
+        """(purchases that could be inside this one, purchases this one could be inside), newest first."""
+        entry = next((e for e in self.entries if e.get("id") == entry_id), None)
+        if entry is None:
+            return [], []
+        newest = sorted(self.entries, key=lambda e: e.get("date", ""), reverse=True)
+        return ([e for e in newest if self._fits_inside(e, entry)], [e for e in newest if self._fits_inside(entry, e)])
+
+    @_transaction("abort")
+    def link_entry(self, entry_id: int, into_id: int) -> bool:
+        """Count a purchase inside a bigger one: its amount comes back to the balance."""
+        small = next((e for e in self.entries if e.get("id") == entry_id), None)
+        big = next((e for e in self.entries if e.get("id") == into_id), None)
+        if self.view_mode or small is None or big is None or not self._fits_inside(small, big):
+            return False
+        small["part_of"] = big.setdefault("uid", uuid.uuid4().hex)
+        small["linked_price"], small["price"] = small["price"], 0.0
+        self.save_current_month()
+        return True
+
+    @staticmethod
+    def _unlink(entry: Dict[str, Any]) -> None:
+        entry["price"] = _money(entry.pop("linked_price", entry.get("price", 0.0)))
+        entry.pop("part_of", None)
+
+    @_transaction("abort")
+    def unlink_entry(self, entry_id: int) -> bool:
+        entry = next((e for e in self.entries if e.get("id") == entry_id), None)
+        if self.view_mode or entry is None or not entry.get("part_of"):
+            return False
+        self._unlink(entry)
+        self.save_current_month()
+        return True
 
     @_transaction("abort")
     def toggle_recurring_entry_paid(self, entry_id: int) -> Optional[Dict[str, Any]]:
@@ -4009,7 +4106,10 @@ class BudgetDataManager:
             "entry_id": None,
             "entry_month": "",
             "folder": self._register_todo_folder(data.get("folder", "")),
+            "subtasks": clean_subtasks(data.get("subtasks")),
         }
+        if data.get("category") in CATEGORIES:
+            task["category"] = data["category"]  # where its expense goes instead of "Tasks"
         self.todo_tasks.insert(0, task)
         self._sync_todo_bill(task)
         self.save_config()
@@ -4034,10 +4134,19 @@ class BudgetDataManager:
             task["notify_date"], task["notify_time"] = clean_notify(data)
         task["title"] = title
         task["note"] = str(data.get("note", task.get("note", "")) or "").strip()
+        removed = 0.0  # price of the priced child tasks taken away by this edit
+        if "subtasks" in data:
+            subtasks = clean_subtasks(data["subtasks"])
+            kept = {sub["id"] for sub in subtasks}
+            removed = sum(float(sub.get("price", 0) or 0) for sub in task.get("subtasks", []) if sub["id"] not in kept)
+            task["subtasks"] = subtasks
         if "folder" in data:
             task["folder"] = self._register_todo_folder(data["folder"])
         # Money settings are locked once a task is done (the payment already happened / was marked paid).
         if not task.get("done"):
+            amount = float(data.get("amount", 0) or 0)
+            if removed and abs(amount - float(task.get("amount", 0) or 0)) < 0.005:
+                data = {**data, "amount": max(0.0, _money(amount - removed))}  # the total was not retyped
             amount, mode, due = self._clean_todo_money(data)
             task["amount"], task["pay_mode"], task["due_date"] = amount, mode, due
             task["start_date"] = self._start_for(task, data)
@@ -4138,7 +4247,7 @@ class BudgetDataManager:
                     entry = self.add_entry({
                         "date": date.today().isoformat(),
                         "description": task["title"],
-                        "category": TODO_CATEGORY,
+                        "category": task.get("category") or TODO_CATEGORY,
                         "type": "Everyday Expense",
                         "necessity": "Essential",
                         "price": amount,
@@ -4178,6 +4287,19 @@ class BudgetDataManager:
         task["done_date"] = date.today().isoformat() if new_done else ""
         self.save_config()
         return result
+
+    @_transaction("continue")
+    def toggle_subtask(self, task_id: int, sub_id: int) -> Optional[Dict[str, Any]]:
+        """Tick or untick one child task. The task itself is only done when it is ticked itself."""
+        task = self._todo_by_id(task_id)
+        if task is None or self.view_mode:
+            return None
+        sub = next((x for x in task.get("subtasks", []) if x.get("id") == sub_id), None)
+        if sub is None:
+            return None
+        sub["done"] = not bool(sub.get("done"))
+        self.save_config()
+        return sub
 
     @_transaction("continue")
     def delete_todo(self, task_id: int) -> Optional[Dict[str, Any]]:
@@ -5224,6 +5346,12 @@ class BudgetDataManager:
             savings_entries=self.savings_entries,
         )
 
+    def _linked_note(self, entry: Dict[str, Any]) -> str:
+        parent = self.linked_parent(entry)
+        if parent is None:
+            return ""
+        return f"[{entry_amount(entry):.2f} {self.currency} → {parent.get('description', '')}]"
+
     def export_csv(self, file_path: str):
         """Export active month's entries to a CSV file with localized headers."""
         lang = self.language
@@ -5248,5 +5376,5 @@ class BudgetDataManager:
                     tr_type(lang, e.get("type", "Everyday Expense")),
                     tr_necessity(lang, e.get("necessity", "Essential")),
                     f"{float(e.get('price', 0.0)):.2f}",
-                    _csv_text(e.get("comment", "")),
+                    _csv_text(" ".join(x for x in (e.get("comment", ""), self._linked_note(e)) if x)),
                 ])

@@ -30,6 +30,7 @@ sync_base.json
 reminders_seen.json
 profiles.json
 profiles/
+nutrition.json
 fx_key.py
 
 KEY_PASSWORD*.txt

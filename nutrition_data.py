@@ -1,0 +1,665 @@
+"""Food section data and calculations (no Flet). Everything is kept in nutrition.json in the user's
+data folder, apart from the money data. Sync and backups carry it along; switching the section off
+keeps it."""
+
+from __future__ import annotations
+
+import json
+import math
+import os
+import statistics
+import time
+from datetime import date, datetime, timedelta
+from datetime import time as day_time
+from typing import Any, Dict, List, Optional, Tuple
+
+from nutrition_foods import BASIC_FOODS
+from storage import next_id, write_atomic
+
+FILE = "nutrition.json"
+MEALS = ("breakfast", "lunch", "dinner", "snack")
+MACROS = ("kcal", "protein", "carbs", "fat")
+_LANG_COLUMN = {"en": 1, "et": 2, "ru": 3}
+
+
+def default_data() -> Dict[str, Any]:
+    return {
+        "version": 1,
+        "enabled": False,
+        "protein_first": False,
+        "targets": {"kcal": 0, "protein": 0, "carbs": 0, "fat": 0, "water": 2000},
+        "foods": [],
+        "recipes": [],
+        "log": {},
+        "water": {},
+        "weights": {},
+        "pinned": [],
+        "last_grams": {},
+        "shopped": {},  # recipe id -> the to-do tasks its ingredients were added as
+        "height_cm": 0,
+        # for BMI and body fat; all optional, 0 / "" mean not given
+        "body": {"sex": "", "birth_year": 0, "waist": 0, "neck": 0, "hip": 0, "lower_limits": False, "activity": ""},
+        "goal": {"weight": 0, "pace": "steady"},
+        "meals": [],  # saved meals, logged again in one tap
+        "prices": {},  # food key -> what a pack costs and weighs
+        "reminders": {"dinner_on": False, "dinner_at": "19:00", "weigh_on": False, "weigh_at": "08:00", "weigh_day": "0"},
+    }
+
+
+def normalize(raw: Any) -> Dict[str, Any]:
+    """A complete document from whatever was stored; parts of the wrong type fall back to empty."""
+    data = default_data()
+    if not isinstance(raw, dict):
+        return data
+    for key, empty in data.items():
+        if key != "version" and isinstance(raw.get(key), type(empty)):
+            data[key] = {**empty, **raw[key]} if key in ("targets", "body", "goal", "reminders") else raw[key]
+    return data
+
+
+BMI_LIMITS = (18.5, 25.0, 30.0)  # adults of either sex: below, from, from
+# NICE NG246: risk starts lower for people of South Asian, Chinese, other Asian, Middle Eastern,
+# Black African or African-Caribbean background
+BMI_LIMITS_LOWER = (18.5, 23.0, 27.5)
+ADULT_AGE = 18  # younger people are judged against growth charts, not these categories
+
+
+def bmi(kg: float, height_cm: float) -> float:
+    return kg / (height_cm / 100.0) ** 2
+
+
+def bmi_category(value: float, limits: Tuple[float, float, float] = BMI_LIMITS) -> str:
+    value = round(value, 1)
+    return ("under", "normal", "over", "obese")[sum(value >= limit for limit in limits)]
+
+
+def healthy_weights(height_cm: float, limits: Tuple[float, float, float] = BMI_LIMITS) -> Tuple[float, float]:
+    """The weights giving a healthy BMI at this height."""
+    square = (height_cm / 100.0) ** 2
+    return limits[0] * square, (limits[1] - 0.1) * square
+
+
+def waist_category(ratio: float) -> str:
+    """Waist divided by height; the same limits for everyone (NICE NG246)."""
+    ratio = round(ratio, 2)
+    return "low" if ratio < 0.4 else "healthy" if ratio < 0.5 else "raised" if ratio < 0.6 else "high"
+
+
+def tape_body_fat(sex: str, height: float, waist: float, neck: float, hip: float = 0) -> Optional[float]:
+    """U.S. Navy (Hodgdon and Beckett) estimate from tape measurements in cm; None if some are missing."""
+    if not (height and waist and neck) or sex not in ("male", "female") or (sex == "female" and not hip):
+        return None
+    around = waist - neck if sex == "male" else waist + hip - neck
+    if around <= 0:
+        return None
+    if sex == "male":
+        density = 1.0324 - 0.19077 * math.log10(around) + 0.15456 * math.log10(height)
+    else:
+        density = 1.29579 - 0.35004 * math.log10(around) + 0.22100 * math.log10(height)
+    value = 495 / density - 450
+    return value if 2 <= value <= 70 else None
+
+
+def bmi_body_fat(value: float, age: int, sex: str) -> Optional[float]:
+    """Deurenberg's adult estimate from BMI, age and sex; rougher than the tape one."""
+    if age < ADULT_AGE or sex not in ("male", "female"):
+        return None
+    fat = 1.20 * value + 0.23 * age - 10.8 * (sex == "male") - 5.4
+    return fat if 2 <= fat <= 70 else None
+
+
+# --- calorie plan ---
+
+ACTIVITY = {"sedentary": 1.2, "light": 1.375, "moderate": 1.55, "very": 1.725, "extra": 1.9}
+PACES = ("gentle", "steady", "fast", "extreme")
+LOSS_RATES = dict(zip(PACES, (0.25, 0.5, 0.75, 1.0)))  # kg a week
+GAIN_RATES = dict(zip(PACES, (0.15, 0.25, 0.4)))  # no extreme way up
+KCAL_PER_KG = 7700
+SAFETY = 0.95  # what people report about activity and food is rarely exact, so aim a little lower
+FLOOR = {"female": 1200, "male": 1500}  # never suggest less
+
+
+def resting_kcal(sex: str, kg: float, height_cm: float, age: int) -> float:
+    """Mifflin-St Jeor."""
+    return 10 * kg + 6.25 * height_cm - 5 * age + (5 if sex == "male" else -161)
+
+
+def calorie_plan(sex: str, kg: float, height_cm: float, age: int, activity: str, goal_kg: float,
+                 today: Optional[date] = None) -> Dict[str, Any]:
+    """Suggested daily calories on the way to ``goal_kg``. ``status`` says why there is no suggestion:
+    "missing" inputs, "young", or a "goal_low" for the height."""
+    if sex not in FLOOR or not (kg and height_cm and age and activity in ACTIVITY and goal_kg):
+        return {"status": "missing"}
+    if age < ADULT_AGE:
+        return {"status": "young"}
+    lowest = healthy_weights(height_cm)[0]
+    if goal_kg < lowest - 0.05 and goal_kg < kg + 0.5:
+        return {"status": "goal_low", "lowest": lowest}
+    today = today or date.today()
+    maintain = resting_kcal(sex, kg, height_cm, age) * ACTIVITY[activity] * SAFETY
+    away = goal_kg - kg
+    direction = "keep" if abs(away) < 0.5 else "lose" if away < 0 else "gain"
+    def option(pace: str, kcal: float, rate: float, floored: bool = False, blocked: str = "") -> Dict[str, Any]:
+        weeks = abs(away) / rate if direction != "keep" and rate > 0.05 else None
+        kcal = int(max(kcal, FLOOR[sex]) // 10 * 10)
+        protein = round(1.6 * (min(kg, goal_kg) if direction == "lose" else kg))
+        fat = round(0.3 * kcal / 9)
+        return {
+            "pace": pace, "kcal": kcal, "rate": max(0.0, rate), "floored": floored, "blocked": blocked,
+            "protein": protein, "fat": fat, "carbs": max(0, round((kcal - 4 * protein - 9 * fat) / 4)),
+            "date": today + timedelta(weeks=weeks) if weeks is not None and weeks < 260 and not blocked else None,
+        }
+
+    if direction == "keep":
+        options = [option(PACES[0], maintain, 0.0)]
+    elif direction == "gain":
+        options = [option(pace, maintain + rate * KCAL_PER_KG / 7, rate) for pace, rate in GAIN_RATES.items()]
+    else:
+        options = []
+        for pace, asked in LOSS_RATES.items():
+            # Never more than 1% of body weight a week; the extreme pace is only for those it fits whole.
+            rate = min(asked, kg * 0.01)
+            wanted = maintain - rate * KCAL_PER_KG / 7
+            blocked = "rate" if pace == "extreme" and asked > kg * 0.01 else "floor" if wanted < FLOOR[sex] else ""
+            options.append(option(pace, wanted, rate, blocked=blocked))
+        if all(o["blocked"] for o in options):  # no pace fits: offer the lowest safe amount instead
+            options[0] = option(PACES[0], FLOOR[sex], (maintain - FLOOR[sex]) * 7 / KCAL_PER_KG, floored=True)
+    return {"status": "ok", "direction": direction, "maintain": int(maintain // 10 * 10), "options": options}
+
+
+def meal_for_hour(hour: int) -> str:
+    if hour < 11:
+        return "breakfast"
+    if hour < 16:
+        return "lunch"
+    if 17 <= hour < 22:
+        return "dinner"
+    return "snack"
+
+
+def _round(value: float) -> float:
+    return round(float(value), 1)
+
+
+def scaled(per100: Dict[str, Any], grams: float) -> Dict[str, float]:
+    return {k: _round(float(per100.get(k, 0) or 0) * grams / 100.0) for k in MACROS}
+
+
+def recipe_totals(recipe: Dict[str, Any]) -> Dict[str, float]:
+    """Everything in the pot, from the raw ingredients."""
+    out = dict.fromkeys(MACROS, 0.0)
+    for part in recipe.get("ingredients", []):
+        for key, value in scaled(part, float(part.get("grams", 0) or 0)).items():
+            out[key] += value
+    return {k: _round(v) for k, v in out.items()}
+
+
+def recipe_per100(recipe: Dict[str, Any]) -> Dict[str, float]:
+    """Per 100 g of the cooked dish: water lost or gained in cooking is in the cooked weight."""
+    raw_weight = sum(float(p.get("grams", 0) or 0) for p in recipe.get("ingredients", []))
+    cooked = float(recipe.get("cooked_g", 0) or 0) or raw_weight
+    totals = recipe_totals(recipe)
+    return {k: _round(v * 100.0 / cooked) if cooked > 0 else 0.0 for k, v in totals.items()}
+
+
+class Nutrition:
+    def __init__(self, base_dir: str):
+        self.path = os.path.join(base_dir, FILE)
+        self.day = date.today().isoformat()  # the day on screen, not saved
+        self.period = 30  # days covered by the statistics on screen, not saved
+        self.week = 0  # week in the calories chart: 0 is this one, -1 the one before; not saved
+        self.data = default_data()
+        self.reload()
+
+    # --- file ---
+
+    def reload(self) -> None:
+        try:
+            with open(self.path, "r", encoding="utf-8-sig") as f:
+                self.data = normalize(json.load(f))
+        except FileNotFoundError:
+            self.data = default_data()
+        except (OSError, ValueError):
+            # keep the unreadable file for rescue instead of overwriting it with an empty one
+            try:
+                os.replace(self.path, f"{self.path}.damaged-{int(time.time())}")
+            except OSError:
+                pass
+            self.data = default_data()
+
+    def save(self) -> None:
+        write_atomic(self.path, json.dumps(self.data, ensure_ascii=False, indent=2, allow_nan=False))
+
+    @property
+    def enabled(self) -> bool:
+        return bool(self.data["enabled"])
+
+    def set_enabled(self, on: bool) -> None:
+        self.data["enabled"] = bool(on)
+        self.save()
+
+    def set_settings(self, targets: Dict[str, float], protein_first: bool) -> None:
+        self.data["targets"] = {**self.data["targets"], **{k: max(0, round(v)) for k, v in targets.items()}}
+        self.data["protein_first"] = bool(protein_first)
+        self.save()
+
+    def set_body(self, **values: Any) -> None:
+        self.data["body"] = {**self.data["body"], **values}
+        self.save()
+
+    def age(self, today: Optional[date] = None) -> int:
+        """Years, from the birth year; 0 when not given."""
+        born = self.data["body"]["birth_year"]
+        return (today or date.today()).year - born if born else 0
+
+    def bmi_limits(self) -> Tuple[float, float, float]:
+        return BMI_LIMITS_LOWER if self.data["body"]["lower_limits"] else BMI_LIMITS
+
+    def set_height(self, cm: float) -> None:
+        """0 clears it."""
+        self.data["height_cm"] = max(0, round(cm))
+        self.save()
+
+    # --- foods ---
+
+    def basic_foods(self, lang: str) -> List[Dict[str, Any]]:
+        col = _LANG_COLUMN.get(lang, 1)
+        return [
+            {
+                "key": f"b:{row[0]}", "name": row[col], "alt": row[1], "kcal": row[4], "protein": row[5],
+                "carbs": row[6], "fat": row[7], "portions": [[f"food_unit_{row[8]}", row[9]]] if row[8] else [],
+            }
+            for row in BASIC_FOODS
+        ]
+
+    def own_foods(self) -> List[Dict[str, Any]]:
+        return [{**f, "key": f"c:{f['id']}"} for f in self.data["foods"]]
+
+    def recipe_foods(self) -> List[Dict[str, Any]]:
+        out = []
+        for recipe in self.data["recipes"]:
+            out.append({"key": f"r:{recipe['id']}", "name": recipe["name"], **recipe_per100(recipe), "portions": []})
+        return out
+
+    def all_foods(self, lang: str) -> List[Dict[str, Any]]:
+        return self.own_foods() + self.recipe_foods() + self.basic_foods(lang)
+
+    def find(self, key: str, lang: str) -> Optional[Dict[str, Any]]:
+        return next((f for f in self.all_foods(lang) if f["key"] == key), None)
+
+    def search(self, query: str, lang: str, limit: int = 30) -> List[Dict[str, Any]]:
+        """Pinned and recently used foods first; names that start with the query before the rest."""
+        words = (query or "").casefold().split()
+        recent = list(self.data["last_grams"])
+
+        def rank(food: Dict[str, Any]) -> Tuple[int, int, int]:
+            key = food["key"]
+            starts = 0 if words and food["name"].casefold().startswith(words[0]) else 1
+            used = -recent.index(key) if key in recent else 1
+            return (starts, 0 if key in self.data["pinned"] else 1, used)
+
+        found = [
+            f for f in self.all_foods(lang)
+            if all(w in f"{f['name']} {f.get('alt', '')}".casefold() for w in words)
+        ]
+        return sorted(found, key=rank)[:limit]
+
+    def save_food(self, food: Dict[str, Any], food_id: Optional[int] = None) -> None:
+        item = {
+            "name": str(food["name"]).strip(),
+            **{k: _round(food.get(k, 0) or 0) for k in MACROS},
+            "portions": [[str(n).strip(), _round(g)] for n, g in food.get("portions", []) if str(n).strip() and g > 0],
+        }
+        if not item["name"]:
+            raise ValueError("A food needs a name.")
+        foods = self.data["foods"]
+        if food_id is None:
+            foods.append({"id": next_id(foods), **item})
+        else:
+            found = next((f for f in foods if f["id"] == food_id), None)
+            if found is None:  # deleted on another device meanwhile
+                foods.append({"id": food_id, **item})
+            else:
+                found.update(item)
+        self.save()
+
+    def save_recipe(self, name: str, ingredients: List[Dict[str, Any]], cooked_g: float, recipe_id: Optional[int] = None) -> None:
+        if not name.strip() or not ingredients:
+            raise ValueError("A recipe needs a name and ingredients.")
+        item = {"name": name.strip(), "ingredients": [dict(p) for p in ingredients], "cooked_g": max(0.0, _round(cooked_g))}
+        recipes = self.data["recipes"]
+        if recipe_id is None:
+            recipes.append({"id": next_id(recipes), **item})
+        else:
+            found = next((r for r in recipes if r["id"] == recipe_id), None)
+            if found is None:
+                recipes.append({"id": recipe_id, **item})
+            else:
+                found.update(item)
+        self.save()
+
+    def delete_food(self, key: str) -> None:
+        """Logged meals keep their own numbers, so removing a food does not change history."""
+        kind, _, ident = key.partition(":")
+        bucket = {"c": "foods", "r": "recipes"}.get(kind)
+        if not bucket:
+            return
+        self.data[bucket] = [i for i in self.data[bucket] if str(i["id"]) != ident]
+        self.data["pinned"] = [k for k in self.data["pinned"] if k != key]
+        self.data["last_grams"].pop(key, None)
+        self.save()
+
+    def toggle_pin(self, key: str) -> None:
+        pinned = self.data["pinned"]
+        self.data["pinned"] = [k for k in pinned if k != key] if key in pinned else pinned + [key]
+        self.save()
+
+    def pinned_foods(self, lang: str) -> List[Dict[str, Any]]:
+        by_key = {f["key"]: f for f in self.all_foods(lang)}
+        return [by_key[k] for k in self.data["pinned"] if k in by_key]
+
+    def usual_grams(self, food: Dict[str, Any]) -> float:
+        """The amount used last time, else one portion, else 100 g."""
+        last = self.data["last_grams"].get(food["key"])
+        if last:
+            return float(last)
+        return float(food["portions"][0][1]) if food.get("portions") else 100.0
+
+    # --- log ---
+
+    def entries(self, day: str) -> List[Dict[str, Any]]:
+        return self.data["log"].get(day, [])
+
+    def _append(self, day: str, entry: Dict[str, Any]) -> None:
+        items = self.data["log"].setdefault(day, [])
+        items.append({**entry, "id": next_id(items)})
+
+    def log_food(self, day: str, meal: str, food: Dict[str, Any], grams: float) -> None:
+        if grams <= 0:
+            raise ValueError("The amount must be more than zero.")
+        self._append(day, {"meal": meal, "name": food["name"], "key": food["key"], "grams": _round(grams), **scaled(food, grams)})
+        last = self.data["last_grams"]
+        last.pop(food["key"], None)
+        self.data["last_grams"] = {**last, food["key"]: _round(grams)}  # newest last
+        self.save()
+
+    def quick_add(self, day: str, meal: str, name: str, kcal: float, protein: float = 0, carbs: float = 0, fat: float = 0) -> None:
+        if kcal <= 0:
+            raise ValueError("Calories must be more than zero.")
+        self._append(day, {
+            "meal": meal, "name": name.strip(), "key": "", "grams": 0,
+            "kcal": _round(kcal), "protein": _round(protein), "carbs": _round(carbs), "fat": _round(fat),
+        })
+        self.save()
+
+    def change_grams(self, day: str, entry_id: int, grams: float) -> None:
+        for entry in self.entries(day):
+            if entry["id"] == entry_id and entry.get("grams", 0) > 0 and grams > 0:
+                factor = grams / entry["grams"]
+                entry.update({k: _round(entry.get(k, 0) * factor) for k in MACROS}, grams=_round(grams))
+        self.save()
+
+    def delete_entry(self, day: str, entry_id: int) -> None:
+        left = [e for e in self.entries(day) if e["id"] != entry_id]
+        if left:
+            self.data["log"][day] = left
+        else:
+            self.data["log"].pop(day, None)
+        self.save()
+
+    def previous_entries(self, day: str, meal: Optional[str] = None) -> List[Dict[str, Any]]:
+        """What was logged the day before ``day``, in all meals or one."""
+        before = (date.fromisoformat(day) - timedelta(days=1)).isoformat()
+        return [e for e in self.entries(before) if meal is None or e["meal"] == meal]
+
+    def copy_previous(self, day: str, meal: Optional[str] = None, ids: Optional[set] = None) -> int:
+        """Copy the day before (all of it, one meal, or the entries in ``ids``) onto ``day``; returns how many."""
+        items = [e for e in self.previous_entries(day, meal) if ids is None or e["id"] in ids]
+        for entry in list(items):
+            self._append(day, {k: v for k, v in entry.items() if k != "id"})
+        if items:
+            self.save()
+        return len(items)
+
+    def totals(self, day: str, meal: Optional[str] = None) -> Dict[str, float]:
+        items = [e for e in self.entries(day) if meal is None or e["meal"] == meal]
+        return {k: _round(sum(float(e.get(k, 0) or 0) for e in items)) for k in MACROS}
+
+    def week_bank(self, day: str) -> Optional[float]:
+        """Calories under (+) or over (-) the target in the six days before ``day``. Days with nothing
+        logged do not count. None without a target or without any logged day."""
+        target = self.data["targets"]["kcal"]
+        end = date.fromisoformat(day)
+        days = [(end - timedelta(days=i)).isoformat() for i in range(1, 7)]
+        logged = [d for d in days if self.entries(d)]
+        if not target or not logged:
+            return None
+        return _round(sum(target - self.totals(d)["kcal"] for d in logged))
+
+    # --- goal ---
+
+    def set_goal(self, **values: Any) -> None:
+        self.data["goal"] = {**self.data["goal"], **values}
+        self.save()
+
+    def plan(self, today: Optional[date] = None) -> Dict[str, Any]:
+        body = self.data["body"]
+        return calorie_plan(body["sex"], self.latest_weight() or 0, self.data["height_cm"], self.age(today),
+                            body["activity"], self.data["goal"]["weight"], today)
+
+    # --- recent foods and saved meals ---
+
+    def recent_foods(self, meal: str, lang: str, limit: int = 5, today: Optional[date] = None) -> List[Dict[str, Any]]:
+        """What was eaten at this meal in the last 30 days, latest first, without the pinned foods."""
+        today = today or date.today()
+        by_key = {f["key"]: f for f in self.all_foods(lang)}
+        found: List[str] = []
+        for ago in range(30):
+            for entry in reversed(self.entries((today - timedelta(days=ago)).isoformat())):
+                key = entry.get("key")
+                if entry["meal"] == meal and key in by_key and key not in found and key not in self.data["pinned"]:
+                    found.append(key)
+        return [by_key[k] for k in found[:limit]]
+
+    def save_meal(self, name: str, day: str, meal: str) -> None:
+        items = [{k: v for k, v in e.items() if k not in ("id", "meal")} for e in self.entries(day) if e["meal"] == meal]
+        if not name.strip() or not items:
+            raise ValueError("A saved meal needs a name and food.")
+        meals = self.data["meals"]
+        meals.append({"id": next_id(meals), "name": name.strip(), "meal": meal, "items": items})
+        self.save()
+
+    def log_meal(self, day: str, meal_id: int) -> None:
+        saved = next(m for m in self.data["meals"] if m["id"] == meal_id)
+        for item in saved["items"]:
+            self._append(day, {**item, "meal": saved["meal"]})
+        self.save()
+
+    def delete_meal(self, meal_id: int) -> None:
+        self.data["meals"] = [m for m in self.data["meals"] if m["id"] != meal_id]
+        self.save()
+
+    # --- prices ---
+
+    def set_price(self, key: str, price: float, grams: float) -> None:
+        """A price of 0 forgets it."""
+        if price > 0 and grams > 0:
+            self.data["prices"][key] = {"price": round(price, 2), "grams": _round(grams)}
+        else:
+            self.data["prices"].pop(key, None)
+        self.save()
+
+    def price_per100(self, key: str) -> Optional[float]:
+        item = self.data["prices"].get(key)
+        return item["price"] * 100 / item["grams"] if item else None
+
+    def part_cost(self, part: Dict[str, Any], by_name: Dict[str, str]) -> Optional[float]:
+        """What one recipe ingredient costs, if its food has a price."""
+        each = self.price_per100(part.get("key") or by_name.get(part.get("name"), ""))
+        return None if each is None else round(each * float(part.get("grams", 0) or 0) / 100, 2)
+
+    def ingredient_costs(self, recipe: Dict[str, Any], lang: str) -> List[Optional[float]]:
+        by_name = {f["name"]: f["key"] for f in self.all_foods(lang)}
+        return [self.part_cost(part, by_name) for part in recipe.get("ingredients", [])]
+
+    def recipe_cost(self, recipe: Dict[str, Any], lang: str) -> Tuple[float, int]:
+        """Cost of the priced ingredients, and how many have no price."""
+        costs = self.ingredient_costs(recipe, lang)
+        return round(sum(c for c in costs if c is not None), 2), costs.count(None)
+
+    # --- reminders ---
+
+    def set_reminders(self, **values: Any) -> None:
+        self.data["reminders"] = {**self.data["reminders"], **values}
+        self.save()
+
+    def reminder_times(self, now: datetime, days: int = 7) -> List[Tuple[datetime, str]]:
+        """The coming food reminders as (when, "dinner" or "weigh"); none for what is already done today."""
+        settings, out = self.data["reminders"], []
+        if not self.enabled:
+            return out
+        for ahead in range(days):
+            day = now.date() + timedelta(days=ahead)
+            iso = day.isoformat()
+            for kind, done, due in (
+                ("dinner", any(e["meal"] == "dinner" for e in self.entries(iso)), True),
+                ("weigh", iso in self.data["weights"], settings["weigh_day"] in ("daily", str(day.weekday()))),
+            ):
+                if not settings[f"{kind}_on"] or done or not due:
+                    continue
+                try:
+                    at = day_time.fromisoformat(settings[f"{kind}_at"])
+                except ValueError:
+                    continue
+                out.append((datetime.combine(day, at), kind))
+        return sorted(out)
+
+    # --- statistics ---
+
+    def stats(self, days: int, today: Optional[date] = None) -> Dict[str, Any]:
+        """Figures for the last ``days`` days. Only days with food logged count towards averages, and
+        today is left out until it is over (unless it is the only day there is)."""
+        today = today or date.today()
+        window = [(today - timedelta(days=i)).isoformat() for i in range(days + 1)]
+        done = [d for d in window[1:] if self.entries(d)] or [d for d in window[:1] if self.entries(d)]
+        targets = self.data["targets"]
+        totals = {d: self.totals(d) for d in done}
+
+        def mean(values: List[float]) -> Optional[float]:
+            return sum(values) / len(values) if values else None
+
+        def shares(amounts: Dict[str, float]) -> Dict[str, float]:
+            whole = sum(amounts.values())
+            return {k: v / whole for k, v in amounts.items()} if whole else {}
+
+        streak = 0
+        day = today if self.entries(window[0]) else today - timedelta(days=1)
+        while self.entries(day.isoformat()):
+            streak, day = streak + 1, day - timedelta(days=1)
+
+        meals = dict.fromkeys(MEALS, 0.0)
+        often: Dict[str, List[Any]] = {}
+        for d in done:
+            for entry in self.entries(d):
+                meals[entry["meal"]] = meals.get(entry["meal"], 0.0) + float(entry.get("kcal", 0) or 0)
+                if entry["name"]:
+                    item = often.setdefault(entry.get("key") or entry["name"], [entry["name"], 0, 0.0])
+                    item[1] += 1
+                    item[2] += float(entry.get("kcal", 0) or 0)
+
+        water = [self.water(d) for d in window[1:] if self.water(d)]
+        weekend = [totals[d]["kcal"] for d in done if date.fromisoformat(d).weekday() >= 5]
+        weekdays = [totals[d]["kcal"] for d in done if date.fromisoformat(d).weekday() < 5]
+        return {
+            "logged": len(done),
+            "average": {k: mean([totals[d][k] for d in done]) for k in MACROS},
+            "on_target": sum(abs(totals[d]["kcal"] - targets["kcal"]) <= targets["kcal"] * 0.1 for d in done) if targets["kcal"] else None,
+            "protein_hits": sum(totals[d]["protein"] >= targets["protein"] for d in done) if targets["protein"] else None,
+            "streak": streak,
+            "water": mean(water),
+            "water_hits": sum(w >= targets["water"] for w in water) if targets["water"] else None,
+            "meals": shares(meals),
+            "split": shares({
+                k: factor * sum(totals[d][k] for d in done) for k, factor in (("protein", 4), ("carbs", 4), ("fat", 9))
+            }),
+            "top": [tuple(v) for v in sorted(often.values(), key=lambda v: (-v[1], -v[2]))[:5]],
+            "weekend": mean(weekend),
+            "weekdays": mean(weekdays),
+            "weight": self.weight_change(days, today),
+        }
+
+    # --- water and weight ---
+
+    def water(self, day: str) -> int:
+        return int(self.data["water"].get(day, 0))
+
+    def add_water(self, day: str, ml: int) -> None:
+        total = max(0, self.water(day) + ml)
+        if total:
+            self.data["water"][day] = total
+        else:
+            self.data["water"].pop(day, None)
+        self.save()
+
+    def latest_weight(self) -> Optional[float]:
+        weights = self.data["weights"]
+        return float(weights[max(weights)]) if weights else None
+
+    def set_weight(self, day: str, kg: float) -> None:
+        """0 removes the day's weigh-in."""
+        if kg > 0:
+            self.data["weights"][day] = _round(kg)
+        else:
+            self.data["weights"].pop(day, None)
+        self.save()
+
+    def weigh_in_gap(self) -> Optional[float]:
+        """Days that usually pass between weigh-ins (median of the last dozen)."""
+        days = [date.fromisoformat(d) for d in sorted(self.data["weights"])[-13:]]
+        gaps = [(b - a).days for a, b in zip(days, days[1:])]
+        return float(statistics.median(gaps)) if gaps else None
+
+    def weight_smoothing(self) -> str:
+        """How the trend line suits the habit: "days" (7-day average) for frequent weighers, "count"
+        (the last 3 weigh-ins) for about weekly ones, "" (the weigh-ins themselves) for rarer ones."""
+        gap = self.weigh_in_gap()
+        known = len(self.data["weights"]) >= 4  # fewer weigh-ins do not show a habit yet
+        return "days" if not known or gap <= 3 else "count" if gap <= 10 else ""
+
+    def weight_series(self, days: int = 60, today: Optional[date] = None) -> List[Tuple[str, float, float]]:
+        """(date, weight, trend) oldest first, for the last ``days`` days. Someone who weighs rarely
+        still gets their last six weigh-ins, so there is always a line to look at."""
+        today = today or date.today()
+        weights = self.data["weights"]
+        every = sorted(d for d in weights if d <= today.isoformat())
+        first = (today - timedelta(days=days - 1)).isoformat()
+        shown = max(sum(d >= first for d in every), min(6, len(every)))
+        smoothing = self.weight_smoothing()
+        out = []
+        for index in range(len(every) - shown, len(every)):
+            day = every[index]
+            if smoothing == "days":
+                start = (date.fromisoformat(day) - timedelta(days=6)).isoformat()
+                window = [weights[d] for d in every[:index + 1] if d >= start]
+            elif smoothing == "count":
+                window = [weights[d] for d in every[max(0, index - 2):index + 1]]
+            else:
+                window = [weights[day]]
+            out.append((day, float(weights[day]), round(sum(window) / len(window), 2)))
+        return out
+
+    def weight_change(self, days: int, today: Optional[date] = None) -> Optional[Dict[str, Any]]:
+        """Change along the trend line, and the pace fitted through all the weigh-ins shown, so uneven
+        gaps do not distort it. The pace is per week, or per month for people who weigh rarely."""
+        series = self.weight_series(days, today)
+        if len(series) < 2:
+            return None
+        at = [date.fromisoformat(d).toordinal() for d, _kg, _trend in series]
+        result = {"change": series[-1][2] - series[0][2], "since": series[0][0], "pace": None, "unit": "week"}
+        if at[-1] - at[0] >= 14:
+            mean_day, mean_kg = sum(at) / len(at), sum(kg for _d, kg, _t in series) / len(series)
+            slope = (sum((x - mean_day) * (kg - mean_kg) for x, (_d, kg, _t) in zip(at, series))
+                     / sum((x - mean_day) ** 2 for x in at))
+            result["unit"] = "week" if (self.weigh_in_gap() or 0) <= 10 else "month"
+            result["pace"] = slope * (7 if result["unit"] == "week" else 30.4)
+        return result

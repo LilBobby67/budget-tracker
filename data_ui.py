@@ -113,7 +113,7 @@ def build_backup_section(
 
     async def export(_e=None):
         try:
-            payload = data_mgr.export_backup()
+            payload = data_mgr.export_backup(include_food=True)
             path = await _picker(page).save_file(
                 file_name=f"budget_backup_{date.today().isoformat()}.json",
                 file_type=ft.FilePickerFileType.CUSTOM,

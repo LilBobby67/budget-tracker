@@ -9,6 +9,7 @@ from __future__ import annotations
 import copy
 from typing import Any, Callable, Dict, Hashable, List, Optional
 
+import nutrition_data
 from budget_data_manager import next_id
 
 Snapshot = Dict[str, Any]
@@ -33,6 +34,10 @@ REFERENCES = {
     "purchases": (("entries", "purchase_id"), ("savings_entries", "purchase_id")),
     "entries": (("todo_tasks", "entry_id"),),
 }
+
+# The food document (nutrition.json): lists of records, and settings merged entry by entry.
+FOOD_RECORDS = ("foods", "recipes", "meals")
+FOOD_MAPS = ("targets", "body", "goal", "last_grams", "prices", "weights", "shopped")
 
 _MISSING = object()
 
@@ -163,7 +168,50 @@ def _merge_document(base: Dict, local: Dict, remote: Dict, prefer_local: bool) -
     return out
 
 
+def merge_food(base: Optional[Dict], local: Optional[Dict], remote: Optional[Dict], prefer_local: bool) -> Optional[Dict]:
+    """The food data of both sides. A side without any (an app older than food sync, or a device that
+    never used it) takes nothing away. Reminders stay as they are on this device."""
+    if local is None:
+        if remote is None:
+            return None
+        return {**copy.deepcopy(remote), "reminders": nutrition_data.default_data()["reminders"]}
+    if remote is None:
+        return copy.deepcopy(local)
+    first = base is None
+    base = base or nutrition_data.default_data()  # so an untouched setting never beats a real one
+    handled = {*FOOD_RECORDS, *FOOD_MAPS, "pinned", "log", "water", "reminders"}
+    out = _merge_fields(
+        base, {k: v for k, v in local.items() if k not in handled},
+        {k: v for k, v in remote.items() if k not in handled}, prefer_local)
+    for name in FOOD_RECORDS:
+        out[name] = _merge_records(name, base.get(name), local.get(name), remote.get(name), prefer_local)
+    for name in FOOD_MAPS:
+        out[name] = _merge_fields(base.get(name) or {}, local.get(name) or {}, remote.get(name) or {}, prefer_local)
+    out["pinned"] = _merge_set(base.get("pinned"), local.get("pinned"), remote.get("pinned"))
+    logs = [side.get("log") or {} for side in (base, local, remote)]
+    out["log"] = {}
+    for day in sorted(set(logs[1]) | set(logs[2])):
+        entries = _merge_records("log", *(log.get(day) for log in logs), prefer_local)
+        if entries:
+            out["log"][day] = entries
+    waters = [side.get("water") or {} for side in (base, local, remote)]
+    out["water"] = {}
+    for day in sorted(set(waters[1]) | set(waters[2])):
+        old, mine, other = (water.get(day, 0) for water in waters)
+        # Glasses added on both devices add up; on the first connection the same ones may be on both.
+        total = max(mine, other) if first else max(0, mine + other - old)
+        if total:
+            out["water"][day] = total
+    out["reminders"] = local.get("reminders") or nutrition_data.default_data()["reminders"]
+    return out
+
+
 def keep_local_settings(result: Snapshot, local: Snapshot) -> Snapshot:
+    if local.get("food") is not None:
+        food = result.get("food") or local["food"]
+        result["food"] = {**food, "reminders": local["food"].get("reminders", {})}
+    elif result.get("food") is not None:
+        result["food"] = merge_food(None, None, result["food"], True)
     for key in LOCAL_ONLY:
         if key in local["config"]:
             result["config"][key] = local["config"][key]
@@ -186,4 +234,8 @@ def merge(base: Optional[Snapshot], local: Snapshot, remote: Snapshot, prefer_lo
             if old is None or doc != old:
                 periods[key] = doc
     config = _merge_document(base["config"], local["config"], remote["config"], prefer_local)
-    return keep_local_settings({"config": config, "periods": periods}, local)
+    result = {"config": config, "periods": periods}
+    food = merge_food(base.get("food"), local.get("food"), remote.get("food"), prefer_local)
+    if food is not None:
+        result["food"] = food
+    return keep_local_settings(result, local)

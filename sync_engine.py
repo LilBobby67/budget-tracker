@@ -173,7 +173,7 @@ class SyncEngine:
     # --- syncing ---
 
     def snapshot(self) -> bytes:
-        return self.data.export_backup()
+        return self.data.export_backup(include_food=True)
 
     def exchange(self, local_bytes: bytes, first: str = COMBINE, prefer_local: bool = True) -> bytes:
         """Merge with the server copy, upload the result and return it."""
@@ -192,10 +192,14 @@ class SyncEngine:
                 result = sync_merge.keep_local_settings(_copy(remote), local)
             elif base is None and first == USE_DEVICE:
                 self._keep_cloud_copy(remote)
-                result = local
+                result = dict(local)
+                if result.get("food") is None and remote.get("food") is not None:
+                    result["food"] = remote["food"]  # nothing here to put in its place
             else:
                 result = sync_merge.merge(base, local, remote, prefer_local)
             document = {**local, "config": result["config"], "periods": result["periods"]}
+            if result.get("food") is not None:
+                document["food"] = result["food"]
             payload = json.dumps(document, ensure_ascii=False, allow_nan=False).encode("utf-8")
             if _content(document) == _content(remote) or self.cloud.update(
                 session, row["version"], {"payload": crypto.seal_budget(data_key, payload, session["user_id"])}
@@ -262,4 +266,7 @@ def _content(document: Dict[str, Any]) -> Dict[str, Any]:
         key: {k: v for k, v in doc.items() if k != "last_saved_at"}
         for key, doc in document["periods"].items()
     }
-    return {"config": document["config"], "periods": periods}
+    content = {"config": document["config"], "periods": periods}
+    if document.get("food") is not None:
+        content["food"] = {k: v for k, v in document["food"].items() if k != "reminders"}  # per device
+    return content

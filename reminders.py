@@ -22,6 +22,7 @@ from budget_data_manager import (
     parse_iso_date,
     period_bounds_for_date,
 )
+from nutrition_data import Nutrition
 from storage import write_atomic
 from ui_kit import TimeField
 
@@ -110,6 +111,8 @@ def scheduled(data_mgr: Any, t: Callable[..., str], now: datetime) -> List[Tuple
             found.append((when, str(task.get("title", "")), task_body(data_mgr, task)))
     if data_mgr.reminders_on:
         found += [(datetime.combine(r.day, default), r.title, r.body) for r in upcoming(data_mgr, t, now.date())]
+    found += [(when, t(f"food_rem_{kind}"), t(f"food_rem_{kind}_body"))
+              for when, kind in Nutrition(data_mgr.base_dir).reminder_times(now)]
     return sorted(item for item in found if item[0] > now)[:LIMIT]
 
 
@@ -137,9 +140,19 @@ def due_now(data_mgr: Any, now: datetime) -> List[Dict[str, Any]]:
     return found
 
 
-def mark_seen(data_mgr: Any, tasks: List[Dict[str, Any]]) -> None:
+def food_due(data_mgr: Any, now: datetime) -> List[Tuple[str, str, datetime]]:
+    """Today's food reminders whose time has passed and whose popup was not closed, as (key, kind, when)."""
+    seen = _seen(data_mgr)
+    today = Nutrition(data_mgr.base_dir).reminder_times(now, days=1)
+    found = [(f"food-{kind}|{when.isoformat()}", kind, when) for when, kind in today if when <= now]
+    return [item for item in found if item[0] not in seen]
+
+
+def mark_seen(data_mgr: Any, tasks: List[Dict[str, Any]], food: Tuple[str, ...] = ()) -> None:
     current = {_key(task) for task in data_mgr.todo_tasks if task_moment(task)}
-    keys = (_seen(data_mgr) & current) | {_key(task) for task in tasks if task_moment(task)}
+    today = date.today().isoformat()
+    current |= {k for k in _seen(data_mgr) if k.startswith("food-") and k.split("|")[1] >= today}
+    keys = (_seen(data_mgr) & current) | {_key(task) for task in tasks if task_moment(task)} | set(food)
     write_atomic(os.path.join(data_mgr.base_dir, SEEN_FILE), json.dumps(sorted(keys)))
 
 
@@ -148,8 +161,9 @@ def show_due(page: ft.Page, data_mgr: Any, t: Callable[..., str]) -> None:
     stack = getattr(page, "_dialogs", None)
     if data_mgr.damaged or any(getattr(d, "open", False) for d in getattr(stack, "controls", [])):
         return
-    tasks = due_now(data_mgr, datetime.now())
-    if not tasks:
+    now = datetime.now()
+    tasks, food = due_now(data_mgr, now), food_due(data_mgr, now)
+    if not tasks and not food:
         return
     rows: List[ft.Control] = []
     for task in tasks:
@@ -160,9 +174,14 @@ def show_due(page: ft.Page, data_mgr: Any, t: Callable[..., str]) -> None:
             lines.append(ft.Text(body, size=12.5))
         lines.append(ft.Text(day.strftime("%d.%m.%Y") + (at.strftime(" %H:%M") if at else ""), size=11))
         rows.append(ft.Column(lines, spacing=2, tight=True))
+    for _key_, kind, _when in food:
+        rows.append(ft.Column(
+            [ft.Text(t(f"food_rem_{kind}"), size=14, weight=ft.FontWeight.BOLD), ft.Text(t(f"food_rem_{kind}_body"), size=12.5)],
+            spacing=2, tight=True,
+        ))
 
     def close(_e=None) -> None:
-        mark_seen(data_mgr, tasks)
+        mark_seen(data_mgr, tasks, tuple(item[0] for item in food))
         page.pop_dialog()
 
     page.show_dialog(

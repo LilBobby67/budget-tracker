@@ -1,6 +1,6 @@
 # Life Tracker
 
-Personal budgeting app built with [Flet](https://flet.dev): one codebase, two UIs.
+Personal budgeting, to-do and calorie tracking app built with [Flet](https://flet.dev): one codebase, two UIs.
 
 | | PC (Windows) | Android |
 |---|---|---|
@@ -9,7 +9,10 @@ Personal budgeting app built with [Flet](https://flet.dev): one codebase, two UI
 | Output | `BudgetTracker.exe` | `BudgetTracker.apk` |
 
 Features: transactions, recurring bills, impulse control & wishlist, savings vault, analytics,
-to-do list with dated payments ("Upcoming Dues") and a calendar, EN/ET/RU, in-app updates from GitHub Releases.
+to-do list with subtasks, dated payments ("Upcoming Dues") and a calendar, EN/ET/RU, in-app updates from GitHub Releases.
+
+An optional Food section (switched on in Settings) logs calories and macros, keeps recipes with prices and
+turns them into shopping tasks, and follows weight, BMI and a calorie goal.
 
 ## Run from source
 ```
@@ -21,6 +24,8 @@ python main.py                      # picks the UI by platform; --mobile / --des
 | File | Responsibility |
 |---|---|
 | `budget_data_manager.py` | **All rules and storage.** Periods, bills, entries, savings, to-do, analytics, JSON + backups. No UI imports. |
+| `nutrition_data.py`, `nutrition_foods.py` | Food rules and storage (`nutrition.json`), and the built-in food list. No UI imports. |
+| `nutrition_ui.py` | The Food screens, shared by both UIs. |
 | `translations.py` | Every user-visible string, in `en`, `et` and `ru`. |
 | `budget_desktop_ui.py`, `flet_app.py` | The two UIs. Layout and event wiring only. |
 | `charts.py` | Canvas chart builders + colour helpers (pure functions: data in, shapes out). |
@@ -69,7 +74,7 @@ Until this is done the release workflow fails at "Sign checksums". Versions rele
 update normally to the first signed release.
 
 ## Sync between devices
-Optional. The budget is encrypted on the device (`sync_crypto.py`), merged record by record
+Optional. The budget, tasks and food data are encrypted on the device (`sync_crypto.py`), merged record by record
 (`sync_merge.py`) and stored in Supabase; `supabase/schema.sql` holds the database rules.
 
 Only invited addresses can create an account. To invite someone, run this in the Supabase

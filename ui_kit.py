@@ -816,6 +816,239 @@ def glide_plan(speed: float, pos=None):
     return target, max(1, int(distance / abs(speed) * 1000))
 
 
+def subtask_list(
+    subtasks: list, p: Dict[str, str], *, label: str, expanded: bool, on_expand, on_tick,
+    money: Callable[[float], str], size: Callable[[float], float] = lambda x: x, disabled: bool = False,
+) -> ft.Control:
+    """The child tasks on a task card: a "2/5 done" line that opens them, each with its own tick.
+    ``on_expand()`` and ``on_tick(sub_id)`` redraw the card."""
+    head = ft.Container(
+        ink=True, border_radius=6, padding=ft.Padding(0, 2, 8, 2), on_click=lambda _e: on_expand(),
+        content=ft.Row(
+            [
+                ft.Icon(ft.Icons.EXPAND_LESS_ROUNDED if expanded else ft.Icons.EXPAND_MORE_ROUNDED, size=size(18), color=p["primary"]),
+                ft.Text(label, size=size(12), weight=ft.FontWeight.W_600, color=p["primary"]),
+            ],
+            spacing=4, tight=True,
+        ),
+    )
+    rows: list = [head]
+    for sub in subtasks if expanded else []:
+        done = bool(sub.get("done"))
+        line = [
+            ft.Icon(
+                ft.Icons.CHECK_BOX_ROUNDED if done else ft.Icons.CHECK_BOX_OUTLINE_BLANK_ROUNDED,
+                size=size(19), color=p["success"] if done else p["muted"],
+            ),
+            ft.Text(
+                str(sub.get("title", "")), size=size(12.5), color=p["muted"] if done else p["text"], expand=True,
+                style=ft.TextStyle(decoration=ft.TextDecoration.LINE_THROUGH) if done else None,
+            ),
+        ]
+        if sub.get("price"):
+            line.append(ft.Text(money(float(sub["price"])), size=size(11.5), color=p["muted"]))
+        rows.append(ft.Container(
+            ink=not disabled, border_radius=6, padding=ft.Padding(2, 4, 6, 4),
+            on_click=None if disabled else (lambda _e, sid=sub["id"]: on_tick(sid)),
+            content=ft.Row(line, spacing=7),
+        ))
+    return ft.Column(rows, spacing=0, tight=True, horizontal_alignment=ft.CrossAxisAlignment.STRETCH)
+
+
+def link_dialog(
+    page: ft.Page, data_mgr, entry_id: int, *, p: Dict[str, str], t: Callable[..., str],
+    money: Callable[[float], str], when: Callable[[str], str], amount: Callable[[dict], float],
+    on_changed: Callable[[], None], size: Callable[[float], float] = lambda x: x,
+) -> None:
+    """Connect purchases: count a smaller one (say a recipe) inside a bigger grocery shop, so its amount
+    is not subtracted twice."""
+    body = ft.Column([], spacing=6, tight=True, horizontal_alignment=ft.CrossAxisAlignment.STRETCH)
+
+    def text(value: str, points: float = 12.5, color: str = "", **kw) -> ft.Text:
+        return ft.Text(value, size=size(points), color=color or p["text"], **kw)
+
+    def purchase(item: dict, trailing: ft.Control, on_click=None) -> ft.Control:
+        return ft.Container(
+            ink=on_click is not None, on_click=on_click, border_radius=8, padding=ft.Padding(10, 6, 6, 6),
+            border=ft.Border.all(1, p["border"]),
+            content=ft.Row([
+                ft.Column([
+                    text(str(item.get("description", "")), weight=ft.FontWeight.W_600),
+                    text(when(item.get("date", "")), 10.5, p["muted"]),
+                ], spacing=0, tight=True, expand=True),
+                text(money(amount(item)), weight=ft.FontWeight.BOLD),
+                trailing,
+            ], spacing=8),
+        )
+
+    def title(value: str) -> ft.Control:
+        return text(value, 12, p["primary"], weight=ft.FontWeight.BOLD)
+
+    def act(change, *ids):
+        def handler(_e):
+            change(*ids)
+            fill()
+            on_changed()
+            column.update()
+        return handler
+
+    def unlink_button(item: dict) -> ft.Control:
+        return ft.IconButton(
+            icon=ft.Icons.LINK_OFF_ROUNDED, icon_size=size(18), icon_color=p["danger"], tooltip=t("link_remove"),
+            on_click=act(data_mgr.unlink_entry, item["id"]),
+        )
+
+    def plus() -> ft.Control:
+        return ft.Icon(ft.Icons.ADD_LINK_ROUNDED, size=size(20), color=p["primary"])
+
+    limit = 5  # newest purchases shown in each list before "Show more"
+    opened: set = set()  # lists shown in full
+
+    def typed(_e):
+        fill()
+        column.update()
+
+    search = ft.TextField(
+        hint_text=t("link_search"), prefix_icon=ft.Icons.SEARCH, dense=True, color=p["text"], text_size=size(12.5), on_change=typed)
+
+    def candidates(key: str, heading_key: str, items: list, link) -> list:
+        """One list of purchases to link with: matching the search, newest first, the rest on request."""
+        wanted = (search.value or "").strip().casefold()
+        found = [e for e in items if wanted in str(e.get("description", "")).casefold()]
+        if not found:
+            return []
+        shown = found if key in opened else found[:limit]
+
+        def more(_e):
+            opened.add(key)
+            fill()
+            column.update()
+
+        rows = [title(t(heading_key)), *(purchase(e, plus(), link(e)) for e in shown)]
+        if len(found) > len(shown):
+            rows.append(ft.TextButton(content=text(t("link_more", n=len(found) - len(shown)), color=p["primary"]), on_click=more))
+        return rows
+
+    top = ft.Container(border_radius=8, padding=ft.Padding(10, 6, 6, 6), border=ft.Border.all(1, p["primary"]))  # this purchase
+    column = ft.Column([top, search, body], spacing=8, tight=True, horizontal_alignment=ft.CrossAxisAlignment.STRETCH)
+
+    def fill() -> None:
+        search.visible = False
+        entry = next((e for e in data_mgr.entries if e.get("id") == entry_id), None)
+        if entry is None:
+            body.controls = []
+            return
+        top.content = purchase(entry, ft.Container()).content
+        rows: list = []
+        parent = data_mgr.linked_parent(entry)
+        if parent is not None:
+            rows += [title(t("link_part_of")), purchase(parent, unlink_button(entry)), text(t("link_help_done"), 11, p["muted"])]
+        else:
+            children = data_mgr.linked_children(entry)
+            smaller, bigger = data_mgr.link_candidates(entry_id)
+            if children:
+                rows += [title(t("link_included", total=money(sum(amount(c) for c in children))))]
+                rows += [purchase(c, unlink_button(c)) for c in children]
+            search.visible = bool(smaller or bigger)
+            matches = candidates("smaller", "link_add_smaller", smaller, lambda e: act(data_mgr.link_entry, e["id"], entry_id))
+            matches += candidates("bigger", "link_into_bigger", bigger, lambda e: act(data_mgr.link_entry, entry_id, e["id"]))
+            rows += matches
+            if (smaller or bigger) and not matches:
+                rows += [text(t("link_no_match"), 12, p["muted"])]
+            if not (children or smaller or bigger):
+                rows += [text(t("link_none"), 12, p["muted"])]
+            rows.append(text(t("link_help"), 11, p["muted"]))
+        body.controls = rows
+
+    fill()
+    page.show_dialog(ft.AlertDialog(
+        modal=True, scrollable=True, bgcolor=p["surface"],
+        title=heading(ft.Icons.LINK_ROUNDED, text(t("link_title"), 15, weight=ft.FontWeight.BOLD), 32),
+        content=ft.Container(width=400, content=column),
+        actions=[ft.TextButton(content=text(t("link_close")), on_click=lambda _e: page.pop_dialog())],
+    ))
+
+
+class SubtaskEditor:
+    """The child tasks in the add/edit task form. ``draft`` is {"items": [...], "new": ""} and is kept up
+    to date while typing, so the form can be rebuilt without losing anything."""
+
+    def __init__(self, p: Dict[str, str], draft: dict, *, add_label: str, field: Callable[..., ft.TextField],
+                 size: Callable[[float], float] = lambda x: x, style: Optional[Callable] = None) -> None:
+        self.p, self.draft, self.add_label, self.field, self.size, self.style = p, draft, add_label, field, size, style
+        self.control = ft.Column([], spacing=6, tight=True, horizontal_alignment=ft.CrossAxisAlignment.STRETCH)
+        self._fill()  # not styled: the caller styles the whole form it goes into
+
+    def values(self) -> list:
+        """Everything listed, including a title typed but not added yet."""
+        typed = self.draft.get("new", "").strip()
+        return [*self.draft["items"], *([{"title": typed}] if typed else [])]
+
+    def _fill(self, restyle: bool = False) -> None:
+        rows: list = []
+        for item in self.draft["items"]:
+            def rename(e, item=item):
+                item["title"] = e.control.value or ""
+
+            def remove(_e, item=item):
+                self.draft["items"].remove(item)
+                self._refresh()
+
+            name = self.field(value=item.get("title", ""), on_change=rename)
+            name.expand = True
+            rows.append(ft.Row(
+                [name, ft.IconButton(icon=ft.Icons.CLOSE_ROUNDED, icon_size=self.size(18), icon_color=self.p["muted"], on_click=remove)],
+                spacing=4,
+            ))
+
+        def typed(e):
+            self.draft["new"] = e.control.value or ""
+
+        def add(_e):
+            title = self.draft.get("new", "").strip()
+            if title:
+                self.draft["items"].append({"title": title, "done": False})
+                self.draft["new"] = ""
+                self._refresh()
+
+        new = self.field(value=self.draft.get("new", ""), hint_text=self.add_label, on_change=typed, on_submit=add)
+        new.expand = True
+        rows.append(ft.Row(
+            [new, ft.IconButton(icon=ft.Icons.ADD_ROUNDED, icon_size=self.size(22), icon_color=self.p["primary"], tooltip=self.add_label, on_click=add)],
+            spacing=4,
+        ))
+        if restyle and self.style:  # rows made after the form was shown
+            for row in rows:
+                self.style(row)
+        self.control.controls = rows
+
+    def _refresh(self) -> None:
+        self._fill(restyle=True)
+        self.control.update()
+
+
+def keep_scroll(shown, fresh) -> bool:
+    """Redraw a screen without losing its scroll position: move the freshly built controls into the
+    scrolling columns already on screen. False when there is no such column; then show ``fresh``."""
+    if type(shown) is not type(fresh):
+        return False
+    if isinstance(shown, ft.Column) and shown.scroll:
+        shown.controls = list(fresh.controls)
+        return True
+    if isinstance(shown, ft.Container):
+        return keep_scroll(shown.content, fresh.content)
+    if isinstance(shown, (ft.Row, ft.Column)) and len(shown.controls) == len(fresh.controls):
+        kept, controls = False, []
+        for old, new in zip(shown.controls, fresh.controls):
+            same = keep_scroll(old, new)
+            kept = kept or same
+            controls.append(old if same else new)
+        if kept:
+            shown.controls = controls
+        return kept
+    return False
+
+
 class AutoScroll:
     """While a dragged task is near the top or bottom of a list, scroll the list that way so the task can
     be carried further than the screen shows.

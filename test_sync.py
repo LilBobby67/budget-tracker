@@ -9,6 +9,7 @@ import profiles
 import sync_crypto
 import sync_engine
 from budget_data_manager import BudgetDataManager
+from nutrition_data import Nutrition
 from sync_cloud import CloudError
 from sync_merge import merge
 
@@ -313,3 +314,68 @@ def test_starting_over_does_not_delete_anything_on_other_devices(pair):
     a.sync()
     b.sync()
     assert names(a.data) == names(b.data) == ["bread", "only on pc"]
+
+
+def egg(food):
+    return next(f for f in food.basic_foods("en") if f["key"] == "b:egg")
+
+
+def test_food_data_travels_between_devices_and_combines(pair):
+    _, a, b, _ = pair
+    day = date.today().isoformat()
+    pc, phone = Nutrition(a.data.base_dir), Nutrition(b.data.base_dir)
+    pc.set_enabled(True)
+    pc.set_goal(weight=70)
+    pc.save_food({"name": "Bar", "kcal": 300})
+    pc.log_food(day, "breakfast", egg(pc), 100)
+    a.sync()
+    b.sync()
+    phone.reload()
+    assert phone.enabled and phone.data["goal"]["weight"] == 70
+    assert [f["name"] for f in phone.data["foods"]] == ["Bar"] and len(phone.entries(day)) == 1
+
+    pc.log_food(day, "lunch", egg(pc), 50)
+    pc.add_water(day, 250)
+    phone.log_food(day, "dinner", egg(phone), 60)
+    phone.add_water(day, 500)
+    phone.delete_food(f"c:{phone.data['foods'][0]['id']}")
+    phone.set_reminders(dinner_on=True)
+    a.sync()
+    b.sync()
+    a.sync()
+    pc.reload()
+    phone.reload()
+    for food in (pc, phone):
+        assert sorted(e["grams"] for e in food.entries(day)) == [50, 60, 100]
+        assert food.water(day) == 750 and food.data["foods"] == []
+    assert phone.data["reminders"]["dinner_on"] and not pc.data["reminders"]["dinner_on"]
+
+
+def test_an_app_without_food_sync_does_not_wipe_it(pair):
+    cloud, a, b, _ = pair
+    pc = Nutrition(a.data.base_dir)
+    pc.set_height(180)
+    a.sync()
+    # what an older version uploads after a change: the same document, rebuilt without the food part
+    b.snapshot = b.data.export_backup
+    b.sync()
+    spend(b.data, "from the old phone")
+    b.sync()
+    a.sync()
+    pc.reload()
+    assert pc.data["height_cm"] == 180 and "from the old phone" in names(a.data)
+
+
+def test_first_connection_keeps_real_settings_over_untouched_ones(pair, tmp_path):
+    cloud, a, _, _ = pair
+    pc = Nutrition(a.data.base_dir)
+    pc.set_height(180)
+    pc.set_settings({"kcal": 2000}, False)
+    a.sync()
+    tablet = sync_engine.SyncEngine(device(tmp_path, "tablet"), cloud)
+    fresh = Nutrition(tablet.data.base_dir)
+    fresh.set_enabled(True)  # a food file with nothing filled in
+    tablet.sign_in("me@example.com", "correct horse")
+    tablet.sync()  # combine
+    fresh.reload()
+    assert fresh.data["height_cm"] == 180 and fresh.data["targets"]["kcal"] == 2000 and fresh.enabled

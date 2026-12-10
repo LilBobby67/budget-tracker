@@ -1,6 +1,6 @@
 # Continuing work on another PC
 
-State as of 2026-12-10: `main` is the working branch and v2.5.5 is the latest tag. Older `feature/*`,
+State as of 2026-12-10: `main` is the working branch and v2.6.0 is the latest tag. Older `feature/*`,
 `fix/*` and `ui/*` branches are finished work.
 
 ## Setup
@@ -26,12 +26,10 @@ release. Keep your own safe copy of the keys; never put them in this folder.
 
 ## Open items
 
-- **Food / calorie module** is being built on `feature/food`, not on main. Tags (releases) only go on
-  main. Fix finance and to-do things on main and merge main into the branch. Pushing the branch builds
-  "Life Tracker Test" (Actions > Test APK), a separate app with its own data and no update offers.
-  The rename to Life Tracker (visible name only) is on this branch too. Package id, file names and data
-  folders must keep the old name. Camera scanning is left out; input is mainly on the phone; sync of
-  food data comes late.
+- **Food / calorie module** is released with v2.6.0, together with the rename to Life Tracker (visible name
+  only: package id, file names and data folders keep the old name). Its data syncs with the budget. Camera
+  scanning, barcode and online food search are left out; input is mainly on the phone. Food reminders,
+  food sync and the new Finance linking have not yet been checked on a real phone.
 - **CSV import of bank statements** (history for statistics): parked, not started. Needs to know which
   banks are used and a sample export with made-up details. Imported history must not change balances.
 - Phone notifications were confirmed on a real phone with v2.4.1, including with the app swiped closed.
