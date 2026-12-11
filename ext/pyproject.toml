@@ -1,0 +1,17 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "flet-apk-install"
+version = "0.1.0"
+description = "Flet service that opens Android's installer for an APK the app has downloaded"
+requires-python = ">=3.10"
+dependencies = ["flet==1.1.4"]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/flet_apk_install"]
+
+# The Flutter side travels in the wheel under flutter/, where `flet build` looks for extensions.
+[tool.hatch.build.targets.wheel.force-include]
+"src/flutter" = "flutter"

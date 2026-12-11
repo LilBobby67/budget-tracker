@@ -1,0 +1,19 @@
+<!--
+  Merged into the app's manifest by every Android build: the permission to ask for installing an
+  APK, and the file provider that lets the installer read a file from the app's private folders.
+-->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+
+    <application>
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.flet_apk_install"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/flet_apk_install_paths" />
+        </provider>
+    </application>
+</manifest>

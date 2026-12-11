@@ -75,3 +75,13 @@ def test_cleanup_downloaded_apks(tmp_path):
     (tmp_path / "other.apk").write_bytes(b"x")
     assert updater.cleanup_downloaded_apks([str(tmp_path)]) == 2
     assert [p.name for p in tmp_path.iterdir()] == ["other.apk"]
+
+
+def test_the_phone_keeps_an_update_in_its_own_folder_and_removes_it_later(tmp_path, monkeypatch):
+    monkeypatch.setenv("FLET_APP_STORAGE_TEMP", str(tmp_path))
+    assert updater.private_update_dir() == str(tmp_path)
+    kept = tmp_path / updater.APK_UPDATE_NAME
+    kept.write_bytes(b"apk")
+    (tmp_path / "notes.txt").write_text("keep")
+    assert updater.cleanup_downloaded_apks() >= 1
+    assert not kept.exists() and (tmp_path / "notes.txt").exists()

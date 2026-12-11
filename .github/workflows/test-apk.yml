@@ -33,6 +33,14 @@ jobs:
           sed -i "s/^TEST_BUILD = .*/TEST_BUILD = True/" app_version.py
           grep -q "^TEST_BUILD = True" app_version.py
       - run: pip install -c constraints.txt flet flet-cli
+      - name: Build the installer extension
+        # A wheel, because the Android build installs packages for the phone and cannot build from a folder.
+        run: |
+          pip install build
+          python -m build --wheel ext --outdir ext/dist
+          echo >> requirements.txt
+          echo "flet-apk-install @ file://$PWD/$(ls ext/dist/*.whl | head -1)" >> requirements.txt
+          tail -3 requirements.txt
       - name: Decode signing key
         run: echo "${{ secrets.ANDROID_KEYSTORE_BASE64 }}" | base64 -d > "$RUNNER_TEMP/release.jks"
       - name: Build APK
@@ -48,7 +56,7 @@ jobs:
             --android-signing-key-store-password "${{ secrets.ANDROID_KEYSTORE_PASSWORD }}" \
             --android-signing-key-password "${{ secrets.ANDROID_KEY_PASSWORD }}" \
             --android-signing-key-alias "${{ secrets.ANDROID_KEY_ALIAS }}" \
-            --exclude archive_tkinter --exclude tools --exclude .github --exclude exe_build --exclude supabase \
+            --exclude ext --exclude archive_tkinter --exclude tools --exclude .github --exclude exe_build --exclude supabase \
             --exclude "test_*.py" --exclude API.env --exclude docs --exclude budget_desktop_ui.py --exclude win32_titlebar.py 2>&1 | tee build.log
           cp build/apk/*.apk LifeTrackerTest.apk
       - name: Report the build error

@@ -23,6 +23,7 @@ REPO = "LilBobby67/budget-tracker"
 API_LATEST = f"https://api.github.com/repos/{REPO}/releases/latest"
 EXE_ASSET = "BudgetTracker.exe"
 APK_ASSET = "BudgetTracker.apk"
+APK_UPDATE_NAME = "BudgetTracker-update.apk"  # where the phone keeps a downloaded update until it is installed
 SUMS_ASSET = "SHA256SUMS.txt"
 SIG_ASSET = "SHA256SUMS.txt.sig"
 # Ed25519 public key (64 hex characters) of the release publisher; see tools/make_update_key.py.
@@ -149,6 +150,11 @@ def _silent_remove(path: str) -> None:
         os.remove(path)
     except OSError:
         pass
+
+
+def private_update_dir() -> str:
+    """The app's own cache folder on the phone: no other app can read it, and the app can always delete from it."""
+    return os.environ.get("FLET_APP_STORAGE_TEMP") or tempfile.gettempdir()
 
 
 def cleanup_downloaded_apks(extra_dirs: Optional[list] = None) -> int:

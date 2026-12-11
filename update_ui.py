@@ -24,6 +24,23 @@ def _launcher(page: ft.Page) -> ft.UrlLauncher:
     return existing
 
 
+def _installer(page: ft.Page):
+    """The service that opens Android's installer, or None where the build does not have it."""
+    if page.platform != ft.PagePlatform.ANDROID:
+        return None
+    existing = getattr(page, "_budget_apk_installer", False)
+    if existing is False:
+        try:
+            import flet_apk_install
+
+            existing = flet_apk_install.ApkInstaller()
+            page.services.append(existing)
+        except Exception:
+            existing = None
+        page._budget_apk_installer = existing
+    return existing
+
+
 def build_update_section(
     page: ft.Page,
     p: Dict[str, str],
@@ -34,11 +51,12 @@ def build_update_section(
     found: Optional[Dict[str, str]] = None,
 ) -> ft.Control:
     """`found` is a newer release already looked up: show it with its install button only."""
-    if app_version.TEST_BUILD:
+    test_build = app_version.TEST_BUILD
+    if test_build and not (mobile and _installer(page)):
         return ft.Text(t("upd_test_build"), size=fs(12), color=p["muted"])
     if mobile:
         # We are running, so any APK left from a previous update is no longer needed.
-        updater.cleanup_downloaded_apks()
+        removed_at_start = updater.cleanup_downloaded_apks()
     status = ft.Text("", size=fs(11.5), color=p["muted"])
     action_slot = ft.Row([], spacing=8)
     busy = {"v": False}
@@ -58,6 +76,46 @@ def build_update_section(
             action_slot.update()
         except Exception:
             pass
+
+    async def _android_install(info: Dict[str, str]):
+        """Download the update into the app's own folder, check it, and open Android's installer."""
+        installer = _installer(page)
+        try:
+            if not await installer.can_install():  # Android asks once, in its own settings page
+                _set(t("upd_allow_install"), p["warning"])
+                await installer.allow_settings()
+                return
+            _set(t("upd_downloading"), p["muted"])
+            _set_actions()
+            path = os.path.join(updater.private_update_dir(), updater.APK_UPDATE_NAME)
+            sha = await asyncio.to_thread(
+                updater.fetch_expected_sha256, info["sums_url"], updater.APK_ASSET, info["sig_url"], info["version"]
+            )
+            await asyncio.to_thread(updater.download_verified, info["apk_url"], path, sha)
+            await installer.install(path)
+            _set(t("upd_android_installing"), p["success"])
+        except updater.UpdateError as err:
+            _set(t("upd_failed", err=err), p["danger"])
+        except Exception as err:  # the installer could not be opened: let the browser download it instead
+            _set(t("upd_failed", err=err), p["warning"])
+            await _launcher(page).launch_url(info["apk_url"])
+
+    async def _test_installer(_e=None):
+        """Test build only: run the whole install on the latest release, whatever its version."""
+        if busy["v"]:
+            return
+        busy["v"] = True
+        try:
+            _set(t("upd_checking"))
+            info = await asyncio.to_thread(updater.check_latest)
+            if not info["apk_url"]:
+                _set(t("upd_failed", err="no APK in release"), p["danger"])
+                return
+            await _android_install(info)
+        except updater.UpdateError:
+            _set(t("upd_offline"), p["warning"])
+        finally:
+            busy["v"] = False
 
     async def _confirm_install(_e=None):
         if mobile:
@@ -95,6 +153,9 @@ def build_update_section(
             if mobile:
                 if not info["apk_url"]:
                     _set(t("upd_failed", err="no APK in release"), p["danger"])
+                    return
+                if _installer(page) is not None:
+                    await _android_install(info)
                     return
                 await _launcher(page).launch_url(info["apk_url"])
                 _set(t("upd_android_note"), p["muted"])
@@ -155,6 +216,18 @@ def build_update_section(
             )
         )
 
+    if test_build:  # the test app never offers real updates; it only tries the installer
+        return ft.Column(
+            [
+                ft.Text(t("upd_test_install_note"), size=fs(12), color=p["muted"]),
+                ft.Text(t("upd_test_removed", n=removed_at_start), size=fs(12), color=p["muted"]),
+                ft.OutlinedButton(content=ft.Text(t("upd_test_install"), size=fs(11.5), color=p["text"]), on_click=_test_installer),
+                status,
+            ],
+            spacing=8,
+            tight=True,
+        )
+
     if found is not None:
         _offer(found)
         return ft.Column(
@@ -193,6 +266,8 @@ async def notify_if_update(
     fs: Callable[[float], float] = lambda x: x,
 ) -> None:
     """Start-up check: pop up only when a newer release exists; stay silent when offline."""
+    if mobile:  # a downloaded update that has been installed or given up on is no longer needed
+        await asyncio.to_thread(updater.cleanup_downloaded_apks)
     if app_version.TEST_BUILD:
         return
     try:
