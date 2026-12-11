@@ -220,7 +220,8 @@ def build_update_section(
         return ft.Column(
             [
                 ft.Text(t("upd_test_install_note"), size=fs(12), color=p["muted"]),
-                ft.Text(t("upd_test_removed", n=removed_at_start), size=fs(12), color=p["muted"]),
+                ft.Text(t("upd_test_removed", n=getattr(page, "_budget_removed_at_start", 0) + removed_at_start),
+                        size=fs(12), color=p["muted"]),
                 ft.OutlinedButton(content=ft.Text(t("upd_test_install"), size=fs(11.5), color=p["text"]), on_click=_test_installer),
                 status,
             ],
@@ -267,7 +268,7 @@ async def notify_if_update(
 ) -> None:
     """Start-up check: pop up only when a newer release exists; stay silent when offline."""
     if mobile:  # a downloaded update that has been installed or given up on is no longer needed
-        await asyncio.to_thread(updater.cleanup_downloaded_apks)
+        page._budget_removed_at_start = await asyncio.to_thread(updater.cleanup_downloaded_apks)
     if app_version.TEST_BUILD:
         return
     try:
