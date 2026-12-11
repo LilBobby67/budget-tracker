@@ -1,6 +1,6 @@
 # Continuing work on another PC
 
-State as of 2026-12-11: `main` is the working branch and v2.8.1 is the latest tag. Older `feature/*`,
+State as of 2026-12-12: `main` is the working branch and v2.9.0 is the latest tag. Older `feature/*`,
 `fix/*` and `ui/*` branches are finished work.
 
 ## Setup
@@ -30,6 +30,15 @@ Ideas not built yet are in [IDEAS.md](IDEAS.md).
 
 - **v2.8.0 is a mistake**: its tag was pushed before the commit existed, so it holds the v2.7.0 code. Delete that
   release and tag if they are still there.
+- **v2.9.0** adds the in-app Android update (see "Updating the Android app from inside the app"; the release
+  workflow builds `ext/` for the first time with this tag, so check that the release run went through), the
+  Ticky wordmark in the top bars (`wordmark_on_dark.png` / `wordmark_on_light.png`, picked by the theme's text
+  colour through `ui_kit.wordmark`) and the daily card change below. None of it has been tried on a real phone
+  except the installer, which was tried with a test build.
+- **Daily card:** once an everyday purchase dated today exists (bills do not count), the card's big number is
+  what is left of today's share ("LEFT TODAY"; 0 and a red "Over today by" note when it is used up) and the
+  usual daily spendable becomes the small line. Today's share is the figure from the start of the day
+  (`daily_start` in `calculate_daily_budget`); `ui_kit.daily_today_view` builds the texts for both apps.
 - **v2.8.1** is described below under "What changed in v2.8.1". It has only been checked in the demos on PC:
   nothing in it has been tried on a real phone yet.
 - **v2.7.0** added meal prep (a cooked batch split into planned portions, `prepped` in `nutrition.json`) and a

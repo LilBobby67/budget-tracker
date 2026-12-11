@@ -71,6 +71,33 @@ def _luminance(color: str) -> float:
     return 0.2126 * channels[0] + 0.7152 * channels[1] + 0.0722 * channels[2]
 
 
+WORDMARK_RATIO = 720 / 290  # width over height of the wordmark pictures
+
+
+def wordmark(p: Dict[str, str], height: float) -> ft.Image:
+    """The app name as drawn in the logo: white letters for dark themes, deep blue for light ones."""
+    name = "wordmark_on_dark.png" if _luminance(p["text"]) > 0.4 else "wordmark_on_light.png"
+    return ft.Image(src=name, height=height, width=round(height * WORDMARK_RATIO, 1), fit=ft.BoxFit.CONTAIN)
+
+
+def daily_today_view(daily: Dict[str, object], cur: str, t: Callable[..., str]) -> Optional[Dict[str, object]]:
+    """The daily card after something was bought today: what is left of today's share becomes the big number
+    and the ordinary daily spendable the small one. None until something was bought today, and when there
+    is no share to speak of (no salary, or the budget is already used up)."""
+    spent = float(daily.get("spent_today") or 0.0)
+    start = daily.get("daily_start")
+    if spent <= 0 or start is None or start <= 0:
+        return None
+    left = start - spent
+    return {
+        "left": max(0.0, left),
+        "over": left < 0,
+        "title": t("kpi_left_today_title"),
+        "note": t("kpi_today_over", cur=cur, over=f"{-left:,.2f}") if left < 0 else "",
+        "small": t("kpi_daily_small", cur=cur, daily=f"{float(daily.get('daily_budget') or 0.0):,.2f}"),
+    }
+
+
 def contrast_ratio(a: str, b: str) -> float:
     hi, lo = sorted((_luminance(a), _luminance(b)), reverse=True)
     return (hi + 0.05) / (lo + 0.05)

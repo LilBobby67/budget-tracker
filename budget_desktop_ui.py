@@ -41,6 +41,8 @@ from ui_kit import (
     ink,
     keep_scroll,
     SubtaskEditor,
+    daily_today_view,
+    wordmark,
     subtask_list,
     settings_panel,
     load_place,
@@ -1212,7 +1214,7 @@ def main(page: ft.Page):
         logo = ft.Row(
             [
                 ft.Image(src="logo_mark.png", height=sc(CONTROL_H), width=sc(CONTROL_H), fit=ft.BoxFit.CONTAIN),
-                ft.Text("Ticky", size=fsc(17), weight=ft.FontWeight.BOLD, color=p["text"]),
+                wordmark(p, sc(CONTROL_H) * 0.8),
             ],
             spacing=8,
             tight=True,
@@ -1565,6 +1567,7 @@ def main(page: ft.Page):
                     )
                 )
             elif k == "daily":
+                d_title, d_extra = t("kpi_daily_title"), []
                 if s["effective_income"] <= 0 and not data_mgr.view_mode:
                     d_val = fmt_money(0.0)
                     d_sub = t("kpi_daily_sub_default")
@@ -1585,16 +1588,23 @@ def main(page: ft.Page):
                     if daily["held"] > 0:
                         d_sub += "\n" + t("buy_held_note", cur=cur, amount=f"{daily['held']:,.2f}")
                     d_col = p["text"]
+                    view = daily_today_view(daily, cur, t)
+                    if view:  # something was bought today: what is left of today leads, the daily amount follows
+                        d_val, d_title = fmt_money(view["left"]), view["title"]
+                        d_col = p["danger"] if view["over"] else p["text"]
+                        d_extra = [ft.Text(view["note"], size=fsc(10.5), weight=ft.FontWeight.W_600, color=p["danger_text"])] if view["note"] else []
+                        d_extra.append(ft.Text(view["small"], size=fsc(10.5), weight=ft.FontWeight.W_600, color=p["text"]))
                 controls.append(
                     build_kpi_card_shell(
                         "daily",
                         idx,
                         total_cards,
-                        t("kpi_daily_title"),
+                        d_title,
                         d_col,
                         [
                             ft.Text(d_val, size=fsc(21), weight=ft.FontWeight.W_600, color=d_col),
-                            ft.Text(d_sub, size=fsc(10.5), color=p["danger_text"] if d_col == p["danger"] else p["muted"]),
+                            *d_extra,
+                            ft.Text(d_sub, size=fsc(10.5), color=p["danger_text"] if d_col == p["danger"] and not d_extra else p["muted"]),
                         ],
                     )
                 )

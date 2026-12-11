@@ -36,6 +36,8 @@ from ui_kit import (
     ink,
     keep_scroll,
     SubtaskEditor,
+    daily_today_view,
+    wordmark,
     subtask_list,
     settings_panel,
     load_place,
@@ -1126,7 +1128,7 @@ def main(page: ft.Page):
         logo_size = 30 if money and extra_buttons else 40  # smaller when sync or users buttons share the bar
         title_items: List[ft.Control] = [
             ft.Image(src="logo_mark.png", height=logo_size, width=logo_size, fit=ft.BoxFit.CONTAIN),
-            month_selector if money else ft.Text("Ticky", size=17, weight=ft.FontWeight.BOLD, color=p["text"]),
+            month_selector if money else wordmark(p, 28),
         ]
         if money and not data_mgr.view_mode:
             salary_today_pill = scale_control_tree(
@@ -2260,6 +2262,16 @@ def main(page: ft.Page):
         if daily_stats["held"] > 0:
             over_note.append(ft.Text(t("buy_held_note", cur=cur, amount=f"{daily_stats['held']:,.2f}"), size=11, color=p["muted"]))
 
+        # Something bought today: what is left of today leads, the daily amount becomes the small line
+        hero_title, today_note = t("kpi_daily_title"), []
+        today_view = daily_today_view(daily_stats, cur, t) if not data_mgr.view_mode and eff_income > 0 and d_rem > 0 else None
+        if today_view:
+            hero_val, hero_title = fmt_money(today_view["left"]), today_view["title"]
+            hero_col = p["danger"] if today_view["over"] else p["text"]
+            if today_view["note"]:
+                today_note.append(ft.Text(today_view["note"], size=12, weight=ft.FontWeight.W_600, color=p["danger_text"]))
+            today_note.append(ft.Text(today_view["small"], size=12, weight=ft.FontWeight.W_600, color=p["text"]))
+
         card = make_card(
             padding=18,
             radius=12,
@@ -2268,7 +2280,7 @@ def main(page: ft.Page):
                 [
                     ft.Row(
                         [
-                            ft.Text(t("kpi_daily_title"), size=12, weight=ft.FontWeight.W_600, color=p["muted"]),
+                            ft.Text(hero_title, size=12, weight=ft.FontWeight.W_600, color=p["muted"]),
                             ft.Row(
                                 hero_top_right,
                                 spacing=6,
@@ -2280,6 +2292,7 @@ def main(page: ft.Page):
                     ),
                     ft.Text(hero_val, size=34, weight=ft.FontWeight.BOLD, color=ink(hero_col)),
                     *over_note,
+                    *today_note,
                     ft.Container(height=2),
                     ft.ProgressBar(value=burn_clamped, color=burn_col, bgcolor=p["progress_track"], height=7, border_radius=4),
                     ft.Container(height=4),
@@ -2307,6 +2320,7 @@ def main(page: ft.Page):
                 bal_label.expand = True
                 card.content.controls[1:] = [
                     amount,
+                    *today_note,
                     ft.Divider(height=10, color=p["border"]),
                     ft.Row([bal_label, bal_value], spacing=8),
                 ]
@@ -2316,7 +2330,8 @@ def main(page: ft.Page):
                     [bal_label, bal_value], spacing=0, tight=True, horizontal_alignment=ft.CrossAxisAlignment.END
                 )
                 card.content.controls[1:] = [
-                    ft.Row([amount, balance], spacing=12, vertical_alignment=ft.CrossAxisAlignment.CENTER)
+                    ft.Row([amount, balance], spacing=12, vertical_alignment=ft.CrossAxisAlignment.CENTER),
+                    *today_note,
                 ]
         return card
 
@@ -2422,12 +2437,18 @@ def main(page: ft.Page):
         else:
             bal_col, bal_sub = "#6366F1", t("kpi_balance_sub_unset")
 
+        daily_title = t("kpi_daily_title")
         if eff_income > 0 and d["remaining"] > 0:
             daily_val = fmt_money(d["daily_budget"])
             daily_col = "#0EA5E9"
             daily_sub = t("kpi_daily_sub_ok", cur=cur, rem=f"{d['remaining']:,.0f}", days=d["days_left"])
             if d["held"] > 0:
                 daily_sub += " • " + t("buy_held_note", cur=cur, amount=f"{d['held']:,.2f}")
+            kpi_view = daily_today_view(d, cur, t) if not data_mgr.view_mode else None
+            if kpi_view:
+                daily_val, daily_title = fmt_money(kpi_view["left"]), kpi_view["title"]
+                daily_col = "#F43F5E" if kpi_view["over"] else "#0EA5E9"
+                daily_sub = "\n".join(x for x in (kpi_view["note"], kpi_view["small"], daily_sub) if x)
         elif eff_income > 0:
             daily_val = fmt_money(0.0)
             daily_col = "#F43F5E"
@@ -2470,7 +2491,7 @@ def main(page: ft.Page):
         items: List[ft.Control] = [
             titled(ft.Icons.INSERT_CHART_OUTLINED_ROUNDED, heading(ft.Icons.INSERT_CHART_OUTLINED_ROUNDED, ft.Text(t("sidebar_overview", month=data_mgr.format_period(compact=True)), size=17, weight=ft.FontWeight.BOLD, color=p["text"])), 22),
             ft.Row(kpi_hdr_actions, spacing=6, wrap=True, run_spacing=6),
-            row_item(t("kpi_daily_title"), daily_val, daily_sub, "#0EA5E9", daily_col),
+            row_item(daily_title, daily_val, daily_sub, "#0EA5E9", daily_col),
             row_item(
                 t("kpi_salary_title_initial") if s.get("is_initial_period") else t("kpi_salary_title"),
                 fmt_money(salary),

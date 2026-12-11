@@ -37,3 +37,45 @@ def test_manager_curve_end_equals_remaining_salary():
         m.add_entry({"date": (date.today() + timedelta(days=2)).isoformat(), "description": "y", "price": 25.0})
         curve = m.balance_curve()
         assert curve["end"] == round(m.compute_summary()["remaining_salary"], 2)
+
+
+def _daily_manager(tmp_path):
+    m = BudgetDataManager(base_dir=str(tmp_path))
+    m.skip_onboarding()
+    m.set_salary(3000)
+    return m
+
+
+def test_todays_share_drops_with_purchases_but_the_starting_share_does_not(tmp_path):
+    m = _daily_manager(tmp_path)
+    before = m.calculate_daily_budget()
+    assert before["spent_today"] == 0 and abs(before["daily_start"] - before["daily_budget"]) < 0.01
+    m.add_entry({"description": "Lunch", "price": 12.0, "category": "Food", "necessity": "Essential"})
+    m.add_entry({"description": "Bus", "price": 3.5, "category": "Transport", "necessity": "Essential"})
+    after = m.calculate_daily_budget()
+    assert after["spent_today"] == 15.5
+    assert after["daily_budget"] < before["daily_budget"]
+    assert abs(after["daily_start"] - before["daily_start"]) < 0.01  # today's share as it was this morning
+
+
+def test_bills_and_other_days_do_not_count_as_spent_today(tmp_path):
+    m = _daily_manager(tmp_path)
+    m.add_entry({"description": "Rent", "price": 600.0, "category": "Home", "type": "Monthly Bill"})
+    m.add_entry({"description": "Old", "price": 40.0, "category": "Food", "date": (date.today() - timedelta(days=1)).isoformat()})
+    assert m.calculate_daily_budget()["spent_today"] == 0
+
+
+def test_daily_card_leads_with_what_is_left_today_once_something_was_bought():
+    from ui_kit import daily_today_view
+
+    def t(key, **kw):
+        return key + str(kw)
+
+    assert daily_today_view({"spent_today": 0, "daily_start": 30.0, "daily_budget": 30.0}, "€", t) is None
+    assert daily_today_view({"spent_today": 5, "daily_start": None, "daily_budget": 0}, "€", t) is None
+    assert daily_today_view({"spent_today": 5, "daily_start": 0, "daily_budget": 0}, "€", t) is None
+    view = daily_today_view({"spent_today": 12, "daily_start": 30.0, "daily_budget": 28.8}, "€", t)
+    assert view["left"] == 18.0 and not view["over"] and view["note"] == ""
+    assert view["title"].startswith("kpi_left_today_title") and "28.80" in view["small"]
+    view = daily_today_view({"spent_today": 34, "daily_start": 30.0, "daily_budget": 26.0}, "€", t)
+    assert view["left"] == 0.0 and view["over"] and "4.00" in view["note"]

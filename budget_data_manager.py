@@ -4897,7 +4897,20 @@ class BudgetDataManager:
             held = round(sum(self.purchase_plan(x)["due_now"] for x in self.purchases if not x.get("done")), 2)
         spendable = max(0.0, remaining - held) if held > 0 else remaining
         daily_budget = (spendable / days_left) if eff_income > 0 else 0.0
+        # Today's share as it stood at the start of the day, and what has been bought since. Bills are
+        # planned money, so only the everyday purchases dated today count.
+        spent_today = 0.0
+        if not self.view_mode:
+            today_iso = date.today().isoformat()
+            spent_today = round(sum(
+                float(e.get("price", 0.0)) for e in self.entries
+                if e.get("id") != exclude_entry_id and e.get("type") != "Monthly Bill"
+                and e.get("recurring_id") is None and str(e.get("date", ""))[:10] == today_iso
+            ), 2)
+        daily_start = ((spendable + spent_today) / days_left) if eff_income > 0 else None
         return {
+            "spent_today": spent_today,
+            "daily_start": daily_start,
             "held": held,
             "bills_total": bills_total,
             "other_total": other_total,
