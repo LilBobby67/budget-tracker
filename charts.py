@@ -17,6 +17,12 @@ CANVAS_RESIZE_INTERVAL_MS = 200
 CANVAS_RESIZE_SETTLE_SEC = 0.25
 
 
+def _ink(color: str) -> str:
+    from ui_kit import ink  # imported here: ui_kit itself imports this module
+
+    return ink(color)
+
+
 def blend_hex_colors(hex_a: str, hex_b: str, ratio_b: float) -> str:
     """Blend two '#RRGGBB' hex colors linearly; ratio_b=0 returns hex_a, 1 returns hex_b."""
     sa = (hex_a or "").strip().lstrip("#")
@@ -392,7 +398,7 @@ def build_savings_monthly_chart(
                         y=min(pad_t + ch - 4.0, zero_y + bar_h + 9.0),
                         value=compact_num(net, cur),
                         alignment=ft.Alignment.CENTER,
-                        style=ft.TextStyle(size=round(9.0 * scale, 1), color="#F43F5E", weight=ft.FontWeight.W_600),
+                        style=ft.TextStyle(size=round(9.0 * scale, 1), color=_ink("#F43F5E"), weight=ft.FontWeight.W_600),
                     )
                 )
 
@@ -420,7 +426,7 @@ def build_savings_monthly_chart(
                     pad_l + cw,
                     ay,
                     paint=ft.Paint(
-                        color=p["primary"],
+                        color=p["primary_text"],
                         stroke_width=1.6,
                         stroke_dash_pattern=[6, 4],
                         style=ft.PaintingStyle.STROKE,
@@ -433,7 +439,7 @@ def build_savings_monthly_chart(
                     y=max(10.0, ay - 9.0),
                     value=avg_label,
                     alignment=ft.Alignment.CENTER_RIGHT,
-                    style=ft.TextStyle(size=round(9.5 * scale, 1), color=p["primary"], weight=ft.FontWeight.BOLD),
+                    style=ft.TextStyle(size=round(9.5 * scale, 1), color=p["primary_text"], weight=ft.FontWeight.BOLD),
                 )
             )
         return shapes
@@ -518,7 +524,7 @@ def build_savings_growth_chart(
             same_area_elems.append(cv.Path.LineTo(px, py))
         same_area_elems.append(cv.Path.LineTo(pad_l + cw, pad_t + ch))
         same_area_elems.append(cv.Path.Close())
-        shapes.append(cv.Path(elements=same_area_elems, paint=ft.Paint(color=with_alpha(p["primary"], 0.13), style=ft.PaintingStyle.FILL)))
+        shapes.append(cv.Path(elements=same_area_elems, paint=ft.Paint(color=with_alpha(p["primary_text"], 0.13), style=ft.PaintingStyle.FILL)))
 
         def _stroke_series(vals: List[float], color: str, stroke_w: float, dashed: bool = False):
             elems: List[Any] = []
@@ -564,13 +570,13 @@ def build_savings_growth_chart(
                     y=max(10.0, gy - 9.0),
                     value=goal_label,
                     alignment=ft.Alignment.CENTER_LEFT,
-                    style=ft.TextStyle(size=round(9.5 * scale, 1), color="#F59E0B", weight=ft.FontWeight.BOLD),
+                    style=ft.TextStyle(size=round(9.5 * scale, 1), color=_ink("#F59E0B"), weight=ft.FontWeight.BOLD),
                 )
             )
 
         # Endpoint dots
         ex, ey_same = _xy(total_m, s_same[-1])
-        shapes.append(cv.Circle(ex, ey_same, 4.0, paint=ft.Paint(color=p["primary"], style=ft.PaintingStyle.FILL)))
+        shapes.append(cv.Circle(ex, ey_same, 4.0, paint=ft.Paint(color=p["primary_text"], style=ft.PaintingStyle.FILL)))
         if proj["extra_monthly"] > 0:
             exb, ey_boost = _xy(total_m, s_boost[-1])
             shapes.append(cv.Circle(exb, ey_boost, 4.5, paint=ft.Paint(color="#10B981", style=ft.PaintingStyle.FILL)))
@@ -697,7 +703,7 @@ def build_year_trend_chart(
                     y=max(10.0, ay - 9.0),
                     value=avg_label,
                     alignment=ft.Alignment.CENTER_RIGHT,
-                    style=ft.TextStyle(size=round(9.5 * scale, 1), color="#F59E0B", weight=ft.FontWeight.BOLD),
+                    style=ft.TextStyle(size=round(9.5 * scale, 1), color=_ink("#F59E0B"), weight=ft.FontWeight.BOLD),
                 )
             )
         return shapes
@@ -762,11 +768,11 @@ def build_balance_curve_chart(
             shapes.append(
                 cv.Line(
                     pad_l, Y(0.0), pad_l + cw, Y(0.0),
-                    paint=ft.Paint(color=p["danger"], stroke_width=1.4, stroke_dash_pattern=[5, 4], style=ft.PaintingStyle.STROKE),
+                    paint=ft.Paint(color=p["danger_text"], stroke_width=1.4, stroke_dash_pattern=[5, 4], style=ft.PaintingStyle.STROKE),
                 )
             )
-        solid = ft.Paint(color=p["primary"], stroke_width=2.4, style=ft.PaintingStyle.STROKE)
-        faded = ft.Paint(color=with_alpha(p["primary"], 0.38), stroke_width=2.4, style=ft.PaintingStyle.STROKE)
+        solid = ft.Paint(color=p["primary_text"], stroke_width=2.4, style=ft.PaintingStyle.STROKE)
+        faded = ft.Paint(color=with_alpha(p["primary_text"], 0.38), stroke_width=2.4, style=ft.PaintingStyle.STROKE)
         for i in range(n - 1):
             paint = solid if i < solid_until else faded
             shapes.append(cv.Line(X(i), Y(balances[i]), X(i + 1), Y(balances[i]), paint=paint))
@@ -777,11 +783,11 @@ def build_balance_curve_chart(
             shapes.append(
                 cv.Line(tx, pad_t, tx, pad_t + ch, paint=ft.Paint(color=with_alpha(p["muted"], 0.7), stroke_width=1.0, stroke_dash_pattern=[3, 3], style=ft.PaintingStyle.STROKE))
             )
-            shapes.append(cv.Circle(tx, Y(balances[today_index]), 4.5, paint=ft.Paint(color=p["primary"], style=ft.PaintingStyle.FILL)))
+            shapes.append(cv.Circle(tx, Y(balances[today_index]), 4.5, paint=ft.Paint(color=p["primary_text"], style=ft.PaintingStyle.FILL)))
             shapes.append(
                 cv.Text(
                     x=tx, y=pad_t - 9.0, value=today_label, alignment=ft.Alignment.CENTER,
-                    style=ft.TextStyle(size=round(9.5 * scale, 1), color=p["primary"], weight=ft.FontWeight.BOLD),
+                    style=ft.TextStyle(size=round(9.5 * scale, 1), color=p["primary_text"], weight=ft.FontWeight.BOLD),
                 )
             )
         for idx, label in x_labels:

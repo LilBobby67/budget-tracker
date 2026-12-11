@@ -165,7 +165,7 @@ def build_update_section(
 
     return ft.Column(
         [
-            ft.Text(t("upd_section"), size=fs(13), weight=ft.FontWeight.BOLD, color=p["primary"] if mobile else p["text"]),
+            ft.Text(t("upd_section"), size=fs(13), weight=ft.FontWeight.BOLD, color=p["primary_text"] if mobile else p["text"]),
             ft.Text(t("upd_current", version=APP_VERSION), size=fs(12), color=p["text"]),
             ft.Row(
                 [

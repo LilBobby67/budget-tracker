@@ -106,7 +106,7 @@ def open_switcher(page: ft.Page, p: Dict[str, str], t: Translate) -> None:
                 content=ft.Row(
                     [
                         ft.Icon(ft.Icons.CHECK_CIRCLE if active else ft.Icons.PERSON_OUTLINE, size=18,
-                                color=p["primary"] if active else p["muted"]),
+                                color=p["primary_text"] if active else p["muted"]),
                         ft.Text(_name(t, user), size=13, color=p["text"], expand=True,
                                 max_lines=1, overflow=ft.TextOverflow.ELLIPSIS),
                     ],
@@ -189,7 +189,7 @@ def build_users_section(
     return ft.Column(
         [
             ft.Text(t("users_section"), size=fs(13), weight=ft.FontWeight.BOLD,
-                    color=p["primary"] if mobile else p["text"]),
+                    color=p["primary_text"] if mobile else p["text"]),
             ft.Text(t("users_current", name=_name(t, current)), size=fs(12), color=p["text"]),
             ft.Row(
                 [ft.OutlinedButton(content=ft.Text(t("users_manage"), size=fs(11.5)),

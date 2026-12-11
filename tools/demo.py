@@ -159,17 +159,12 @@ if not _food.data["height_cm"]:
 if not _food.data["body"]["sex"]:
     _food.set_body(sex="male", birth_year=date.today().year - 32, waist=88, neck=39)
 
-# a goal, a saved meal and some prices, for the plan card, the quick chips and the price list
+# a goal and a saved meal, for the plan card and the quick chips
 if not _food.data["goal"]["weight"]:
     _food.set_body(activity="light")
     _food.set_goal(weight=78)
 if not _food.data["meals"] and any(e["meal"] == "breakfast" for e in _food.entries((date.today() - timedelta(days=1)).isoformat())):
     _food.save_meal("Usual breakfast", (date.today() - timedelta(days=1)).isoformat(), "breakfast")
-if not _food.data["prices"]:
-    for _key, _price, _grams in (("b:chicken", 6.5, 1000), ("b:egg", 2.4, 550), ("b:whey", 24.9, 900),
-                                 ("b:rice_dry", 2.2, 1000), ("b:oil", 7.5, 750), ("b:pepper", 3.2, 600)):
-        _food.set_price(_key, _price, _grams)
-
 # a cooked batch split over the next days, with the first portion waiting today
 if not _food.data["prepped"] and _food.data["recipes"]:
     _dish = _food.recipe_foods()[0]

@@ -1,4 +1,4 @@
-# Life Tracker (repository budget-tracker)
+# Ticky (repository budget-tracker)
 
 Python / Flet app: budget, to-do and calorie tracking. PC UI `budget_desktop_ui.py`, Android UI `flet_app.py`.
 `README.md` has the project map and the rules that keep it clean.

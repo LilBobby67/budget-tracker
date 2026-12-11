@@ -9,6 +9,7 @@ import flet as ft
 
 import sync_crypto
 import sync_engine
+from budget_data_manager import contrast_text_for_bg
 from sync_cloud import CloudError
 from ui_kit import heading
 
@@ -189,7 +190,7 @@ def open_account_dialog(
     if not create and controller.engine.account:
         email.value, email.autofocus, password.autofocus = controller.engine.account["email"], False, True
     again = ft.TextField(label=t("sync_password_again"), password=True, can_reveal_password=True)
-    error = _text(p, "", color=p["danger"])
+    error = _text(p, "", color=p["danger_text"])
     submit = ft.FilledButton(content=ft.Text(t("sync_btn_create" if create else "sync_btn_sign_in")))
 
     def say(message: str, color: str = "") -> None:
@@ -283,7 +284,7 @@ def open_forgot_dialog(
     page, t = controller.page, controller.t
     email = ft.TextField(label=t("sync_email"), value=address, autofocus=True,
                          keyboard_type=ft.KeyboardType.EMAIL)
-    error = _text(p, "", color=p["danger"])
+    error = _text(p, "", color=p["danger_text"])
     submit = ft.FilledButton(content=ft.Text(t("sync_btn_send_code")))
 
     def say(message: str, color: str = "") -> None:
@@ -324,7 +325,7 @@ def _open_reset_dialog(controller: SyncController, p: Dict[str, str], email: str
     recovery = ft.TextField(label=t("sync_recovery_label"))
     password = ft.TextField(label=t("sync_password_new"), password=True, can_reveal_password=True)
     again = ft.TextField(label=t("sync_password_again"), password=True, can_reveal_password=True)
-    error = _text(p, "", color=p["danger"])
+    error = _text(p, "", color=p["danger_text"])
     submit = ft.FilledButton(content=ft.Text(t("sync_btn_password")))
     session: Dict[str, Dict[str, str]] = {}
 
@@ -335,7 +336,7 @@ def _open_reset_dialog(controller: SyncController, p: Dict[str, str], email: str
         warning.update()
 
     lost = ft.Checkbox(label=t("sync_lost_key"), value=False, on_change=toggle)
-    warning = _text(p, t("sync_lost_key_note"), color=p["warning"], visible=False)
+    warning = _text(p, t("sync_lost_key_note"), color=p["warning_text"], visible=False)
 
     def say(message: str, color: str = "") -> None:
         error.value, error.color = message, color or p["danger"]
@@ -386,7 +387,7 @@ def _open_reset_dialog(controller: SyncController, p: Dict[str, str], email: str
 
 def show_recovery_key(controller: SyncController, p: Dict[str, str], key: str) -> None:
     page, t = controller.page, controller.t
-    copied = _text(p, "", color=p["success"])
+    copied = _text(p, "", color=p["success_text"])
 
     async def copy(_e=None):
         clipboard = getattr(page, "_budget_clipboard", None)
@@ -419,7 +420,7 @@ def open_password_dialog(controller: SyncController, p: Dict[str, str]) -> None:
     page, t = controller.page, controller.t
     password = ft.TextField(label=t("sync_password_new"), password=True, can_reveal_password=True, autofocus=True)
     again = ft.TextField(label=t("sync_password_again"), password=True, can_reveal_password=True)
-    error = _text(p, "", color=p["danger"])
+    error = _text(p, "", color=p["danger_text"])
     submit = ft.FilledButton(content=ft.Text(t("sync_btn_password")))
 
     def say(message: str, color: str = "") -> None:
@@ -568,7 +569,7 @@ def build_sync_section(
     def button(key: str, handler, filled: bool = False) -> ft.Control:
         label = ft.Text(t(key), size=fs(11.5))
         if filled:
-            return ft.FilledButton(content=label, bgcolor=p["primary"], color="#FFFFFF", on_click=handler)
+            return ft.FilledButton(content=label, bgcolor=p["primary"], color=contrast_text_for_bg(p["primary"]), on_click=handler)
         return ft.OutlinedButton(content=label, on_click=handler)
 
     async def sync_now(_e=None):
@@ -582,7 +583,7 @@ def build_sync_section(
 
     def fill() -> None:
         title = ft.Text(t("sync_section"), size=fs(13), weight=ft.FontWeight.BOLD,
-                        color=p["primary"] if mobile else p["text"])
+                        color=p["primary_text"] if mobile else p["text"])
         account = controller.engine.account
         if account is None:
             rows = [

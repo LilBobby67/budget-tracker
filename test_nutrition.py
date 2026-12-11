@@ -215,10 +215,8 @@ def test_shopping_makes_one_task_with_the_ticked_ingredients_and_can_double(tmp_
     parts = [{"name": name, "grams": grams, "key": key, **macros}
              for name, grams, key in (("Rice", 600, "b:rice"), ("Egg", 200, "b:egg"), ("Salt", 5, ""))]
     food.save_recipe("Pot", parts, 0)
-    food.set_price("b:rice", 2.0, 1000)
-    food.set_price("b:egg", 3.0, 600)
     page = fake_page()
-    screen = nutrition_ui._Screen(page, manager, food, {"primary": "#000000", "text": "#000000", "muted": "#000000",
+    screen = nutrition_ui._Screen(page, manager, food, {"primary_text": "#000000", "primary": "#000000", "text": "#000000", "muted": "#000000",
                                   "surface": "#000000", "border": "#000000"}, lambda key, **kw: key, True, lambda x: x, lambda: None)
     button = lambda label: next(
         c for c in walk([page.dialogs[-1].content, *page.dialogs[-1].actions])
@@ -231,7 +229,7 @@ def test_shopping_makes_one_task_with_the_ticked_ingredients_and_can_double(tmp_
     button("food_shop_all").on_click(None)
     button("food_shop_add").on_click(None)
     task = manager.todo_tasks[0]
-    assert (task["title"], task["amount"], task["category"]) == ("Pot", 2.2, "Food")
+    assert (task["title"], task["amount"], task["category"]) == ("Pot", 0, "Food")
     assert [x["title"] for x in task["subtasks"]] == ["Rice (600 g)", "Egg (200 g)", "Salt (5 g)"]
 
     manager.toggle_subtask(task["id"], task["subtasks"][1]["id"])  # the eggs are bought already
@@ -241,14 +239,16 @@ def test_shopping_makes_one_task_with_the_ticked_ingredients_and_can_double(tmp_
     button("food_shop_double").on_click(None)
     task = manager.todo_tasks[0]
     assert [x["title"] for x in task["subtasks"]] == ["Rice (1,200 g)", "Egg (200 g)", "Salt (10 g)"]
-    assert task["amount"] == 3.4
+    assert task["amount"] == 0
+    manager.toggle_todo(task["id"])  # buying it records no spending: the list has no price
+    assert manager.todo_tasks[0]["entry_id"] is None
 
 
 def test_bmi_card_says_which_tape_measurement_is_missing(tmp_path):
     manager, food = BudgetDataManager(base_dir=str(tmp_path)), Nutrition(str(tmp_path))
     food.set_height(170)
     food.set_weight(TODAY, 75)
-    colours = dict.fromkeys(("primary", "text", "muted", "surface", "border", "danger"), "#000000")
+    colours = dict.fromkeys(("primary_text", "danger_text", "primary", "text", "muted", "surface", "border", "danger"), "#000000")
     screen = nutrition_ui._Screen(fake_page(), manager, food, colours,
                                   lambda key, **kw: f"{key} {kw.get('what', '')}", True, lambda x: x, lambda: None)
 
@@ -293,7 +293,7 @@ def test_calorie_plan_refuses_unsafe_or_incomplete_requests():
     assert gain["direction"] == "gain" and all(o["kcal"] > gain["maintain"] for o in gain["options"])
 
 
-def test_saved_meals_recent_foods_and_prices(tmp_path):
+def test_saved_meals_and_recent_foods(tmp_path):
     food = Nutrition(str(tmp_path))
     food.log_food(YESTERDAY, "breakfast", egg(food), 110)
     food.save_meal("Usual", YESTERDAY, "breakfast")
@@ -302,11 +302,6 @@ def test_saved_meals_recent_foods_and_prices(tmp_path):
 
     food.log_meal(TODAY, food.data["meals"][0]["id"])
     assert [(e["meal"], e["grams"]) for e in food.entries(TODAY)] == [("breakfast", 110)]
-
-    food.set_price("b:egg", 3.0, 600)
-    assert food.price_per100("b:egg") == 0.5
-    recipe = {"ingredients": [{"key": "b:egg", "name": "Egg", "grams": 200}, {"name": "Salt", "grams": 5}]}
-    assert food.recipe_cost(recipe, "en") == (1.0, 1)
 
 
 def test_food_reminders_skip_what_is_already_done(tmp_path):
@@ -328,7 +323,7 @@ def test_copying_yesterday_asks_first(tmp_path, monkeypatch):
     food.day = TODAY
     page = fake_page()
     page.pop_dialog = lambda: page.dialogs.pop()
-    colours = dict.fromkeys(("primary", "text", "muted", "surface", "border"), "#000000")
+    colours = dict.fromkeys(("primary_text", "danger_text", "primary", "text", "muted", "surface", "border"), "#000000")
     screen = nutrition_ui._Screen(page, manager, food, colours, lambda key, **kw: key, True, lambda x: x, lambda: None)
 
     press = lambda label: next(
@@ -349,6 +344,121 @@ def test_copying_yesterday_asks_first(tmp_path, monkeypatch):
          and any("55 g" in str(getattr(x, "value", "")) for x in walk([c.content]))).on_click(None)
     press("food_copy_ok")  # only the ticked one
     assert [e["grams"] for e in food.entries(TODAY)] == [110, 55]
+
+
+def test_browse_foods_has_tabs_for_one_tap_logging(tmp_path, monkeypatch):
+    monkeypatch.setattr(ft.BaseControl, "update", lambda self: None)
+    manager, food = BudgetDataManager(base_dir=str(tmp_path)), Nutrition(str(tmp_path))
+    food.toggle_pin("b:egg")
+    food.day = TODAY
+    page = fake_page()
+    page.pop_dialog = lambda: page.dialogs.pop()
+    colours = dict.fromkeys(("primary_text", "danger_text", "primary", "text", "muted", "surface", "border"), "#000000")
+    screen = nutrition_ui._Screen(page, manager, food, colours, lambda key, **kw: key, True, lambda x: x, lambda: None)
+    shown = lambda: list(walk([page.dialogs[-1].content]))
+    texts = lambda: [str(getattr(c, "value", "")) for c in shown()]
+    tab = lambda name: next(c for c in shown() if isinstance(c, ft.Container) and c.on_click
+                            and getattr(c.content, "value", "") == f"food_tab_{name}").on_click(None)
+
+    screen.pick_food(lambda f: None)  # picking a recipe ingredient: just the list
+    assert "food_tab_pinned" not in texts()
+    page.dialogs.clear()
+
+    screen.add_food("dinner")  # opens on Pinned
+    plus = lambda: [c for c in shown() if isinstance(c, ft.IconButton) and c.icon == ft.Icons.ADD_CIRCLE_OUTLINE]
+    assert len(plus()) == 1
+    tab("meals")
+    assert "food_no_meals" in texts() and plus() == []
+    tab("recent")
+    assert "food_no_recent" in texts()
+    tab("all")
+    assert len(shown()) > 30
+    tab("pinned")
+    search = next(c for c in shown() if isinstance(c, ft.TextField))
+    search.value = "rice"
+    search.on_change(None)
+    assert plus() and any("Rice" in x for x in texts())  # a search looks through everything
+    search.value = ""
+    search.on_change(None)
+    assert not [c for c in shown() if isinstance(c, ft.Container) and c.on_click and c.padding == ft.Padding(8, 2, 0, 2)]
+    log = lambda: next(c for c in page.dialogs[-1].actions if isinstance(c, ft.FilledButton)).on_click(None)
+    plus()[0].on_click(None)  # + asks for the amount and the meal first
+    assert food.entries(TODAY) == [] and len(page.dialogs) == 2
+    log()
+    assert [(e["key"], e["meal"]) for e in food.entries(TODAY)] == [("b:egg", "dinner")] and page.dialogs == []
+
+    food.save_meal("Usual", TODAY, "dinner")
+    screen.add_food("lunch")
+    tab("meals")
+    plus()[0].on_click(None)
+    next(c for c in shown() if isinstance(c, ft.Dropdown)).value = "snack"
+    log()
+    assert [e["meal"] for e in food.entries(TODAY)] == ["dinner", "snack"] and page.dialogs == []
+
+
+def test_food_settings_choose_what_today_shows(tmp_path):
+    manager, food = BudgetDataManager(base_dir=str(tmp_path)), Nutrition(str(tmp_path))
+    colours = dict.fromkeys(("primary_text", "danger_text", "primary", "text", "muted", "surface", "border", "danger"), "#000000")
+    screen = nutrition_ui._Screen(fake_page(), manager, food, colours, lambda key, **kw: key, True, lambda x: x, lambda: None)
+    switches = lambda: [c for c in walk([nutrition_ui.build_food_settings(food, lambda k, **kw: k, lambda: None, colours)])
+                        if isinstance(c, ft.Switch)]
+    turn = lambda index, on: switches()[index].on_change(type("E", (), {"control": type("C", (), {"value": on})()})())
+    seen = lambda kind: [c for c in walk([screen.today()]) if isinstance(c, kind)]
+    has = lambda key: any(getattr(c, "value", "") == key for c in seen(ft.Text))
+
+    assert [s.disabled for s in switches()] == [False, True, True, True]  # the section is off
+    turn(0, True)
+    assert [s.disabled for s in switches()] == [False, False, True, False]  # protein is a part of the simple view
+    assert seen(ft.ProgressRing) == [] and has("food_water")
+
+    turn(1, True)
+    assert food.shown_macros() == () and len(seen(ft.ProgressRing)) == 1 and not has("food_protein")
+    turn(2, True)
+    assert food.shown_macros() == ("protein",) and len(seen(ft.ProgressRing)) == 2 and has("food_protein")
+    turn(3, False)
+    assert not has("food_water")
+    again = Nutrition(str(tmp_path))
+    assert (again.data["protein_first"], again.data["show_protein"], again.data["water_on"]) == (True, True, False)
+
+
+def test_eating_out_preset_fills_quick_add_with_a_margin(tmp_path):
+    manager, food = BudgetDataManager(base_dir=str(tmp_path)), Nutrition(str(tmp_path))
+    food.set_option("protein_first", True)  # the simple view still keeps the preset's macros
+    food.day = TODAY
+    page = fake_page()
+    page.pop_dialog = lambda: page.dialogs.pop()
+    colours = dict.fromkeys(("primary_text", "danger_text", "primary", "text", "muted", "surface", "border"), "#000000")
+    screen = nutrition_ui._Screen(page, manager, food, colours, lambda key, **kw: key, True, lambda x: x, lambda: None)
+    screen.quick_add("lunch")
+    preset = next(c for c in walk([page.dialogs[-1].content])
+                  if isinstance(c, ft.Dropdown) and c.label == "food_presets")
+    assert len(preset.options) == len(nd.EATING_OUT) and all(len(nd.eating_out(x)) == len(nd.EATING_OUT) for x in ("et", "ru"))
+    preset.value = "0"
+    preset.on_select(None)
+    next(c for c in page.dialogs[-1].actions if isinstance(c, ft.FilledButton)).on_click(None)
+    entry = food.entries(TODAY)[0]
+    assert (entry["name"], entry["kcal"], entry["protein"], entry["fat"]) == ("Fast food burger meal with drink", 1210, 30, 50)
+
+
+def test_meal_prep_days_can_be_eaten_or_removed_from_the_foods_tab(tmp_path):
+    manager, food = BudgetDataManager(base_dir=str(tmp_path)), Nutrition(str(tmp_path))
+    food.plan_batch({"name": "Pot", "key": "r:1", "kcal": 100, "protein": 5, "carbs": 5, "fat": 5}, 1000, 3, "dinner", TODAY)
+    page = fake_page()
+    page.pop_dialog = lambda: page.dialogs.pop()
+    colours = dict.fromkeys(("primary_text", "danger_text", "primary", "text", "muted", "surface", "border", "danger"), "#000000")
+    screen = nutrition_ui._Screen(page, manager, food, colours, lambda key, **kw: key, True, lambda x: x, lambda: None)
+    days = lambda: [c for c in walk(screen.batch_list()) if isinstance(c, ft.Container) and c.on_click]
+    names = lambda: [getattr(c, "content", None) for c in page.dialogs[-1].actions]
+
+    assert len(days()) == 3
+    days()[0].on_click(None)  # today's can be eaten
+    next(c for c in page.dialogs[-1].actions if isinstance(c, ft.FilledButton)).on_click(None)
+    assert [e["name"] for e in food.entries(TODAY)] == ["Pot"] and len(days()) == 2
+
+    days()[0].on_click(None)  # a coming one can only be skipped
+    assert len(names()) == 2 and not any(isinstance(c, ft.FilledButton) for c in page.dialogs[-1].actions)
+    page.dialogs[-1].actions[1].on_click(None)
+    assert len(days()) == 2 and page.dialogs == []
 
 
 def test_both_apps_open_where_they_were_closed(tmp_path, monkeypatch):
@@ -395,9 +505,15 @@ def test_a_batch_is_planned_one_portion_a_day_and_counts_only_when_eaten(tmp_pat
     food.eat_planned(food.planned(TODAY)[0]["id"])
     assert food.totals(TODAY, "lunch")["kcal"] == 90 and not food.planned(TODAY)
     assert set(food.entries(TODAY)[0]) == {"id", "meal", "name", "key", "grams", *nd.MACROS}
-    food.skip_planned(food.planned(tomorrow)[0]["id"])
+    days = lambda store: [(date.fromisoformat(i["day"]) - date.today()).days for i in store.batches()[0]["items"]]
+    food.skip_planned(food.planned(tomorrow)[0]["id"])  # that day and the rest move on, none is lost
     again = Nutrition(str(tmp_path))
-    assert again.batches()[0]["left"] == 2 and not again.entries(tomorrow)
+    assert days(again) == [2, 3, 4] and not again.entries(tomorrow)
+    again.skip_planned(again.batches()[0]["items"][1]["id"])  # the ones before it stay
+    assert days(again) == [2, 4, 5]
+    later = date.today() + timedelta(days=6)  # a missed portion comes to the day it is skipped on
+    again.skip_planned(again.batches()[0]["items"][0]["id"], today=later)
+    assert days(again) == [6, 8, 9]
     again.delete_batch(again.batches()[0]["batch"])
     assert not again.batches() and again.last_planned_day() == ""
 
@@ -407,7 +523,7 @@ def test_future_days_show_planned_portions_and_log_nothing_ahead(tmp_path, monke
     data_mgr = BudgetDataManager(base_dir=str(tmp_path))
     food = Nutrition(str(tmp_path))
     batch(food, portions=2)
-    palette = dict.fromkeys(("surface", "border", "primary", "muted", "text", "danger"), "#000000")
+    palette = dict.fromkeys(("primary_text", "danger_text", "surface", "border", "primary", "muted", "text", "danger"), "#000000")
     food.day = food.last_planned_day()
     screen = nutrition_ui._Screen(
         fake_page(), data_mgr, food, palette, lambda key, **kw: key, True, lambda x: x, lambda: None)

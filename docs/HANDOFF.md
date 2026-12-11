@@ -1,6 +1,6 @@
 # Continuing work on another PC
 
-State as of 2026-12-11: `main` is the working branch and v2.7.0 is the latest tag. Older `feature/*`,
+State as of 2026-12-11: `main` is the working branch and v2.8.1 is the latest tag. Older `feature/*`,
 `fix/*` and `ui/*` branches are finished work.
 
 ## Setup
@@ -28,13 +28,13 @@ release. Keep your own safe copy of the keys; never put them in this folder.
 
 Ideas not built yet are in [IDEAS.md](IDEAS.md).
 
-- **v2.7.0** adds meal prep (a cooked batch split into planned portions, `prepped` in `nutrition.json`), a new
-  logo and a fix for white text on light themes at other UI sizes. Not yet checked on a real phone: meal prep,
-  its sync between PC and phone, and the new home screen icon. A device on an older version does not show
-  planned portions.
-- The logo files are `assets/icon.png` (1024, also the Android icon, white background in the two build
-  workflows), `assets/logo_mark.png` (top bar) and `assets/app_icon.ico` (Windows). The thin lines are faint at
-  the smallest phone top-bar size; a thicker-line variant was offered, not asked for.
+- **v2.8.0 is a mistake**: its tag was pushed before the commit existed, so it holds the v2.7.0 code. Delete that
+  release and tag if they are still there.
+- **v2.8.1** is described below under "What changed in v2.8.1". It has only been checked in the demos on PC:
+  nothing in it has been tried on a real phone yet.
+- **v2.7.0** added meal prep (a cooked batch split into planned portions, `prepped` in `nutrition.json`) and a
+  fix for white text on light themes at other UI sizes. Not yet checked on a real phone: meal prep and its
+  sync between PC and phone. A device on an older version does not show planned portions.
 - **v2.6.1** (remembered tab, new settings screens) has only been checked in the demos. Not yet tried on a real
   phone: swiping the settings panel closed (its handle is now drawn by the app), and the new Income and Budget
   period settings pages.
@@ -56,6 +56,47 @@ Ideas not built yet are in [IDEAS.md](IDEAS.md).
   (the Android build takes every file).
 - Android: expense comments and the foreign-currency note are still italic, which looks warped.
 - Android: the summary card at the top of the Bills tab does not reach full width.
+
+## What changed in v2.8.1
+
+**Name and logo**
+- The app is now called **Ticky**. As with the earlier renames, only the visible name changed: package id,
+  `BudgetTracker.exe`/`.apk` and data folders stay, so updates and data carry over.
+- New logo, the owner's penrose-style triangle: `assets/icon.png` (1024, transparent, fitted for round
+  launcher icons, white background in the two build workflows), `assets/logo_mark.png` (top bar) and
+  `assets/app_icon.ico` (Windows). The white parts of the drawing are kept as drawn.
+
+**Food: money removed**
+- Food has no stored prices: prices differ by shop and change too often. Only quick add takes a price, for
+  eating out. Do not bring back price lists, recipe costs or amounts on shopping tasks. Shopping lists made
+  before this still carry their estimated totals, and ticking them records the spending.
+
+**Food: adding**
+- The + on the phone's Today tab is quick add. "Add from list" opens one popup with tabs Pinned / Meals /
+  Recent / All; each row has a + that opens a confirm window (amount and meal). Names are not tappable.
+- Quick add has ready-made presets (`EATING_OUT` in `nutrition_data.py`): eating out and shop sandwiches and
+  filled buns, with emoji. Calories are shown about 10 % high on purpose. The figures are rough estimates.
+
+**Food: screens**
+- Own Food settings page (PC settings nav, phone settings list): section on/off, Simple view, "Show protein"
+  (simple view only, off by default) and Track water. Simple view has larger gauges.
+- Meal cards and Foods tab sections share one design with a tinted header. Foods rows are compact (phone: name,
+  +, three-dot menu). Phone has a full-width "New food | New recipe" bar.
+- Meal prep shows each batch with day chips. Skipping a day moves that and the later portions of the batch
+  forward. There is no way to remove one portion only (offered, not asked for).
+
+**Readability**
+- Text colours are made readable for every theme: `refine_palette` adds `primary_text`, `success_text`,
+  `warning_text` and `danger_text`; `ui_kit.ink(colour)` does the same for any other hue. Use these for text
+  and keep `primary`, `success` and so on for fills. Labels on filled buttons use
+  `contrast_text_for_bg(fill)`, which gives dark text on bright fills.
+- `python tools/contrast_check.py` checks all themes in both apps. At the 3.5:1 limit it found nothing at
+  release; it has not been run at the stricter 4.5:1.
+
+## How releases go
+
+Commit to `main`, then push a `v*` tag. GitHub tests, builds, signs and publishes the release (about
+20 minutes). Installed apps then offer the update.
 
 ## Not in the repository
 

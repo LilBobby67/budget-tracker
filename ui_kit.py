@@ -59,6 +59,7 @@ _ICON_FAMILIES = {
 
 
 MIN_ICON_CONTRAST = 3.0  # WCAG minimum for graphics
+MIN_TEXT_CONTRAST = 4.5  # WCAG minimum for text
 _backgrounds: list = []  # page/box colours of the theme on screen, set by refine_palette
 
 
@@ -84,6 +85,26 @@ def readable(color: str, backgrounds: Optional[list] = None) -> str:
     for step in range(0, 21):
         candidate = blend_hex_colors(color, target, step / 20)
         if min(contrast_ratio(candidate, g) for g in grounds) >= MIN_ICON_CONTRAST:
+            return candidate
+    return target
+
+
+_text_grounds: list = []  # everything text can sit on, including the accent tints
+
+
+def ink(color: str, grounds: Optional[list] = None) -> str:
+    """``color`` as a text colour: darkened or lightened until it reads on boxes and tinted headers."""
+    if color in ("#FFFFFF", "#0F172A"):  # labels on filled buttons, not on the theme's boxes
+        return color
+    grounds = _text_grounds if grounds is None else grounds
+    if not grounds or not (isinstance(color, str) and color.startswith("#") and len(color) == 7):
+        return color
+    dark_theme = _luminance(grounds[0]) < 0.18
+    target = "#FFFFFF" if dark_theme else "#000000"
+    grounds = [*grounds, blend_hex_colors(grounds[0], color, 0.2)]
+    for step in range(0, 21):
+        candidate = blend_hex_colors(color, target, step / 20)
+        if min(contrast_ratio(candidate, g) for g in grounds) >= MIN_TEXT_CONTRAST:
             return candidate
     return target
 
@@ -216,7 +237,7 @@ def titled(icon: str, text: ft.Text, size: float = 19) -> ft.Row:
 def tag(label: str, hue: str, p: Dict[str, str], size: float) -> ft.Container:
     """Small, faintly tinted label."""
     return ft.Container(
-        content=ft.Text(label, size=size, weight=ft.FontWeight.W_500, color=blend_hex_colors(p["text"], hue, 0.6)),
+        content=ft.Text(label, size=size, weight=ft.FontWeight.W_500, color=ink(blend_hex_colors(p["text"], hue, 0.6))),
         bgcolor=with_alpha(hue, 0.12),
         border_radius=6,
         padding=ft.Padding.symmetric(horizontal=7, vertical=1),
@@ -228,10 +249,10 @@ DUE_HUE, OVERDUE_HUE, REMINDER_HUE = "#2563EB", "#E11D48", "#9333EA"
 
 def date_badge(icon: str, label: str, hue: str, p: Dict[str, str], size: float) -> ft.Container:
     """A task's date label: the icon and colour tell a due date from a reminder at a glance."""
-    ink = blend_hex_colors(p["text"], hue, 0.75)
+    shade = ink(blend_hex_colors(p["text"], hue, 0.75))
     return ft.Container(
         content=ft.Row(
-            [ft.Icon(icon, size=size + 3, color=ink), ft.Text(label, size=size, weight=ft.FontWeight.W_600, color=ink)],
+            [ft.Icon(icon, size=size + 3, color=shade), ft.Text(label, size=size, weight=ft.FontWeight.W_600, color=shade)],
             spacing=4,
             tight=True,
         ),
@@ -293,7 +314,9 @@ def popup_themes(p: Dict[str, str]) -> Dict[str, object]:
     """Theme entries that give dialogs, sheets, menus and date pickers the card look."""
     edge = ft.BorderSide(1, p["border"])
     rounded = ft.ButtonStyle(shape=ft.RoundedRectangleBorder(radius=8))
-    _WARNING_TEXT.update(str(p[key]).upper() for key in ("warning", "danger") if key in p)
+    _WARNING_TEXT.update(str(p[key]).upper() for key in ("warning", "danger", "warning_text", "danger_text") if key in p)
+    accent = ink(p["primary"], [p["surface"], p["surface_hover"]])
+    labelled = ft.ButtonStyle(color=accent, shape=ft.RoundedRectangleBorder(radius=8))
     return {
         "dialog_theme": ft.DialogTheme(bgcolor=p["surface"], shape=ft.RoundedRectangleBorder(radius=14, side=edge)),
         "bottom_sheet_theme": ft.BottomSheetTheme(
@@ -319,8 +342,8 @@ def popup_themes(p: Dict[str, str]) -> Dict[str, object]:
             ),
         ),
         "filled_button_theme": ft.FilledButtonTheme(style=rounded),
-        "outlined_button_theme": ft.OutlinedButtonTheme(style=rounded),
-        "text_button_theme": ft.TextButtonTheme(style=rounded),
+        "outlined_button_theme": ft.OutlinedButtonTheme(style=labelled),
+        "text_button_theme": ft.TextButtonTheme(style=labelled),
         "segmented_button_theme": ft.SegmentedButtonTheme(style=rounded),
     }
 
@@ -456,6 +479,11 @@ def refine_palette(p: Dict[str, str]) -> Dict[str, str]:
         p["surface"] = blend_hex_colors(p["surface"], "#FFFFFF", 0.55)
     surface, alt, muted, text = p["surface"], p["surface_alt"], p["muted"], p["text"]
     _backgrounds[:] = [surface, p["bg"], alt]
+    _text_grounds[:] = [surface, p["bg"], alt, p["surface_hover"], blend_hex_colors(surface, p["primary"], 0.2)]
+    muted = p["muted"] = ink(muted)
+    # Accents stay as they are for fills; text drawn in them uses these.
+    for name in ("primary", "success", "warning", "danger"):
+        p[name + "_text"] = ink(p[name])
     hairline = blend_hex_colors(surface, p["border"], 0.8)
     p.update(
         border=hairline,
@@ -468,7 +496,7 @@ def refine_palette(p: Dict[str, str]) -> Dict[str, str]:
         rec_paid_accent=muted,
         secondary=surface,
         btn_paid_bg="transparent",
-        btn_paid_fg=p["success"],
+        btn_paid_fg=p["success_text"],
         btn_unpaid_bg="transparent",
         btn_unpaid_fg=muted,
     )
@@ -832,8 +860,8 @@ def subtask_list(
         ink=True, border_radius=6, padding=ft.Padding(0, 2, 8, 2), on_click=lambda _e: on_expand(),
         content=ft.Row(
             [
-                ft.Icon(ft.Icons.EXPAND_LESS_ROUNDED if expanded else ft.Icons.EXPAND_MORE_ROUNDED, size=size(18), color=p["primary"]),
-                ft.Text(label, size=size(12), weight=ft.FontWeight.W_600, color=p["primary"]),
+                ft.Icon(ft.Icons.EXPAND_LESS_ROUNDED if expanded else ft.Icons.EXPAND_MORE_ROUNDED, size=size(18), color=p["primary_text"]),
+                ft.Text(label, size=size(12), weight=ft.FontWeight.W_600, color=p["primary_text"]),
             ],
             spacing=4, tight=True,
         ),
@@ -844,7 +872,7 @@ def subtask_list(
         line = [
             ft.Icon(
                 ft.Icons.CHECK_BOX_ROUNDED if done else ft.Icons.CHECK_BOX_OUTLINE_BLANK_ROUNDED,
-                size=size(19), color=p["success"] if done else p["muted"],
+                size=size(19), color=p["success_text"] if done else p["muted"],
             ),
             ft.Text(
                 str(sub.get("title", "")), size=size(12.5), color=p["muted"] if done else p["text"], expand=True,
@@ -871,7 +899,7 @@ def link_dialog(
     body = ft.Column([], spacing=6, tight=True, horizontal_alignment=ft.CrossAxisAlignment.STRETCH)
 
     def text(value: str, points: float = 12.5, color: str = "", **kw) -> ft.Text:
-        return ft.Text(value, size=size(points), color=color or p["text"], **kw)
+        return ft.Text(value, size=size(points), color=ink(color or p["text"]), **kw)
 
     def purchase(item: dict, trailing: ft.Control, on_click=None) -> ft.Control:
         return ft.Container(
@@ -905,7 +933,7 @@ def link_dialog(
         )
 
     def plus() -> ft.Control:
-        return ft.Icon(ft.Icons.ADD_LINK_ROUNDED, size=size(20), color=p["primary"])
+        return ft.Icon(ft.Icons.ADD_LINK_ROUNDED, size=size(20), color=p["primary_text"])
 
     limit = 5  # newest purchases shown in each list before "Show more"
     opened: set = set()  # lists shown in full
@@ -932,7 +960,7 @@ def link_dialog(
 
         rows = [title(t(heading_key)), *(purchase(e, plus(), link(e)) for e in shown)]
         if len(found) > len(shown):
-            rows.append(ft.TextButton(content=text(t("link_more", n=len(found) - len(shown)), color=p["primary"]), on_click=more))
+            rows.append(ft.TextButton(content=text(t("link_more", n=len(found) - len(shown)), color=p["primary_text"]), on_click=more))
         return rows
 
     top = ft.Container(border_radius=8, padding=ft.Padding(10, 6, 6, 6), border=ft.Border.all(1, p["primary"]))  # this purchase
@@ -1227,7 +1255,7 @@ class TimeField:
         self.open_picker = open_picker
         box = ft.Container(
             content=ft.Row(
-                [ft.Icon(ft.Icons.SCHEDULE_ROUNDED, size=look.get("icon_size", 20), color=p["primary"]), text,
+                [ft.Icon(ft.Icons.SCHEDULE_ROUNDED, size=look.get("icon_size", 20), color=p["primary_text"]), text,
                  ft.Icon(ft.Icons.ARROW_DROP_DOWN_ROUNDED, size=look.get("icon_size", 20) + 2, color=p["muted"])],
                 spacing=look.get("spacing", 6), vertical_alignment=ft.CrossAxisAlignment.CENTER,
             ),

@@ -23,11 +23,66 @@ MAX_PORTIONS = 14
 _LANG_COLUMN = {"en": 1, "et": 2, "ru": 3}
 
 
+# Meals and snacks bought ready, for quick add: emoji, name in en, et, ru, then a typical portion as kcal, protein, carbs, fat.
+# The figures are rounded from restaurant menus and calorie databases, which differ a lot between places.
+EATING_OUT = (
+    ("🍔🥤", "Fast food burger meal with drink", "Kiirtoidu burgerieine joogiga", "Бургер-меню с напитком", 1100, 30, 145, 45),
+    ("🍔🍟", "Restaurant burger with fries", "Restorani burger friikartulitega", "Бургер с картофелем фри в ресторане", 1200, 52, 95, 65),
+    ("🍔", "Big burger, no sides", "Suur burger lisanditeta", "Большой бургер без гарнира", 560, 25, 45, 30),
+    ("🍟", "French fries, medium", "Friikartulid, keskmine", "Картофель фри, средний", 320, 4, 43, 15),
+    ("🍗", "Chicken nuggets, 6 pcs", "Kananagitsad, 6 tk", "Куриные наггетсы, 6 шт.", 250, 14, 15, 15),
+    ("🌭", "Hot dog", "Hot dog", "Хот-дог", 400, 13, 35, 23),
+    ("🥪🍗", "Shop sandwich, chicken", "Poe võileib kanaga", "Сэндвич с курицей из магазина", 380, 24, 38, 14),
+    ("🥪🧀", "Shop sandwich, ham and cheese", "Poe võileib singi ja juustuga", "Сэндвич с ветчиной и сыром", 400, 20, 36, 19),
+    ("🥪🥚", "Shop sandwich, egg", "Poe võileib munaga", "Сэндвич с яйцом", 400, 15, 35, 21),
+    ("🥪🐟", "Shop sandwich, tuna", "Poe võileib tuunikalaga", "Сэндвич с тунцом", 380, 20, 38, 16),
+    ("🥖", "Filled baguette", "Täidetud baguette", "Багет с начинкой", 550, 25, 62, 22),
+    ("🥟🥩", "Meat bun, 1 pc", "Lihapirukas, 1 tk", "Пирожок с мясом, 1 шт.", 260, 9, 28, 12),
+    ("🥟🥬", "Cabbage bun, 1 pc", "Kapsapirukas, 1 tk", "Пирожок с капустой, 1 шт.", 210, 5, 30, 8),
+    ("🥟🍳", "Fried meat bun, 1 pc", "Praetud lihapirukas, 1 tk", "Жареный пирожок с мясом, 1 шт.", 300, 9, 30, 16),
+    ("🥐🧀", "Ham and cheese pastry, 1 pc", "Singi-juustu saiake, 1 tk", "Слойка с ветчиной и сыром, 1 шт.", 330, 10, 27, 20),
+    ("🥐🍓", "Sweet filled bun, 1 pc", "Magus saiake, 1 tk", "Сладкая булочка с начинкой, 1 шт.", 320, 6, 50, 11),
+    ("🥙", "Kebab in pita or wrap", "Kebab pitas või rullis", "Кебаб в пите или лаваше", 700, 32, 60, 33),
+    ("🥙🍟", "Kebab box with fries", "Kebabikarp friikartulitega", "Кебаб с картофелем фри в коробке", 1000, 40, 90, 52),
+    ("🌯", "Chicken burrito", "Kanaburrito", "Буррито с курицей", 1000, 55, 105, 38),
+    ("🍕🍅", "Pizza margherita, whole 30 cm", "Margherita pitsa, terve 30 cm", "Пицца «Маргарита», целая 30 см", 900, 35, 115, 32),
+    ("🍕🥓", "Meat pizza, whole 30 cm", "Lihapitsa, terve 30 cm", "Мясная пицца, целая 30 см", 1150, 45, 115, 52),
+    ("🍕", "Pizza, 1 slice", "Pitsa, 1 viil", "Пицца, 1 кусок", 270, 11, 30, 11),
+    ("🍝🥓", "Pasta carbonara", "Pasta carbonara", "Паста карбонара", 1050, 40, 85, 60),
+    ("🍝🍅", "Pasta bolognese", "Pasta bolognese", "Паста болоньезе", 750, 35, 85, 30),
+    ("🥗", "Chicken Caesar salad", "Caesari salat kanaga", "Салат «Цезарь» с курицей", 700, 45, 25, 45),
+    ("🍛", "Chicken curry with rice", "Kanakarri riisiga", "Курица карри с рисом", 1000, 43, 110, 42),
+    ("🥡", "Pad thai", "Pad thai", "Пад-тай", 850, 30, 100, 32),
+    ("🍜", "Ramen", "Ramen", "Рамен", 600, 32, 70, 18),
+    ("🍣", "Sushi, 8 pieces", "Sushi, 8 tk", "Суши, 8 шт.", 350, 12, 55, 8),
+    ("🥩🍟", "Steak with fries", "Praad friikartulitega", "Стейк с картофелем фри", 1000, 60, 70, 55),
+    ("🐟🍟", "Fish and chips", "Kala ja friikartulid", "Рыба с картофелем фри", 900, 35, 80, 47),
+    ("🍰", "Cheesecake, 1 slice", "Toorjuustukook, 1 viil", "Чизкейк, 1 кусок", 500, 7, 40, 33),
+)
+EATING_OUT_MARGIN = 1.1  # better to count a little too much than too little; protein is not raised
+
+
+def eating_out(lang: str) -> List[Dict[str, Any]]:
+    """The presets in ``lang``, with the margin added."""
+    at = {"et": 2, "ru": 3}.get(lang, 1)
+
+    def up(value: float, step: int) -> int:
+        return int(value * EATING_OUT_MARGIN / step + 0.5) * step
+
+    return [
+        {"emoji": row[0], "name": row[at], "kcal": up(row[4], 10), "protein": row[5],
+         "carbs": up(row[6], 1), "fat": up(row[7], 1)}
+        for row in EATING_OUT
+    ]
+
+
 def default_data() -> Dict[str, Any]:
     return {
         "version": 1,
         "enabled": False,
-        "protein_first": False,
+        "protein_first": False,  # the simple view: calories only
+        "show_protein": False,  # in the simple view, protein beside the calories
+        "water_on": True,
         "targets": {"kcal": 0, "protein": 0, "carbs": 0, "fat": 0, "water": 2000},
         "foods": [],
         "recipes": [],
@@ -43,7 +98,6 @@ def default_data() -> Dict[str, Any]:
         "goal": {"weight": 0, "pace": "steady"},
         "meals": [],  # saved meals, logged again in one tap
         "prepped": [],  # portions of a cooked batch waiting on their day to be eaten
-        "prices": {},  # food key -> what a pack costs and weighs
         "reminders": {"dinner_on": False, "dinner_at": "19:00", "weigh_on": False, "weigh_at": "08:00", "weigh_day": "0"},
     }
 
@@ -239,6 +293,17 @@ class Nutrition:
     def set_enabled(self, on: bool) -> None:
         self.data["enabled"] = bool(on)
         self.save()
+
+    def set_option(self, key: str, on: bool) -> None:
+        """One of the on / off choices in Settings."""
+        self.data[key] = bool(on)
+        self.save()
+
+    def shown_macros(self) -> Tuple[str, ...]:
+        """What is tracked on screen besides calories."""
+        if not self.data["protein_first"]:
+            return ("protein", "carbs", "fat")
+        return ("protein",) if self.data["show_protein"] else ()
 
     def set_settings(self, targets: Dict[str, float], protein_first: bool) -> None:
         self.data["targets"] = {**self.data["targets"], **{k: max(0, round(v)) for k, v in targets.items()}}
@@ -467,10 +532,21 @@ class Nutrition:
         if item is None:
             return
         self._append(item["day"], {k: v for k, v in item.items() if k not in ("id", "batch", "day")})
-        self.skip_planned(portion_id)
-
-    def skip_planned(self, portion_id: int) -> None:
         self.data["prepped"] = [p for p in self.data["prepped"] if p["id"] != portion_id]
+        self.save()
+
+    def skip_planned(self, portion_id: int, today: Optional[date] = None) -> None:
+        """Nothing was eaten that day: this portion and the later ones of its batch move on a day.
+        A missed one comes to today, so skipping it does not leave it in the past."""
+        item = next((p for p in self.data["prepped"] if p["id"] == portion_id), None)
+        if item is None:
+            return
+        first = item["day"]  # kept: the loop changes the item itself too
+        skipped = date.fromisoformat(first)
+        shift = timedelta(days=max(1, ((today or date.today()) - skipped).days))
+        for other in self.data["prepped"]:
+            if other["batch"] == item["batch"] and other["day"] >= first:
+                other["day"] = (date.fromisoformat(other["day"]) + shift).isoformat()
         self.save()
 
     def batches(self) -> List[Dict[str, Any]]:
@@ -480,7 +556,8 @@ class Nutrition:
             found.setdefault(item["batch"], []).append(item)
         out = [
             {"batch": batch, "name": items[0]["name"], "left": len(items), "grams": items[0]["grams"],
-             "first": min(i["day"] for i in items), "last": max(i["day"] for i in items)}
+             "first": min(i["day"] for i in items), "last": max(i["day"] for i in items),
+             "items": sorted(items, key=lambda i: i["day"])}
             for batch, items in found.items()
         ]
         return sorted(out, key=lambda b: (b["first"], b["name"]))
@@ -525,43 +602,16 @@ class Nutrition:
         meals.append({"id": next_id(meals), "name": name.strip(), "meal": meal, "items": items})
         self.save()
 
-    def log_meal(self, day: str, meal_id: int) -> None:
+    def log_meal(self, day: str, meal_id: int, meal: str = "") -> None:
+        """``meal`` overrides the part of the day the saved meal came from."""
         saved = next(m for m in self.data["meals"] if m["id"] == meal_id)
         for item in saved["items"]:
-            self._append(day, {**item, "meal": saved["meal"]})
+            self._append(day, {**item, "meal": meal or saved["meal"]})
         self.save()
 
     def delete_meal(self, meal_id: int) -> None:
         self.data["meals"] = [m for m in self.data["meals"] if m["id"] != meal_id]
         self.save()
-
-    # --- prices ---
-
-    def set_price(self, key: str, price: float, grams: float) -> None:
-        """A price of 0 forgets it."""
-        if price > 0 and grams > 0:
-            self.data["prices"][key] = {"price": round(price, 2), "grams": _round(grams)}
-        else:
-            self.data["prices"].pop(key, None)
-        self.save()
-
-    def price_per100(self, key: str) -> Optional[float]:
-        item = self.data["prices"].get(key)
-        return item["price"] * 100 / item["grams"] if item else None
-
-    def part_cost(self, part: Dict[str, Any], by_name: Dict[str, str]) -> Optional[float]:
-        """What one recipe ingredient costs, if its food has a price."""
-        each = self.price_per100(part.get("key") or by_name.get(part.get("name"), ""))
-        return None if each is None else round(each * float(part.get("grams", 0) or 0) / 100, 2)
-
-    def ingredient_costs(self, recipe: Dict[str, Any], lang: str) -> List[Optional[float]]:
-        by_name = {f["name"]: f["key"] for f in self.all_foods(lang)}
-        return [self.part_cost(part, by_name) for part in recipe.get("ingredients", [])]
-
-    def recipe_cost(self, recipe: Dict[str, Any], lang: str) -> Tuple[float, int]:
-        """Cost of the priced ingredients, and how many have no price."""
-        costs = self.ingredient_costs(recipe, lang)
-        return round(sum(c for c in costs if c is not None), 2), costs.count(None)
 
     # --- reminders ---
 

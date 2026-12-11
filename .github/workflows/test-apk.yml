@@ -1,6 +1,6 @@
 name: Test APK
 
-# Builds "Life Tracker Test" from a feature branch for trying on a phone. It is a separate app
+# Builds "Ticky Test" from a feature branch for trying on a phone. It is a separate app
 # (own package and data, no update offers), installs beside the real one and publishes no release.
 on:
   push:
@@ -39,7 +39,7 @@ jobs:
         shell: bash
         run: |
           flet build apk --yes --no-rich-output \
-            --project life_tracker_test --product "Life Tracker Test" --artifact LifeTrackerTest \
+            --project life_tracker_test --product "Ticky Test" --artifact LifeTrackerTest \
             --org com.lilbobby67 \
             --android-permissions android.permission.SCHEDULE_EXACT_ALARM=true android.permission.USE_EXACT_ALARM=true \
             --build-version "$BUILD_VERSION" --build-number "${{ github.run_number }}" \

@@ -10,7 +10,7 @@ import flet as ft
 from budget_data_manager import contrast_text_for_bg, parse_amount, parse_iso_date
 from charts import build_donut_chart, with_alpha
 from translations import format_short_date
-from ui_kit import PRESET_EMOJIS, emoji_picker, heading, icon_color, strip_emoji, tag, titled, toggle_mark
+from ui_kit import ink, PRESET_EMOJIS, emoji_picker, heading, icon_color, strip_emoji, tag, titled, toggle_mark
 
 
 PURCHASE_COLORS = ("#6366F1", "#10B981", "#F59E0B", "#EC4899", "#0EA5E9", "#8B5CF6", "#EF4444", "#14B8A6")
@@ -46,7 +46,7 @@ def build_purchases_card(
 
     def text(value: str, points: float = 12, color: str = "", bold: bool = False, **kw) -> ft.Text:
         weight = ft.FontWeight.BOLD if bold else None
-        return ft.Text(value, size=size(points), color=color or p["text"], weight=weight, **kw)
+        return ft.Text(value, size=size(points), color=ink(color or p["text"]), weight=weight, **kw)
 
     def button(label: str, on_click, filled: bool = False) -> ft.Control:
         if filled:
@@ -542,7 +542,7 @@ def build_purchases_card(
         body.append(text(t("buy_finished").upper(), 10, p["muted"], True))
         for item in finished:
             line: List[ft.Control] = [
-                ft.Icon(ft.Icons.CHECK_CIRCLE_OUTLINE_ROUNDED, size=size(18), color=p["success"]),
+                ft.Icon(ft.Icons.CHECK_CIRCLE_OUTLINE_ROUNDED, size=size(18), color=p["success_text"]),
                 text(f"{full_name(item)} · {money(float(item['price']))}", 12, p["muted"], expand=True),
             ]
             if editable:

@@ -617,7 +617,10 @@ def hex_rel_luminance(hex_color: str) -> float:
 def contrast_text_for_bg(bg_hex: str) -> str:
     """Return high-contrast text color (#FFFFFF or #0F172A) for a background hex."""
     lum = hex_rel_luminance(bg_hex)
-    return "#0F172A" if lum > 0.42 else "#FFFFFF"
+    white = 1.05 / (lum + 0.05)
+    dark = (lum + 0.05) / (hex_rel_luminance("#0F172A") + 0.05)
+    # White is preferred while it reads well; on bright fills the dark text is used.
+    return "#FFFFFF" if white >= 4.0 or white >= dark else "#0F172A"
 
 
 # ---------------------------------------------------------------------------
@@ -1901,24 +1904,6 @@ class BudgetDataManager:
     @property
     def legacy_path(self) -> str:
         return os.path.join(self.base_dir, LEGACY_DATA_FILE)
-
-    def category_spent(self, category: str, first: date, last: date) -> float:
-        """What was spent in one category between two dates, over all periods."""
-        paths: Dict[str, str] = {}
-        if os.path.isdir(self.monthly_dir):
-            for name in os.listdir(self.monthly_dir):
-                match = MONTH_FILE_RE.match(name)
-                if match:
-                    paths[match.group(1)] = os.path.join(self.monthly_dir, name)
-        paths.pop(self.active_display_month, None)  # that period is in memory
-        periods = [self.entries] + [(_load_period_file_cached(path) or {}).get("entries", []) for path in paths.values()]
-        total = 0.0
-        for entries in periods:
-            for entry in entries if isinstance(entries, list) else []:
-                day = parse_iso_date(str(entry.get("date", "")))
-                if entry.get("category") == category and day is not None and first <= day <= last:
-                    total += float(entry.get("price", 0.0) or 0.0)
-        return round(total, 2)
 
     def get_month_file_path(self, month_key: str) -> str:
         return os.path.join(self.monthly_dir, f"budget_{month_key}.json")

@@ -238,7 +238,7 @@ def test_link_popup_shows_five_newest_and_can_be_searched(dm, monkeypatch):
         def pop_dialog(self):
             shown.pop()
 
-    colours = dict.fromkeys(("primary", "text", "muted", "surface", "border", "danger"), "#000000")
+    colours = dict.fromkeys(("primary_text", "danger_text", "primary", "text", "muted", "surface", "border", "danger"), "#000000")
     link_dialog(Page(), m, small["id"], p=colours, t=lambda key, **kw: f"{key} {kw.get('n', '')}".strip(),
                 money=str, when=str, amount=lambda e: e["price"], on_changed=lambda: None)
     _top, search, body = shown[0].content.content.controls

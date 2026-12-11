@@ -20,7 +20,7 @@ Collected on 2026-12-10 from the conversations so far. Nothing here is approved 
 - Users: an optional PIN per user.
 - Sync: when the same item is edited on two devices, keep the later edit (now the last device to sync wins).
 - Spell out "mo left" in the savings goal estimate, as was done for bills.
-- Wallet logo taking each theme's accent colour.
+- Food: removing a single prepped portion without removing the whole batch.
 
 ## Skipped for now
 - Deleting the downloaded APK after an update.

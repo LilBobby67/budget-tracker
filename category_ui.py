@@ -132,7 +132,7 @@ def open_limits(page, data_mgr, p, t, colors, icons, on_changed, size=lambda x: 
                 ),
             ),
             actions=[
-                ft.TextButton(content=ft.Text(t("cal_cancel"), color=p["primary"]), on_click=lambda e: page.pop_dialog()),
+                ft.TextButton(content=ft.Text(t("cal_cancel"), color=p["primary_text"]), on_click=lambda e: page.pop_dialog()),
                 ft.FilledButton(
                     content=ft.Text(t("cat_save"), color=contrast_text_for_bg(p["primary"])),
                     bgcolor=p["primary"],

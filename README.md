@@ -1,4 +1,4 @@
-# Life Tracker
+# Ticky
 
 Personal budgeting, to-do and calorie tracking app built with [Flet](https://flet.dev): one codebase, two UIs.
 
@@ -11,7 +11,7 @@ Personal budgeting, to-do and calorie tracking app built with [Flet](https://fle
 Features: transactions, recurring bills, impulse control & wishlist, savings vault, analytics,
 to-do list with subtasks, dated payments ("Upcoming Dues") and a calendar, EN/ET/RU, in-app updates from GitHub Releases.
 
-An optional Food section (switched on in Settings) logs calories and macros, keeps recipes with prices and
+An optional Food section (switched on in Settings) logs calories and macros, keeps recipes and
 turns them into shopping tasks, and follows weight, BMI and a calorie goal.
 
 ## Run from source
@@ -34,6 +34,7 @@ python main.py                      # picks the UI by platform; --mobile / --des
 | `data_ui.py` | Shared recovery, backup/restore and old-rate dialogs. |
 | `ed25519.py` | Verifies the publisher signature on updates. |
 | `updater.py`, `update_ui.py` | GitHub Releases updater (logic) and its Settings block (UI). |
+| `tools/contrast_check.py` | Lists hard-to-read text in every screen and theme. |
 | `app_version.py` | Version string; the release workflow rewrites it from the git tag. |
 | `archive_tkinter/` | Retired CustomTkinter app, kept for reference only. |
 
