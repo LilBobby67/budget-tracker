@@ -93,6 +93,20 @@ Ideas not built yet are in [IDEAS.md](IDEAS.md).
 - `python tools/contrast_check.py` checks all themes in both apps. At the 3.5:1 limit it found nothing at
   release; it has not been run at the stricter 4.5:1.
 
+## Updating the Android app from inside the app
+
+- `ext/` is a small Flet extension (`flet_apk_install`, Python plus a Flutter/Android part) that opens Android's
+  installer for an APK in the app's own cache. The update button downloads the APK there, checks it against the
+  signed checksum, opens the installer and deletes the file at the next start (`update_ui.py`, `updater.py`).
+  Without the extension in a build, or if the installer fails, it falls back to the browser download.
+- Both build workflows turn `ext/` into a wheel and append it to `requirements.txt` on the runner (the Android
+  build cannot install from a folder). It is excluded from the APK itself. The extension uses its own
+  `ApkFileProvider` class: Flet's app template already declares the standard one.
+- A phone on an older version still gets the old browser download once; after it has this version, updates
+  install from inside the app. Android asks once to allow the app to install apps.
+- Tried on a real phone with a test build ("Ticky Test" from a `feature/**` branch builds beside the real app):
+  permission, download, installer and the cleanup at start all worked.
+
 ## How releases go
 
 Commit to `main`, then push a `v*` tag. GitHub tests, builds, signs and publishes the release (about
