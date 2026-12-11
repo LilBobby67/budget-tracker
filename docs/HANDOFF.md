@@ -1,6 +1,6 @@
 # Continuing work on another PC
 
-State as of 2026-12-12: `main` is the working branch and v2.9.0 is the latest tag. Older `feature/*`,
+State as of 2026-12-12: `main` is the working branch and v2.9.1 is the latest tag. Older `feature/*`,
 `fix/*` and `ui/*` branches are finished work.
 
 ## Setup
@@ -35,6 +35,8 @@ Ideas not built yet are in [IDEAS.md](IDEAS.md).
   Ticky wordmark in the top bars (`wordmark_on_dark.png` / `wordmark_on_light.png`, picked by the theme's text
   colour through `ui_kit.wordmark`) and the daily card change below. None of it has been tried on a real phone
   except the installer, which was tried with a test build.
+- **v2.9.1** adds a hairline between days in the transaction list ("Other expenses", only when sorted by date;
+  `ui_kit.day_gap` / `day_changes`, 2 px at 55 % of the muted colour, chosen by the owner in the demos).
 - **Daily card:** once an everyday purchase dated today exists (bills do not count), the card's big number is
   what is left of today's share ("LEFT TODAY"; 0 and a red "Over today by" note when it is used up) and the
   usual daily spendable becomes the small line. Today's share is the figure from the start of the day

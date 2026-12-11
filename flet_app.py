@@ -37,6 +37,8 @@ from ui_kit import (
     keep_scroll,
     SubtaskEditor,
     daily_today_view,
+    day_changes,
+    day_gap,
     wordmark,
     subtask_list,
     settings_panel,
@@ -3742,7 +3744,11 @@ def main(page: ft.Page):
                         )
                     )
                     limit = 0 if other_collapsed else tx_visible_limit[0]
+                    previous_date = None
                     for it in other_items[:limit]:
+                        if day_changes(previous_date, it.get("date", ""), sort_option):
+                            cards.append(day_gap(p))
+                        previous_date = it.get("date", "")
                         cards.append(build_clean_entry_row(it))
                     remaining = len(other_items) - limit
                     if remaining > 0 and not other_collapsed:

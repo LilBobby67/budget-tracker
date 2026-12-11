@@ -98,6 +98,20 @@ def daily_today_view(daily: Dict[str, object], cur: str, t: Callable[..., str]) 
     }
 
 
+def day_gap(p: Dict[str, str]) -> ft.Control:
+    """A hairline between two days of purchases: the slightest cue that the day changed."""
+    return ft.Container(height=2, margin=ft.Margin(10, 1, 10, 1), border_radius=1, bgcolor=ft.Colors.with_opacity(0.55, p["muted"]))
+
+
+def day_changes(previous: object, current: object, sort_option: str) -> bool:
+    """Whether a list sorted by date moves to another day here; lists sorted by price have no days to separate."""
+    return (
+        sort_option in ("Newest Date", "Oldest Date")
+        and previous is not None
+        and str(previous)[:10] != str(current)[:10]
+    )
+
+
 def contrast_ratio(a: str, b: str) -> float:
     hi, lo = sorted((_luminance(a), _luminance(b)), reverse=True)
     return (hi + 0.05) / (lo + 0.05)

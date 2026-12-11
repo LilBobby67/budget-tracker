@@ -79,3 +79,14 @@ def test_daily_card_leads_with_what_is_left_today_once_something_was_bought():
     assert view["title"].startswith("kpi_left_today_title") and "28.80" in view["small"]
     view = daily_today_view({"spent_today": 34, "daily_start": 30.0, "daily_budget": 26.0}, "€", t)
     assert view["left"] == 0.0 and view["over"] and "4.00" in view["note"]
+
+
+def test_day_cue_only_between_days_of_a_list_sorted_by_date():
+    from ui_kit import day_changes
+
+    assert not day_changes(None, "2026-12-11", "Newest Date")
+    assert not day_changes("2026-12-11", "2026-12-11", "Newest Date")
+    assert day_changes("2026-12-11", "2026-12-10", "Newest Date")
+    assert day_changes("2026-12-10T09:00", "2026-12-11", "Oldest Date")
+    assert not day_changes("2026-12-11", "2026-12-10", "Highest Price")
+
