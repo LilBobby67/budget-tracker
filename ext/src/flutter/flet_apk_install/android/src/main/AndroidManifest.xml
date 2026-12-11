@@ -7,7 +7,7 @@
 
     <application>
         <provider
-            android:name="androidx.core.content.FileProvider"
+            android:name="dev.ticky.apk.ApkFileProvider"
             android:authorities="${applicationId}.flet_apk_install"
             android:exported="false"
             android:grantUriPermissions="true">
