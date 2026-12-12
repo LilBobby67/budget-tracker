@@ -530,3 +530,46 @@ def test_future_days_show_planned_portions_and_log_nothing_ahead(tmp_path, monke
     assert screen.log_day() == TODAY
     words = [getattr(c, "value", None) for c in walk(screen.today())]
     assert "food_planned" in words and "food_prep_future" in words
+
+
+def test_a_skipped_day_is_left_out_without_breaking_anything(tmp_path):
+    food = Nutrition(str(tmp_path))
+    food.set_enabled(True)
+    food.set_settings({"kcal": 2000}, False)
+    day = lambda n: (date.today() - timedelta(days=n)).isoformat()
+    food.quick_add(day(1), "lunch", "x", 1800)
+    food.skip_day(day(2))
+    food.quick_add(day(3), "lunch", "x", 2200)
+    stats = food.stats(30)
+    assert stats["logged"] == 2 and stats["skipped"] == 1
+    assert round(stats["average"]["kcal"]) == 2000  # the skipped day is not a zero
+    assert stats["streak"] == 2  # it keeps the run going without adding to it
+    assert food.week_bank(TODAY) == 0  # 200 saved, 200 over; the skipped day counts for nothing
+    food.skip_day(day(1), True)  # a day with food that is also marked: the food still counts
+    assert food.stats(30)["logged"] == 2 and food.stats(30)["skipped"] == 1
+
+
+def test_skipping_today_keeps_the_streak_and_stops_the_dinner_reminder(tmp_path):
+    food = Nutrition(str(tmp_path))
+    food.set_enabled(True)
+    food.set_reminders(dinner_on=True)
+    food.quick_add(YESTERDAY, "lunch", "x", 1800)
+    food.skip_day(TODAY)
+    assert food.stats(30)["streak"] == 1
+    assert food.stats(30)["logged"] == 1
+    now = datetime.combine(date.today(), datetime.min.time())
+    assert [w.date() for w, k in food.reminder_times(now) if k == "dinner"].count(date.today()) == 0
+    food.quick_add(TODAY, "lunch", "y", 500)  # logging food takes the mark off
+    assert not food.is_skipped(TODAY)
+    food.skip_day(TODAY)
+    food.skip_day(TODAY, False)
+    assert food.data["skipped"] == []
+
+
+def test_skipped_days_merge_between_devices():
+    import sync_merge
+    base = nd.default_data()
+    mine, other = nd.default_data(), nd.default_data()
+    mine["skipped"], other["skipped"] = ["2026-03-01"], ["2026-03-02"]
+    merged = sync_merge.merge_food(base, mine, other, True)
+    assert sorted(merged["skipped"]) == ["2026-03-01", "2026-03-02"]

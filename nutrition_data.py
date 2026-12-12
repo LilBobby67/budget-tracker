@@ -87,6 +87,7 @@ def default_data() -> Dict[str, Any]:
         "foods": [],
         "recipes": [],
         "log": {},
+        "skipped": [],  # days left untracked on purpose: neither empty nor missed
         "water": {},
         "weights": {},
         "pinned": [],
@@ -437,7 +438,19 @@ class Nutrition:
     def entries(self, day: str) -> List[Dict[str, Any]]:
         return self.data["log"].get(day, [])
 
+    def is_skipped(self, day: str) -> bool:
+        return day in self.data["skipped"]
+
+    def skip_day(self, day: str, on: bool = True) -> None:
+        """Mark a day as not tracked (or take the mark off). Such a day is left out of every average,
+        keeps a streak going without adding to it, and gets no reminder."""
+        days = [d for d in self.data["skipped"] if d != day]
+        self.data["skipped"] = sorted([*days, day]) if on else days
+        self.save()
+
     def _append(self, day: str, entry: Dict[str, Any]) -> None:
+        if day in self.data["skipped"]:  # food was logged after all
+            self.data["skipped"] = [d for d in self.data["skipped"] if d != day]
         items = self.data["log"].setdefault(day, [])
         items.append({**entry, "id": next_id(items)})
 
@@ -628,7 +641,7 @@ class Nutrition:
             day = now.date() + timedelta(days=ahead)
             iso = day.isoformat()
             for kind, done, due in (
-                ("dinner", any(e["meal"] == "dinner" for e in self.entries(iso)), True),
+                ("dinner", iso in self.data["skipped"] or any(e["meal"] == "dinner" for e in self.entries(iso)), True),
                 ("weigh", iso in self.data["weights"], settings["weigh_day"] in ("daily", str(day.weekday()))),
             ):
                 if not settings[f"{kind}_on"] or done or not due:
@@ -659,9 +672,11 @@ class Nutrition:
             return {k: v / whole for k, v in amounts.items()} if whole else {}
 
         streak = 0
-        day = today if self.entries(window[0]) else today - timedelta(days=1)
-        while self.entries(day.isoformat()):
-            streak, day = streak + 1, day - timedelta(days=1)
+        day = today if self.entries(window[0]) or self.is_skipped(window[0]) else today - timedelta(days=1)
+        while self.entries(day.isoformat()) or self.is_skipped(day.isoformat()):
+            if self.entries(day.isoformat()):  # a skipped day neither adds nor breaks
+                streak += 1
+            day -= timedelta(days=1)
 
         meals = dict.fromkeys(MEALS, 0.0)
         often: Dict[str, List[Any]] = {}
@@ -678,6 +693,7 @@ class Nutrition:
         weekdays = [totals[d]["kcal"] for d in done if date.fromisoformat(d).weekday() < 5]
         return {
             "logged": len(done),
+            "skipped": sum(self.is_skipped(d) and not self.entries(d) for d in window[1:]),
             "average": {k: mean([totals[d][k] for d in done]) for k in MACROS},
             "on_target": sum(abs(totals[d]["kcal"] - targets["kcal"]) <= targets["kcal"] * 0.1 for d in done) if targets["kcal"] else None,
             "protein_hits": sum(totals[d]["protein"] >= targets["protein"] for d in done) if targets["protein"] else None,

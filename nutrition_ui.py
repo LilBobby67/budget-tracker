@@ -1023,6 +1023,125 @@ class _Screen:
             controls.append(self.muted(self.t("food_prep_future"), 10.5))
         return self.card(controls)
 
+    def can_skip(self) -> bool:
+        day = self.store.day
+        return day <= date.today().isoformat() and not self.store.entries(day) and not self.store.is_skipped(day)
+
+    def skip_button(self) -> ft.Control:
+        def skip(e) -> None:
+            self.store.skip_day(self.store.day)
+            self.on_changed()
+
+        return self.button(self.t("food_skip_day"), skip, icon=ft.Icons.EVENT_BUSY_OUTLINED)
+
+    def skipped_card(self) -> ft.Control:
+        def back(e) -> None:
+            self.store.skip_day(self.store.day, False)
+            self.on_changed()
+
+        return self.card([
+            ft.Row(
+                [ft.Icon(ft.Icons.EVENT_BUSY_OUTLINED, size=self.size(26), color=self.p["muted"]),
+                 ft.Column([self.text(self.t("food_day_skipped"), 15, bold=True), self.muted(self.t("food_day_skipped_note"), 11.5)],
+                           spacing=2, tight=True, expand=True)],
+                spacing=12, vertical_alignment=ft.CrossAxisAlignment.CENTER,
+            ),
+            ft.Row([self.button(self.t("food_track_day"), back, icon=ft.Icons.UNDO)]),
+        ])
+
+    def toolbar(self) -> ft.Control:
+        """PC: what to do with the day, in one row beside the day switcher."""
+        buttons = [
+            self.button(self.t("food_add"), lambda e: self.add_food(), filled=True, icon=ft.Icons.ADD),
+            self.button(self.t("food_quick_add"), lambda e: self.quick_add(), icon=ft.Icons.BOLT),
+            self.button(self.t("food_copy_yesterday"), lambda e: self.confirm_copy(), icon=ft.Icons.CONTENT_COPY),
+        ]
+        if self.can_skip():
+            buttons.append(self.skip_button())
+        return ft.Row(buttons, spacing=8, wrap=True, run_spacing=8, alignment=ft.MainAxisAlignment.END, expand=True)
+
+    def summary_wide(self) -> ft.Control:
+        """PC: calories on the left, the macros beside them, instead of one tall stack."""
+        if not self.store.data["targets"]["kcal"]:
+            return self.summary()
+        if self.store.data["protein_first"]:  # a few big gauges: kept together, the box only as wide as they are
+            gauges = self.rings(self.store.totals(self.store.day))
+            gauges.alignment, gauges.spacing, gauges.tight = ft.MainAxisAlignment.START, 56, True
+            bank = self.store.week_bank(self.store.day)
+            note = [self.muted(self.t("food_bank_saved" if bank >= 0 else "food_bank_spent", kcal=_num(abs(bank))))] if bank is not None else []
+            card = self.card([gauges, *note])
+            card.padding = ft.Padding(28, 16, 28, 16)
+            count, points = (2, 150) if "protein" in self.store.shown_macros() else (1, 190)
+            card.width = self.size(count * points) + (count - 1) * 56 + 56
+            return card
+        targets, eaten = self.store.data["targets"], self.store.totals(self.store.day)
+        target = targets["kcal"]
+        left = target - eaten["kcal"]
+        hue = self.p["danger"] if left < 0 else self.p["primary"]
+        first: List[ft.Control] = [
+            ft.Row(
+                [self.text(_num(abs(left)), 38, self.p["danger"] if left < 0 else "", True),
+                 self.muted(self.t("food_kcal_left" if left >= 0 else "food_kcal_over"), 13)],
+                spacing=8, vertical_alignment=ft.CrossAxisAlignment.END,
+            ),
+            self.bar(self.t("food_eaten"), eaten["kcal"], target, hue, "kcal", thick=True),
+        ]
+        bank = self.store.week_bank(self.store.day)
+        if bank is not None:
+            first.append(self.muted(self.t("food_bank_saved" if bank >= 0 else "food_bank_spent", kcal=_num(abs(bank)))))
+        macros = [self.bar(self.t(f"food_{k}"), eaten[k], targets[k], _HUES[k]) for k in ("protein", "carbs", "fat")]
+        column = lambda items: ft.Column(items, spacing=10, tight=True, expand=True, horizontal_alignment=ft.CrossAxisAlignment.STRETCH)
+        return self.card([ft.Row(
+            [column(first), ft.VerticalDivider(width=24, color=self.p["border"]), column(macros)],
+            spacing=0, vertical_alignment=ft.CrossAxisAlignment.CENTER, intrinsic_height=True,
+        )])
+
+    def week_so_far(self) -> ft.Control:
+        """This week's calories, day by day: the same figures as the Progress tab's week chart."""
+        lang, today = self.data_mgr.language, date.today()
+        monday = today - timedelta(days=today.weekday())
+        target = self.store.data["targets"]["kcal"]
+        bars = []
+        for i, name in enumerate(SHORT_WEEKDAYS.get(lang, SHORT_WEEKDAYS["en"])):
+            day = monday + timedelta(days=i)
+            kcal = self.store.totals(day.isoformat())["kcal"]
+            bars.append((f"{name} {day.day}", kcal, self.p["danger"] if target and kcal > target else self.p["primary"]))
+        return self.card([
+            self.text(self.t("food_this_week"), 14, bold=True),
+            build_vertical_bar_chart(
+                bars, self.p, scale=self.data_mgr.ui_scale, cur="",
+                ref_line=(target, self.t("food_target_line", kcal=_num(target)), CARBS_HUE) if target else None,
+                height=170, blank_zero=True,
+            ),
+        ])
+
+    def today_wide(self, planned: Optional[ft.Control]) -> ft.Control:
+        header = ft.Row(
+            [ft.Container(self.day_bar(), width=self.size(440)), self.toolbar()],
+            spacing=12, vertical_alignment=ft.CrossAxisAlignment.CENTER,
+        )
+        if self.store.is_skipped(self.store.day) and not self.store.entries(self.store.day):
+            body = [header, self.skipped_card(), *([planned] if planned else [])]
+            return self.scroller(body)
+        simple = self.store.data["protein_first"] and self.store.data["targets"]["kcal"]
+        dash: List[ft.Control] = [ft.Container(self.summary_wide(), expand=not simple)]
+        if self.store.data["water_on"]:
+            dash.append(ft.Container(self.water_card(), width=self.size(330)))
+        if simple:  # the gauges are narrow: the week so far fills the rest of the row
+            dash.append(ft.Container(self.week_so_far(), expand=True))
+        first, second = ([self.meal_card(m) for m in group] for group in (("breakfast", "dinner"), ("lunch", "snack")))
+        meals = ft.Row(
+            [ft.Column(first, spacing=10, expand=True, horizontal_alignment=ft.CrossAxisAlignment.STRETCH),
+             ft.Column(second, spacing=10, expand=True, horizontal_alignment=ft.CrossAxisAlignment.STRETCH)],
+            spacing=12, vertical_alignment=ft.CrossAxisAlignment.START,
+        )
+        return self.scroller([
+            header,
+            ft.Row(dash, spacing=12, vertical_alignment=ft.CrossAxisAlignment.STRETCH, intrinsic_height=True),
+            *([planned] if planned else []),
+            meals,
+        ])
+
     def today(self) -> ft.Control:
         planned = self.planned_card()
         if self.store.day > date.today().isoformat():  # nothing can be logged ahead, only looked at
@@ -1030,19 +1149,14 @@ class _Screen:
             if self.mobile:
                 return self.scroller(ahead)
             return ft.Column([ft.Container(c, width=self.size(420)) for c in ahead], spacing=10, expand=True)
-        top = [self.summary(), *([planned] if planned else []), self.actions()]
+        if not self.mobile:
+            return self.today_wide(planned)
+        if self.store.is_skipped(self.store.day) and not self.store.entries(self.store.day):
+            return self.scroller([self.day_bar(), self.skipped_card(), *([planned] if planned else []), ft.Container(height=80)])
+        top = [self.summary(), *([planned] if planned else []), self.actions(), *([self.skip_button()] if self.can_skip() else [])]
         meals = [self.meal_card(m) for m in MEALS]
         water = [self.water_card()] if self.store.data["water_on"] else []
-        if self.mobile:
-            return self.scroller([self.day_bar(), *top, *meals, *water, ft.Container(height=80)])
-        columns = ft.Row(
-            [
-                ft.Container(self.scroller(top + water), width=self.size(420)),
-                ft.Container(self.scroller(meals), expand=True),
-            ],
-            spacing=12, expand=True, vertical_alignment=ft.CrossAxisAlignment.STRETCH,
-        )
-        return ft.Column([ft.Container(self.day_bar(), width=self.size(420)), columns], spacing=6, expand=True)
+        return self.scroller([self.day_bar(), *top, *meals, *water, ft.Container(height=80)])
 
     def scroller(self, controls: List[ft.Control]) -> ft.Column:
         return ft.Column(controls, spacing=10, scroll=ft.ScrollMode.AUTO, expand=True, horizontal_alignment=ft.CrossAxisAlignment.STRETCH)
@@ -1270,6 +1384,8 @@ class _Screen:
 
     def library(self) -> ft.Control:
         recipes = {f"r:{r['id']}": r for r in self.store.data["recipes"]}
+        if not self.mobile:
+            return self.library_wide(recipes)
         controls: List[ft.Control] = [
             self.new_bar() if self.mobile else ft.Row(
                 [self.button(self.t("food_new_food"), lambda e: self.edit_food(), filled=True, icon=ft.Icons.ADD),
@@ -1285,6 +1401,27 @@ class _Screen:
             *self.meal_list(),
         ]
         return self.scroller(controls)
+
+    def library_wide(self, recipes: Dict[str, Dict[str, Any]]) -> ft.Control:
+        """PC: the buttons on top, recipes and meal prep on one side, foods and meals on the other."""
+        bar = ft.Row(
+            [self.button(self.t("food_new_food"), lambda e: self.edit_food(), filled=True, icon=ft.Icons.ADD),
+             self.button(self.t("food_new_recipe"), lambda e: self.edit_recipe(), icon=ft.Icons.MENU_BOOK_OUTLINED)],
+            wrap=True, spacing=8, run_spacing=8,
+        )
+        left = [
+            *self.batch_list(),
+            self.section(self.t("food_my_recipes"), [self.food_row(f, recipes[f["key"]]) for f in self.store.recipe_foods()],
+                         self.t("food_no_recipes")),
+        ]
+        right = [
+            self.section(self.t("food_my_foods"), [self.food_row(f) for f in self.store.own_foods()], self.t("food_no_foods")),
+            *self.meal_list(),
+        ]
+        column = lambda items, share: ft.Column(
+            items, spacing=10, expand=share, horizontal_alignment=ft.CrossAxisAlignment.STRETCH)
+        return self.scroller([
+            bar, ft.Row([column(left, 3), column(right, 2)], spacing=12, vertical_alignment=ft.CrossAxisAlignment.START)])
 
     def meal_list(self) -> List[ft.Control]:
         rows: List[ft.Control] = []
@@ -1340,7 +1477,7 @@ class _Screen:
             ))
         return self.card(controls)
 
-    def overview(self, stats: Dict[str, Any]) -> List[ft.Control]:
+    def overview(self, stats: Dict[str, Any], per_row: int = 2) -> List[ft.Control]:
         t, targets, days = self.t, self.store.data["targets"], self.store.period
         average, logged = stats["average"], stats["logged"]
         of = lambda n: t("food_st_of", n=n, m=logged)
@@ -1353,7 +1490,10 @@ class _Screen:
                                    t("food_st_protein_hit", n=stats["protein_hits"], m=logged) if stats["protein_hits"] is not None else ""))
         if stats["on_target"] is not None:
             tiles.append(self.tile(t("food_st_on_target"), of(stats["on_target"]), t("food_st_within")))
-        tiles.append(self.tile(t("food_st_streak"), str(stats["streak"]), t("food_st_streak_note", n=logged, m=days)))
+        note = t("food_st_streak_note", n=logged, m=days)
+        if stats["skipped"]:
+            note += " · " + t("food_st_skipped", n=stats["skipped"])
+        tiles.append(self.tile(t("food_st_streak"), str(stats["streak"]), note))
         if stats["water"] is not None and self.store.data["water_on"]:
             tiles.append(self.tile(t("food_water"), f"{_num(round(stats['water']))} ml",
                                    t("food_st_water_hit", n=stats["water_hits"]) if stats["water_hits"] is not None else ""))
@@ -1361,10 +1501,9 @@ class _Screen:
             tiles.append(self.tile(t("food_st_weekend"), f"{_num(round(stats['weekend']))} kcal",
                                    t("food_st_weekdays", kcal=_num(round(stats["weekdays"])))))
         rows = []
-        for i in range(0, len(tiles), 2):
-            pair = tiles[i:i + 2]
-            if len(pair) == 1:
-                pair.append(ft.Container(expand=True))
+        for i in range(0, len(tiles), per_row):
+            pair = tiles[i:i + per_row]
+            pair += [ft.Container(expand=True) for _ in range(per_row - len(pair))]
             rows.append(ft.Row(pair, spacing=8, intrinsic_height=True, vertical_alignment=ft.CrossAxisAlignment.STRETCH))
         return rows
 
@@ -1580,12 +1719,14 @@ class _Screen:
         calories = self.calories_card()
         if self.mobile:  # the week chart first; the period buttons sit above what they change
             return self.scroller([calories, self.period_picker(), *overview, *breakdowns, ft.Container(height=80)])
-        return self.two_columns([*overview, *breakdowns], [calories])
+        if stats["logged"]:  # PC: the figures and the week chart in the wider column, the breakdowns beside them
+            overview = [*self.overview(stats, 3), self.muted(self.t("food_st_note"), 10.5)]
+        return self.two_columns([*overview, calories], breakdowns, ratio=(3, 2))
 
-    def two_columns(self, left: List[ft.Control], right: List[ft.Control]) -> ft.Control:
+    def two_columns(self, left: List[ft.Control], right: List[ft.Control], ratio: tuple = (1, 1)) -> ft.Control:
         """PC layout: the period buttons stay above both columns, so the boxes under them start level."""
         columns = ft.Row(
-            [ft.Container(self.scroller(left), expand=True), ft.Container(self.scroller(right), expand=True)],
+            [ft.Container(self.scroller(left), expand=ratio[0]), ft.Container(self.scroller(right), expand=ratio[1])],
             spacing=12, expand=True, vertical_alignment=ft.CrossAxisAlignment.STRETCH,
         )
         return ft.Column([self.period_picker(), columns], spacing=10, expand=True, horizontal_alignment=ft.CrossAxisAlignment.STRETCH)
@@ -1594,7 +1735,12 @@ class _Screen:
         weights, plan, bmi_box = self.weight_card(), self.plan_card(), self.bmi_card()
         if self.mobile:
             return self.scroller([self.period_picker(), weights, plan, bmi_box, ft.Container(height=80)])
-        return self.two_columns([weights, plan], [bmi_box])
+        # PC: weight, the body figures and the plan side by side, so nothing is further down than it needs to be
+        columns = ft.Row(
+            [ft.Container(self.scroller([c]), expand=True) for c in (weights, bmi_box, plan)],
+            spacing=12, expand=True, vertical_alignment=ft.CrossAxisAlignment.STRETCH,
+        )
+        return ft.Column([self.period_picker(), columns], spacing=10, expand=True, horizontal_alignment=ft.CrossAxisAlignment.STRETCH)
 
     def weight_progress(self) -> List[ft.Control]:
         """Change over the period and, with a goal, when the recent pace would reach it."""

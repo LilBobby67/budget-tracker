@@ -1,6 +1,6 @@
 # Continuing work on another PC
 
-State as of 2026-12-12: `main` is the working branch and v2.9.1 is the latest tag. Older `feature/*`,
+State as of 2026-12-12: `main` is the working branch and v2.10.0 is the latest tag. Older `feature/*`,
 `fix/*` and `ui/*` branches are finished work.
 
 ## Setup
@@ -35,6 +35,11 @@ Ideas not built yet are in [IDEAS.md](IDEAS.md).
   Ticky wordmark in the top bars (`wordmark_on_dark.png` / `wordmark_on_light.png`, picked by the theme's text
   colour through `ui_kit.wordmark`) and the daily card change below. None of it has been tried on a real phone
   except the installer, which was tried with a test build.
+- **v2.10.0** redesigns the PC Food tabs (layout only; the phone layout is unchanged) and adds "Skip the whole day"
+  on both apps. A skipped day is stored in `nutrition.json` as `skipped` (list of dates, merged as a set in
+  `sync_merge`). It is left out of averages, on-target and protein counts, the week bank and the dinner reminder,
+  and keeps the streak going without adding to it; logging food on the day takes the mark off. In the simple PC
+  view (calories only) the gauges are compact with a "This week" chart beside them.
 - **v2.9.1** adds a hairline between days in the transaction list ("Other expenses", only when sorted by date;
   `ui_kit.day_gap` / `day_changes`, 2 px at 55 % of the muted colour, chosen by the owner in the demos).
 - **Daily card:** once an everyday purchase dated today exists (bills do not count), the card's big number is
