@@ -7489,7 +7489,8 @@ def main(page: ft.Page):
                     ft.Row([ft.Dropdown(expand=True, label=t("settings_lbl_lang"), value=data_mgr.language, options=[ft.DropdownOption(key=code, text=label) for code, label in LANGUAGE_LABELS.items()], on_select=on_lang)]),
                 ], t("settings_sec_language"))]),
                 "food": (t("food_section"), lambda: [panel(
-                    [build_food_settings(food, t, refresh_settings_in_place, p)], t("food_section"))]),
+                    [build_food_settings(food, t, refresh_settings_in_place, p, page=page, lang=data_mgr.language,
+                                         on_time=lambda: reminders.sync(page, data_mgr, t))], t("food_section"))]),
                 "look": (t("settings_cat_look"), lambda: [scale_card, panel([ft.ResponsiveRow(swatch_tiles, spacing=8, run_spacing=8)], t("settings_sec_theme"))]),
                 "reminders": (t("rem_title"), lambda: [panel([reminders.build_reminder_section(page, data_mgr, t, mobile=True, p=p)])]),
                 "users": (t("users_section"), lambda: [panel([users_ui.build_users_section(page, p, t, mobile=True)])]),

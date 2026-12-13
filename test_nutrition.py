@@ -151,7 +151,7 @@ def test_statistics_cover_finished_days(tmp_path):
 
     assert stats["logged"] == 2  # today is not over, 40 days ago is outside the period
     assert stats["average"]["kcal"] == 1500
-    assert (stats["on_target"], stats["protein_hits"], stats["streak"]) == (1, 1, 3)
+    assert (stats["on_target"], stats["protein_hits"]) == (1, 1)
     assert stats["meals"]["lunch"] == 1.0
     assert stats["top"] == [("Meal", 2, 3000.0)]
 
@@ -406,9 +406,9 @@ def test_food_settings_choose_what_today_shows(tmp_path):
     seen = lambda kind: [c for c in walk([screen.today()]) if isinstance(c, kind)]
     has = lambda key: any(getattr(c, "value", "") == key for c in seen(ft.Text))
 
-    assert [s.disabled for s in switches()] == [False, True, True, True]  # the section is off
+    assert [s.disabled for s in switches()] == [False, True, True, True, True]  # the section is off
     turn(0, True)
-    assert [s.disabled for s in switches()] == [False, False, True, False]  # protein is a part of the simple view
+    assert [s.disabled for s in switches()] == [False, False, True, False, False]  # protein is a part of the simple view
     assert seen(ft.ProgressRing) == [] and has("food_water")
 
     turn(1, True)
@@ -543,19 +543,17 @@ def test_a_skipped_day_is_left_out_without_breaking_anything(tmp_path):
     stats = food.stats(30)
     assert stats["logged"] == 2 and stats["skipped"] == 1
     assert round(stats["average"]["kcal"]) == 2000  # the skipped day is not a zero
-    assert stats["streak"] == 2  # it keeps the run going without adding to it
     assert food.week_bank(TODAY) == 0  # 200 saved, 200 over; the skipped day counts for nothing
     food.skip_day(day(1), True)  # a day with food that is also marked: the food still counts
     assert food.stats(30)["logged"] == 2 and food.stats(30)["skipped"] == 1
 
 
-def test_skipping_today_keeps_the_streak_and_stops_the_dinner_reminder(tmp_path):
+def test_skipping_today_stops_the_dinner_reminder(tmp_path):
     food = Nutrition(str(tmp_path))
     food.set_enabled(True)
     food.set_reminders(dinner_on=True)
     food.quick_add(YESTERDAY, "lunch", "x", 1800)
     food.skip_day(TODAY)
-    assert food.stats(30)["streak"] == 1
     assert food.stats(30)["logged"] == 1
     now = datetime.combine(date.today(), datetime.min.time())
     assert [w.date() for w, k in food.reminder_times(now) if k == "dinner"].count(date.today()) == 0
@@ -573,3 +571,133 @@ def test_skipped_days_merge_between_devices():
     mine["skipped"], other["skipped"] = ["2026-03-01"], ["2026-03-02"]
     merged = sync_merge.merge_food(base, mine, other, True)
     assert sorted(merged["skipped"]) == ["2026-03-01", "2026-03-02"]
+
+
+def day_back(n):
+    return (date.today() - timedelta(days=n)).isoformat()
+
+
+def dieting(tmp_path):
+    food = Nutrition(str(tmp_path))
+    food.set_height(180)
+    food.set_body(sex="male", birth_year=date.today().year - 32, activity="light")
+    food.set_weight(TODAY, 82)
+    food.set_goal(weight=76)
+    food.set_settings({"kcal": 2000, "protein": 130, "carbs": 200, "fat": 70}, False)
+    return food
+
+
+def test_a_low_week_suggests_a_little_more_food_and_can_be_skipped(tmp_path):
+    food = dieting(tmp_path)
+    for n in range(3):
+        food.set_mood(day_back(n), 2)
+    assert food.mood_advice() is None  # too few days to say anything
+    food.set_mood(day_back(3), 1)
+    assert food.mood_advice() == {"kind": "raise", "kcal": 2150}
+    food.use_mood_advice(2150)
+    assert food.data["targets"]["kcal"] == 2150 and food.data["targets"]["carbs"] == 238
+    assert food.mood_advice() is None
+    later = date.today() + timedelta(days=15)
+    assert food.data["mood_hide_until"] < later.isoformat()
+
+
+def test_wellbeing_advice_follows_the_cause_and_never_cuts(tmp_path):
+    food = dieting(tmp_path)
+    for n in range(4):
+        food.set_mood(day_back(n), 2)
+        food.toggle_mood_tag(day_back(n), "sleep")
+    assert food.mood_advice() == {"kind": "rest"}
+    for n in range(4, 21):
+        food.set_mood(day_back(n), 1)
+    assert food.mood_advice() == {"kind": "doctor"}
+    food.set_settings({"kcal": 2600}, False)  # not dieting
+    assert food.mood_advice() is None
+
+
+def test_wellbeing_ratings_are_averaged_cleared_and_merged(tmp_path):
+    import sync_merge
+    food = Nutrition(str(tmp_path))
+    food.set_mood(TODAY, 4)
+    food.set_mood(day_back(1), 2)
+    food.quick_add(TODAY, "lunch", "x", 2000)
+    food.quick_add(day_back(1), "lunch", "y", 1500)
+    assert [len(food.mood_series(s)) for s in ("week", "month", "year")] == [7, 5, 12]
+    assert food.mood_series("month")[-1][2] == 3
+    assert food.mood_calories(date.today() - timedelta(days=6), date.today()) == (1500, 2000)
+    food.close_mood_question(TODAY)
+    food.toggle_mood_tag(TODAY, "tired")
+    food.set_mood(TODAY, 5)  # changed later: the Today tab does not ask again
+    assert food.mood(TODAY) == {"score": 5, "tags": ["tired"], "answered": True}
+    food.set_mood(TODAY, 4)
+    food.set_mood(TODAY, 4)  # the same face again takes the rating away
+    assert food.mood(TODAY) == {}
+    mine, other = nd.default_data(), nd.default_data()
+    mine["mood"], other["mood"] = {"2026-03-01": {"score": 2, "tags": []}}, {"2026-03-02": {"score": 5, "tags": []}}
+    assert sorted(sync_merge.merge_food(nd.default_data(), mine, other, True)["mood"]) == ["2026-03-01", "2026-03-02"]
+
+
+def test_a_diet_break_eats_at_maintenance_and_then_puts_the_diet_back(tmp_path):
+    food = dieting(tmp_path)
+    maintain = food.break_kcal()
+    assert maintain > 2000
+    food.start_break(2)
+    assert food.data["targets"]["kcal"] == maintain and food.data["targets"]["protein"] == 130
+    assert food.break_days_left() == 14 and food.break_kcal() is None
+    assert not food.finish_break(date.today() + timedelta(days=13))
+    assert Nutrition(str(tmp_path)).break_days_left() == 14  # kept across restarts
+    assert food.finish_break(date.today() + timedelta(days=14))
+    assert food.data["targets"] == {**food.data["targets"], "kcal": 2000, "carbs": 200}
+    assert food.data["diet_break"] == {} and food.data["diet_break_ended"]
+
+
+def test_ending_a_break_early_or_choosing_new_targets(tmp_path):
+    food = dieting(tmp_path)
+    food.start_break(1)
+    food.set_settings(food.data["targets"], True)  # only the view choice changed: the break goes on
+    assert food.break_days_left() == 7
+    food.end_break()
+    assert food.data["targets"]["kcal"] == 2000 and food.break_days_left() == 0
+    food.start_break(1)
+    food.set_settings({"kcal": 1900}, False)  # a new target ends the break and stays
+    assert food.break_days_left() == 0 and food.data["targets"]["kcal"] == 1900
+
+
+def test_the_wellbeing_reminder_is_on_by_default_and_quiet_once_the_day_is_rated(tmp_path):
+    food = Nutrition(str(tmp_path))
+    food.set_enabled(True)
+    now = datetime.combine(date.today(), datetime.min.time())
+    due = [w for w, k in food.reminder_times(now, days=1) if k == "mood"]
+    assert [(w.hour, w.minute) for w in due] == [(20, 0)]
+    food.set_mood(TODAY, 4)
+    assert not [k for _, k in food.reminder_times(now, days=1) if k == "mood"]
+    food.set_reminders(mood_on=False)
+    assert not [k for _, k in food.reminder_times(now) if k == "mood"]
+
+
+def test_days_of_a_break_are_judged_by_the_breaks_target(tmp_path):
+    food = dieting(tmp_path)
+    start = date.today() - timedelta(days=10)
+    food.start_break(1, start)
+    kcal = food.data["targets"]["kcal"]
+    during, after = day_back(8), day_back(1)
+    food.quick_add(during, "lunch", "x", kcal)
+    food.quick_add(after, "lunch", "y", 2000)
+    assert food.stats(30)["on_target"] == 2  # already while the break is being closed
+    assert food.finish_break()
+    assert food.targets_on(during)["kcal"] == kcal and food.targets_on(after)["kcal"] == 2000
+    assert food.stats(30)["on_target"] == 2
+    assert food.week_bank(day_back(4)) == 0
+
+
+def test_the_wellbeing_reminder_time_is_chosen_in_settings(tmp_path, monkeypatch):
+    monkeypatch.setattr(ft.Text, "update", lambda self: None)  # there is no real page
+    food = Nutrition(str(tmp_path))
+    food.set_enabled(True)
+    page, planned = fake_page(), []
+    colours = dict.fromkeys(("primary_text", "text", "muted", "surface_alt", "border", "primary"), "#000000")
+    view = nutrition_ui.build_food_settings(
+        food, lambda k, **kw: k, lambda: None, colours, page=page, on_time=lambda: planned.append(True))
+    next(c for c in walk([view]) if isinstance(c, ft.Container) and c.on_click).on_click(None)
+    picker = page.dialogs[-1]
+    picker.on_change(type("E", (), {"control": type("C", (), {"value": datetime(2026, 1, 1, 21, 30).time()})()})())
+    assert Nutrition(str(tmp_path)).data["reminders"]["mood_at"] == "21:30" and planned

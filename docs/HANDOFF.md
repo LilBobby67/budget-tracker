@@ -1,6 +1,6 @@
 # Continuing work on another PC
 
-State as of 2026-12-13: `main` is the working branch and v2.11.0 is the latest tag. Older `feature/*`,
+State as of 2026-12-13: `main` is the working branch and v2.12.0 is the latest tag. Older `feature/*`,
 `fix/*` and `ui/*` branches are finished work.
 
 ## Setup
@@ -35,6 +35,14 @@ Ideas not built yet are in [IDEAS.md](IDEAS.md).
   Ticky wordmark in the top bars (`wordmark_on_dark.png` / `wordmark_on_light.png`, picked by the theme's text
   colour through `ui_kit.wordmark`) and the daily card change below. None of it has been tried on a real phone
   except the installer, which was tried with a test build.
+- **v2.12.0** adds wellbeing ratings and diet breaks to Food, on both apps. A day is rated 1-5 with optional tags
+  (`mood` in `nutrition.json`); the Today tab asks until "Done" is tapped, and the Body tab holds the rating and a
+  week / month / year chart. A low week while dieting brings a suggestion (`Nutrition.mood_advice`: more food, a
+  diet break, rest, or a doctor; never less food). Its thresholds are our own choice, not from research. A diet
+  break (`diet_break`, finished ones in `breaks`) eats at maintenance for 1 or 2 weeks and then restores the diet
+  targets; `targets_on(day)` gives the target that counted on a day. A wellbeing reminder (20:00 by default, on
+  when Food is on) has its switch and time in Settings > Food. The food logging streak is gone: that box now shows
+  days logged. Not tried on a real phone, including the notification; the phone layout was only seen in the demo.
 - **v2.11.0** counts the days of the period that went over the daily spendable (`over_days` / `days_over` in
   `calculate_daily_budget`, bills and recurring payments left out), shows the count on the daily card and marks
   those days orange in the spending calendar on both apps. The phone gets that calendar too: an icon beside search

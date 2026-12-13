@@ -5773,7 +5773,7 @@ def main(page: ft.Page):
             ]
 
         def food_page() -> List[ft.Control]:
-            return [panel([build_food_settings(food, t, _reopen_settings, p, fsz)], t("food_section"))]
+            return [panel([build_food_settings(food, t, _reopen_settings, p, fsz, page=page, lang=data_mgr.language)], t("food_section"))]
 
         def look_page() -> List[ft.Control]:
             return [

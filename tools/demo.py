@@ -189,6 +189,15 @@ if len(_food.data["log"]) < 5:
             _food.log_food(_day, _meal, _basic[_key], round(_grams * (1.2 + 0.1 * (_ago % 3))))
         _food.add_water(_day, 1500 + 250 * (_ago % 4))
 
+# wellbeing ratings: a good few months, then a low week of hunger, so the suggestion shows
+if not _food.data["mood"]:
+    for _ago in range(300, -1, -1):
+        _day = (date.today() - timedelta(days=_ago)).isoformat()
+        _low = _ago < 7
+        _food.set_mood(_day, (1, 2, 2, 3, 2)[_ago % 5] if _low else (4, 3, 4, 5, 3, 4, 2)[(_ago + _ago // 30) % 7])
+        if _low:
+            _food.toggle_mood_tag(_day, "hungry")
+
 # a grocery shop to link a recipe's cost into, and a task with subtasks
 _m = bdm.BudgetDataManager(base_dir=data)
 if not any(e.get("description") == "Weekly grocery shop" for e in _m.entries):

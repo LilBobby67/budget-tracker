@@ -15,10 +15,10 @@ import flet.canvas as cv
 from budget_data_manager import contrast_text_for_bg, parse_amount
 from charts import build_vertical_bar_chart, make_responsive_canvas, with_alpha
 from nutrition_data import (
-    ACTIVITY, ADULT_AGE, FLOOR, MAX_PORTIONS, MEALS, PACES, Nutrition, bmi, bmi_body_fat, bmi_category, healthy_weights, meal_for_hour, recipe_per100,
+    ACTIVITY, ADULT_AGE, BREAK_WEEKS, FLOOR, MAX_PORTIONS, MEALS, MOOD_TAGS, PACES, Nutrition, bmi, bmi_body_fat, bmi_category, healthy_weights, meal_for_hour, recipe_per100,
     recipe_totals, scaled, tape_body_fat, waist_category, eating_out,
 )
-from translations import SHORT_WEEKDAYS, format_short_date
+from translations import SHORT_MONTHS, SHORT_WEEKDAYS, format_short_date
 from ui_kit import ink, TimeField, heading, titled
 
 VIEWS = ("today", "library", "progress", "body")
@@ -26,6 +26,11 @@ PROTEIN_HUE, CARBS_HUE, FAT_HUE, WATER_HUE = "#10B981", "#F59E0B", "#EC4899", "#
 _HUES = {"protein": PROTEIN_HUE, "carbs": CARBS_HUE, "fat": FAT_HUE}
 
 
+MOODS = (  # rating 1 to 5: face and colour
+    (ft.Icons.SENTIMENT_VERY_DISSATISFIED, "#EF4444"), (ft.Icons.SENTIMENT_DISSATISFIED, "#F97316"),
+    (ft.Icons.SENTIMENT_NEUTRAL, "#EAB308"), (ft.Icons.SENTIMENT_SATISFIED, "#84CC16"),
+    (ft.Icons.SENTIMENT_VERY_SATISFIED, "#10B981"),
+)
 BMI_HUES = {"under": "#0EA5E9", "normal": "#10B981", "over": "#F59E0B", "obese": "#EF4444"}
 WAIST_HUES = {"low": "#0EA5E9", "healthy": "#10B981", "raised": "#F59E0B", "high": "#EF4444"}
 
@@ -727,7 +732,7 @@ class _Screen:
         )
 
     def rings(self, eaten: Dict[str, float]) -> ft.Control:
-        targets = self.store.data["targets"]
+        targets = self.store.targets_on(self.store.day)
         protein = "protein" in self.store.shown_macros()
         points = 150 if protein else 190
         target = targets["kcal"]
@@ -747,7 +752,7 @@ class _Screen:
         return ft.Row(gauges, alignment=ft.MainAxisAlignment.SPACE_EVENLY, vertical_alignment=ft.CrossAxisAlignment.START)
 
     def summary(self) -> ft.Control:
-        targets = self.store.data["targets"]
+        targets = self.store.targets_on(self.store.day)
         eaten = self.store.totals(self.store.day)
         target = targets["kcal"]
         controls: List[ft.Control] = []
@@ -909,7 +914,8 @@ class _Screen:
 
         dinner_on = ft.Checkbox(label=self.t("food_rem_dinner"), value=settings["dinner_on"])
         weigh_on = ft.Checkbox(label=self.t("food_rem_weigh"), value=settings["weigh_on"])
-        dinner_at, weigh_at = clock("dinner"), clock("weigh")
+        mood_on = ft.Checkbox(label=self.t("food_mood_reminder"), value=settings["mood_on"])
+        dinner_at, weigh_at, mood_at = clock("dinner"), clock("weigh"), clock("mood")
         names = SHORT_WEEKDAYS.get(self.data_mgr.language, SHORT_WEEKDAYS["en"])
         weigh_day = ft.Dropdown(
             label=self.t("food_day"), value=settings["weigh_day"],
@@ -921,12 +927,14 @@ class _Screen:
             self.store.set_reminders(
                 dinner_on=bool(dinner_on.value), dinner_at=dinner_at.value,
                 weigh_on=bool(weigh_on.value), weigh_at=weigh_at.value, weigh_day=weigh_day.value or "0",
+                mood_on=bool(mood_on.value), mood_at=mood_at.value,
             )
             self.close()
 
         self.dialog(
             ft.Icons.NOTIFICATIONS_NONE_ROUNDED, self.t("food_reminders"),
             [dinner_on, dinner_at.control, ft.Divider(height=8), weigh_on, weigh_day, weigh_at.control,
+             ft.Divider(height=8), mood_on, mood_at.control,
              self.muted(self.t("food_rem_note_phone" if self.mobile else "food_rem_note_pc"), 10.5)],
             self.t("food_save"), save,
         )
@@ -1074,7 +1082,7 @@ class _Screen:
             count, points = (2, 150) if "protein" in self.store.shown_macros() else (1, 190)
             card.width = self.size(count * points) + (count - 1) * 56 + 56
             return card
-        targets, eaten = self.store.data["targets"], self.store.totals(self.store.day)
+        targets, eaten = self.store.targets_on(self.store.day), self.store.totals(self.store.day)
         target = targets["kcal"]
         left = target - eaten["kcal"]
         hue = self.p["danger"] if left < 0 else self.p["primary"]
@@ -1105,7 +1113,8 @@ class _Screen:
         for i, name in enumerate(SHORT_WEEKDAYS.get(lang, SHORT_WEEKDAYS["en"])):
             day = monday + timedelta(days=i)
             kcal = self.store.totals(day.isoformat())["kcal"]
-            bars.append((f"{name} {day.day}", kcal, self.p["danger"] if target and kcal > target else self.p["primary"]))
+            limit = self.store.targets_on(day.isoformat())["kcal"]
+            bars.append((f"{name} {day.day}", kcal, self.p["danger"] if limit and kcal > limit else self.p["primary"]))
         return self.card([
             self.text(self.t("food_this_week"), 14, bold=True),
             build_vertical_bar_chart(
@@ -1115,13 +1124,215 @@ class _Screen:
             ),
         ])
 
+    def mood_card(self, stacked: bool = False, asking: bool = False) -> ft.Control:
+        """How today felt: five faces, then what was behind it. ``stacked`` for a narrow column."""
+        stacked = stacked or self.mobile
+        day = date.today().isoformat()
+        mood = self.store.mood(day)
+        score = mood.get("score", 0)
+
+        def rate(value: int):
+            def handler(e):
+                self.store.set_mood(day, value)
+                self.on_changed()
+            return handler
+
+        def tag(name: str):
+            def handler(e):
+                self.store.toggle_mood_tag(day, name)
+                self.on_changed()
+            return handler
+
+        faces = []
+        for value, (icon, hue) in enumerate(MOODS, start=1):
+            on = value == score
+            faces.append(ft.Container(
+                content=ft.Icon(icon, size=self.size(30), color=ink(hue) if on or not score else self.p["muted"]),
+                bgcolor=with_alpha(hue, 0.18) if on else None,
+                border=ft.Border.all(1.5, hue if on else "transparent"),
+                border_radius=10, padding=6, ink=True, on_click=rate(value), tooltip=self.t(f"mood_{value}"),
+            ))
+        row = ft.Row(faces, alignment=ft.MainAxisAlignment.SPACE_BETWEEN if self.mobile else ft.MainAxisAlignment.START, spacing=10,
+                     tight=not stacked)
+        title = self.text(self.t("mood_today"), 14, bold=True)
+        parts: List[ft.Control] = [row]
+        if score:
+            chips = []
+            for name in MOOD_TAGS:
+                on = name in mood.get("tags", [])
+                chips.append(ft.Container(
+                    content=self.text(self.t(f"mood_tag_{name}"), 12, bold=on),
+                    bgcolor=with_alpha(self.p["primary"], 0.18) if on else None,
+                    border=ft.Border.all(1, self.p["primary"] if on else self.p["border"]),
+                    border_radius=14, padding=ft.Padding(12, 5, 12, 5), ink=True, on_click=tag(name),
+                ))
+            parts.append(ft.Row(chips, wrap=stacked, tight=not stacked, spacing=8, run_spacing=8))
+        if score and asking:
+            def done(e):  # the card leaves the Today tab: say where it went
+                self.store.close_mood_question(day)
+                self.page.show_dialog(ft.SnackBar(content=ft.Text(self.t("mood_saved"))))
+                self.on_changed()
+
+            button = self.button(self.t("mood_done"), done, filled=True, icon=ft.Icons.CHECK)
+            parts.append(ft.Row([button], alignment=ft.MainAxisAlignment.END, tight=not stacked))
+        if stacked:
+            return self.card([title, *parts])
+        return self.card([ft.Row([title, *parts], spacing=20, wrap=True, run_spacing=8,
+                                 vertical_alignment=ft.CrossAxisAlignment.CENTER)])
+
+    def mood_question(self) -> List[ft.Control]:
+        """The Today tab asks once a day; once answered and closed, the rating lives on the Body tab."""
+        today = date.today().isoformat()
+        return [] if self.store.day != today or self.store.mood(today).get("answered") else [self.mood_card(asking=True)]
+
+    def advice_card(self) -> Optional[ft.Control]:
+        """The suggestion from the last week's ratings, shown on today only; it can always be skipped."""
+        if self.store.day != date.today().isoformat():
+            return None
+        advice = self.store.mood_advice()
+        if not advice:
+            return None
+        kind, kcal = advice["kind"], advice.get("kcal")
+
+        def use(e) -> None:
+            self.store.use_mood_advice(kcal)
+            self.page.show_dialog(ft.SnackBar(content=ft.Text(self.t("food_targets_set", kcal=_num(kcal)))))
+            self.on_changed()
+
+        def skip(e) -> None:
+            self.store.hide_mood_advice()
+            self.on_changed()
+
+        if kind == "break":
+            buttons = self.break_buttons()
+        else:
+            buttons = [self.button(self.t("mood_use"), use, filled=True, icon=ft.Icons.CHECK)] if kcal else []
+        buttons.append(self.button(self.t("mood_skip" if kcal else "mood_ok"), skip))
+        card = self.card([
+            ft.Row([ft.Icon(ft.Icons.FAVORITE_OUTLINE_ROUNDED, size=self.size(20), color=self.p["primary_text"]),
+                    self.text(self.t("mood_advice_title"), 14, bold=True, expand=True)], spacing=8),
+            self.text(self.t(f"mood_advice_{kind}", kcal=_num(kcal or 0)), 12.5),
+            self.muted(self.t("mood_advice_note"), 10.5),
+            ft.Row(buttons, spacing=8, wrap=True, run_spacing=8),
+        ])
+        card.border = ft.Border.all(1.5, self.p["primary"])
+        return card
+
+    def break_buttons(self) -> List[ft.Control]:
+        """One button for each length of diet break."""
+        def start(weeks: int):
+            def handler(e):
+                self.store.start_break(weeks)
+                self.page.show_dialog(ft.SnackBar(content=ft.Text(
+                    self.t("food_targets_set", kcal=_num(self.store.data["targets"]["kcal"])))))
+                self.on_changed()
+            return handler
+
+        return [self.button(self.t(f"break_weeks_{n}"), start(n), filled=True, icon=ft.Icons.PAUSE) for n in BREAK_WEEKS]
+
+    def break_status(self) -> Optional[ft.Control]:
+        """The break that is on: how long it lasts, what comes after, and a way out."""
+        left = self.store.break_days_left()
+        if not left:
+            return None
+        state = self.store.data["diet_break"]
+        until = format_short_date(self.data_mgr.language, date.fromisoformat(state["until"]))
+
+        def end(e) -> None:
+            self.store.end_break()
+            self.page.show_dialog(ft.SnackBar(content=ft.Text(
+                self.t("food_targets_set", kcal=_num(self.store.data["targets"]["kcal"])))))
+            self.on_changed()
+
+        card = self.card([
+            ft.Row([ft.Icon(ft.Icons.PAUSE_CIRCLE_OUTLINE_ROUNDED, size=self.size(20), color=self.p["primary_text"]),
+                    self.text(self.t("break_on", days=left), 14, bold=True, expand=True)], spacing=8),
+            self.text(self.t("break_until", date=until, kcal=_num(state["before"]["kcal"])), 12.5),
+            ft.Row([self.button(self.t("break_end"), end, icon=ft.Icons.PLAY_ARROW_ROUNDED)]),
+        ])
+        card.border = ft.Border.all(1.5, self.p["primary"])
+        return card
+
+    def break_card(self) -> Optional[ft.Control]:
+        """Body tab: the running break, or the offer of one while dieting."""
+        running = self.break_status()
+        if running:
+            return running
+        kcal = self.store.break_kcal()
+        if kcal is None:
+            return None
+        return self.card([
+            self.text(self.t("break_title"), 14, bold=True),
+            self.text(self.t("break_offer", kcal=_num(kcal)), 12.5),
+            self.muted(self.t("break_note"), 10.5),
+            ft.Row(self.break_buttons(), spacing=8, wrap=True, run_spacing=8),
+        ])
+
+    def mood_history(self) -> ft.Control:
+        """Progress: average rating over a week (days), a month (weeks) or a year (months)."""
+        span, lang = self.store.mood_span, self.data_mgr.language
+
+        def pick(name: str):
+            def handler(e):
+                self.store.mood_span = name
+                self.on_changed()
+            return handler
+
+        picker = ft.Row(
+            [self.button(self.t(f"mood_span_{n}"), pick(n), filled=n == span) for n in ("week", "month", "year")],
+            spacing=8, wrap=True, run_spacing=8,
+        )
+        series = self.store.mood_series(span)
+        controls: List[ft.Control] = [self.text(self.t("mood_history"), 14, bold=True), picker]
+        if all(value is None for _, _, value in series):
+            return self.card([*controls, self.muted(self.t("mood_empty"))])
+        names = SHORT_WEEKDAYS.get(lang, SHORT_WEEKDAYS["en"])
+        tall = self.size(90)
+        bars = []
+        for first, last, value in series:
+            label = ""
+            if span == "week":
+                label = names[first.weekday()]
+            elif span == "year":
+                label = SHORT_MONTHS.get(lang, SHORT_MONTHS["en"])[first.month - 1][:3]
+            below: List[ft.Control] = []
+            if span == "month":  # "9–15" with the month under it
+                months = SHORT_MONTHS.get(lang, SHORT_MONTHS["en"])
+                label = f"{first.day}–{last.day}"
+                month = months[last.month - 1][:3]
+                if first.month != last.month:
+                    month = f"{months[first.month - 1][:3]}–{month}"
+                below = [self.muted(month, 9, max_lines=1)]
+            icon, hue = MOODS[int(value + 0.5) - 1] if value is not None else (None, self.p["border"])
+            height = tall * value / 5 if value is not None else 3
+            bars.append(ft.Column(
+                [
+                    ft.Container(
+                        height=tall + self.size(22), alignment=ft.Alignment.BOTTOM_CENTER,
+                        content=ft.Column(
+                            [*([ft.Icon(icon, size=self.size(16), color=ink(hue))] if icon else []),
+                             ft.Container(height=height, width=self.size(14), bgcolor=hue, border_radius=4)],
+                            spacing=3, tight=True, horizontal_alignment=ft.CrossAxisAlignment.CENTER,
+                        ),
+                    ),
+                    self.muted(label, 10, max_lines=1),
+                    *below,
+                ],
+                spacing=4, tight=True, expand=True, horizontal_alignment=ft.CrossAxisAlignment.CENTER,
+            ))
+        controls.append(ft.Row(bars, spacing=2, vertical_alignment=ft.CrossAxisAlignment.START))
+        low, good = self.store.mood_calories(series[0][0], series[-1][1])
+        if low is not None and good is not None:
+            controls.append(self.muted(self.t("mood_calories", low=_num(round(low)), good=_num(round(good)))))
+        return self.card(controls)
+
     def today_wide(self, planned: Optional[ft.Control]) -> ft.Control:
         header = ft.Row(
             [ft.Container(self.day_bar(), width=self.size(440)), self.toolbar()],
             spacing=12, vertical_alignment=ft.CrossAxisAlignment.CENTER,
         )
         if self.store.is_skipped(self.store.day) and not self.store.entries(self.store.day):
-            body = [header, self.skipped_card(), *([planned] if planned else [])]
+            body = [header, *self.mood_question(), self.skipped_card(), *([planned] if planned else [])]
             return self.scroller(body)
         simple = self.store.data["protein_first"] and self.store.data["targets"]["kcal"]
         dash: List[ft.Control] = [ft.Container(self.summary_wide(), expand=not simple)]
@@ -1130,6 +1341,7 @@ class _Screen:
         if simple:  # the gauges are narrow: the week so far fills the rest of the row
             dash.append(ft.Container(self.week_so_far(), expand=True))
         first, second = ([self.meal_card(m) for m in group] for group in (("breakfast", "dinner"), ("lunch", "snack")))
+        advice, running = self.advice_card(), self.break_status()
         meals = ft.Row(
             [ft.Column(first, spacing=10, expand=True, horizontal_alignment=ft.CrossAxisAlignment.STRETCH),
              ft.Column(second, spacing=10, expand=True, horizontal_alignment=ft.CrossAxisAlignment.STRETCH)],
@@ -1137,6 +1349,9 @@ class _Screen:
         )
         return self.scroller([
             header,
+            *self.mood_question(),
+            *([running] if running else []),
+            *([advice] if advice else []),
             ft.Row(dash, spacing=12, vertical_alignment=ft.CrossAxisAlignment.STRETCH, intrinsic_height=True),
             *([planned] if planned else []),
             meals,
@@ -1152,11 +1367,14 @@ class _Screen:
         if not self.mobile:
             return self.today_wide(planned)
         if self.store.is_skipped(self.store.day) and not self.store.entries(self.store.day):
-            return self.scroller([self.day_bar(), self.skipped_card(), *([planned] if planned else []), ft.Container(height=80)])
+            return self.scroller([self.day_bar(), *self.mood_question(), self.skipped_card(), *([planned] if planned else []), ft.Container(height=80)])
         top = [self.summary(), *([planned] if planned else []), self.actions(), *([self.skip_button()] if self.can_skip() else [])]
         meals = [self.meal_card(m) for m in MEALS]
         water = [self.water_card()] if self.store.data["water_on"] else []
-        return self.scroller([self.day_bar(), *top, *meals, *water, ft.Container(height=80)])
+        advice, running = self.advice_card(), self.break_status()
+        return self.scroller([self.day_bar(), *self.mood_question(), *([running] if running else []),
+                              *([advice] if advice else []), *top, *meals, *water,
+                              ft.Container(height=80)])
 
     def scroller(self, controls: List[ft.Control]) -> ft.Column:
         return ft.Column(controls, spacing=10, scroll=ft.ScrollMode.AUTO, expand=True, horizontal_alignment=ft.CrossAxisAlignment.STRETCH)
@@ -1490,10 +1708,8 @@ class _Screen:
                                    t("food_st_protein_hit", n=stats["protein_hits"], m=logged) if stats["protein_hits"] is not None else ""))
         if stats["on_target"] is not None:
             tiles.append(self.tile(t("food_st_on_target"), of(stats["on_target"]), t("food_st_within")))
-        note = t("food_st_streak_note", n=logged, m=days)
-        if stats["skipped"]:
-            note += " · " + t("food_st_skipped", n=stats["skipped"])
-        tiles.append(self.tile(t("food_st_streak"), str(stats["streak"]), note))
+        tiles.append(self.tile(t("food_st_days"), t("food_st_of", n=logged, m=days),
+                               t("food_st_skipped", n=stats["skipped"]) if stats["skipped"] else ""))
         if stats["water"] is not None and self.store.data["water_on"]:
             tiles.append(self.tile(t("food_water"), f"{_num(round(stats['water']))} ml",
                                    t("food_st_water_hit", n=stats["water_hits"]) if stats["water_hits"] is not None else ""))
@@ -1540,7 +1756,8 @@ class _Screen:
         bars = []
         for day, name in zip(days, names):
             kcal = self.store.totals(day.isoformat())["kcal"]
-            bars.append((f"{name} {day.day}", kcal, self.p["danger"] if target and kcal > target else self.p["primary"]))
+            limit = self.store.targets_on(day.isoformat())["kcal"]
+            bars.append((f"{name} {day.day}", kcal, self.p["danger"] if limit and kcal > limit else self.p["primary"]))
         return self.card([
             self.text(self.t("food_calories_week"), 14, bold=True),
             self.stepper(title, span if title != span else "", go(-1), go(1) if offset < 0 else None),
@@ -1733,11 +1950,14 @@ class _Screen:
 
     def body(self) -> ft.Control:
         weights, plan, bmi_box = self.weight_card(), self.plan_card(), self.bmi_card()
+        pause = [card for card in [self.break_card()] if card]
         if self.mobile:
-            return self.scroller([self.period_picker(), weights, plan, bmi_box, ft.Container(height=80)])
+            return self.scroller([self.mood_card(), self.mood_history(), self.period_picker(), weights, plan, *pause,
+                                  bmi_box, ft.Container(height=80)])
         # PC: weight, the body figures and the plan side by side, so nothing is further down than it needs to be
         columns = ft.Row(
-            [ft.Container(self.scroller([c]), expand=True) for c in (weights, bmi_box, plan)],
+            [ft.Container(self.scroller(c), expand=True)
+             for c in ([self.mood_card(stacked=True), weights], [self.mood_history(), bmi_box], [*pause, plan])],
             spacing=12, expand=True, vertical_alignment=ft.CrossAxisAlignment.STRETCH,
         )
         return ft.Column([self.period_picker(), columns], spacing=10, expand=True, horizontal_alignment=ft.CrossAxisAlignment.STRETCH)
@@ -1758,7 +1978,8 @@ class _Screen:
         if pace is None:
             return out
         per_day = pace / (7 if change["unit"] == "week" else 30.4)
-        if goal and abs(goal - kg) >= 0.5 and (goal - kg) * per_day > 0:
+        # a break bends the recent pace, so no arrival date is guessed during one
+        if goal and abs(goal - kg) >= 0.5 and (goal - kg) * per_day > 0 and not self.store.break_days_left():
             days = (goal - kg) / per_day
             if days < 365 * 3:
                 when = format_short_date(lang, date.today() + timedelta(days=days), include_year=True)
@@ -1930,6 +2151,8 @@ def build_food_view(
     page: ft.Page, data_mgr, store: Nutrition, view: str, *, p: Dict[str, str], t: Callable[..., str],
     on_changed: Callable[[], None], mobile: bool, size: Callable[[float], float] = lambda x: x,
 ) -> ft.Control:
+    if store.finish_break():
+        page.show_dialog(ft.SnackBar(content=ft.Text(t("break_over", kcal=_num(store.data["targets"]["kcal"])))))
     screen = _Screen(page, data_mgr, store, p, t, mobile, size, on_changed)
     return {"today": screen.today, "library": screen.library, "progress": screen.progress, "body": screen.body}[view]()
 
@@ -1941,7 +2164,8 @@ def open_add_food(page, data_mgr, store: Nutrition, *, p, t, on_changed) -> None
 
 def build_food_settings(
     store: Nutrition, t: Callable[..., str], on_change: Callable[[], None], p: Dict[str, str],
-    size: Callable[[float], float] = lambda x: x,
+    size: Callable[[float], float] = lambda x: x, *, page: Optional[ft.Page] = None, lang: str = "en",
+    on_time: Callable[[], None] = lambda: None,
 ) -> ft.Control:
     """The Food page of Settings: the section's switch, then its choices, greyed out while it is off."""
     def switch(title: str, note: str, value: bool, save, usable: bool = True, indent: int = 0) -> ft.Control:
@@ -1965,6 +2189,24 @@ def build_food_settings(
         return lambda on: store.set_option(key, on)
 
     on, data = store.enabled, store.data
+
+    def reminder_time() -> List[ft.Control]:
+        """When the wellbeing reminder comes; greyed out while there is none."""
+        if page is None:
+            return []
+        usable = on and data["reminders"]["mood_on"]
+
+        def chosen(value: str) -> None:  # the settings screen stays as it is, only the reminder is planned anew
+            store.set_reminders(mood_at=value)
+            on_time()
+
+        picker = TimeField(
+            page, p, label=t("food_time"), value=data["reminders"]["mood_at"], lang=lang,
+            cancel=t("cal_cancel"), confirm=t("cal_confirm"), disabled=not usable, on_change=chosen,
+        )
+        picker.control.width = size(160)
+        return [ft.Row([picker.control], opacity=1.0 if usable else 0.4)]
+
     return ft.Column(
         [
             switch(t("food_enable"), t("food_enable_help"), on, store.set_enabled),
@@ -1973,6 +2215,10 @@ def build_food_settings(
             switch(t("food_show_protein"), "", data["show_protein"], option("show_protein"), on and data["protein_first"], 18),
             ft.Divider(height=1, color=p["border"]),
             switch(t("food_water_track"), t("food_water_track_help"), data["water_on"], option("water_on"), on),
+            ft.Divider(height=1, color=p["border"]),
+            switch(t("food_mood_reminder"), t("food_mood_reminder_help"),
+                   data["reminders"]["mood_on"], lambda value: store.set_reminders(mood_on=value), on),
+            *reminder_time(),
         ],
         spacing=12, tight=True, horizontal_alignment=ft.CrossAxisAlignment.STRETCH,
     )

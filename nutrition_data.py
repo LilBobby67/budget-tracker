@@ -88,6 +88,11 @@ def default_data() -> Dict[str, Any]:
         "recipes": [],
         "log": {},
         "skipped": [],  # days left untracked on purpose: neither empty nor missed
+        "mood": {},  # day -> {"score": 1 (bad) to 5 (great), "tags": [...]}, how the day felt
+        "diet_break": {},  # {"until": last day, "before": the diet's targets} while a break is on
+        "diet_break_ended": "",  # the last day of the latest break
+        "breaks": {},  # first day of a finished break -> {"to", "kcal", "carbs"}, to judge those days fairly
+        "mood_hide_until": "",  # no calorie advice from the wellbeing ratings before this day
         "water": {},
         "weights": {},
         "pinned": [],
@@ -99,7 +104,8 @@ def default_data() -> Dict[str, Any]:
         "goal": {"weight": 0, "pace": "steady"},
         "meals": [],  # saved meals, logged again in one tap
         "prepped": [],  # portions of a cooked batch waiting on their day to be eaten
-        "reminders": {"dinner_on": False, "dinner_at": "19:00", "weigh_on": False, "weigh_at": "08:00", "weigh_day": "0"},
+        "reminders": {"dinner_on": False, "dinner_at": "19:00", "weigh_on": False, "weigh_at": "08:00", "weigh_day": "0",
+                      "mood_on": True, "mood_at": "20:00"},
     }
 
 
@@ -259,11 +265,22 @@ def recipe_per100(recipe: Dict[str, Any]) -> Dict[str, float]:
     return {k: _round(v * 100.0 / cooked) if cooked > 0 else 0.0 for k, v in totals.items()}
 
 
+# --- how the user feels ---
+
+MOOD_TAGS = ("hungry", "tired", "sleep", "stress")
+MOOD_LOW = 2.5  # a week averaging this or less counts as feeling low
+MOOD_DAYS = 4  # rated days a week needs before it says anything
+MOOD_STEP = 150  # calories added back in one suggestion
+MOOD_HIDE_DAYS = 14
+BREAK_WEEKS = (1, 2)  # lengths a diet break can have
+
+
 class Nutrition:
     def __init__(self, base_dir: str):
         self.path = os.path.join(base_dir, FILE)
         self.day = date.today().isoformat()  # the day on screen, not saved
         self.period = 30  # days covered by the statistics on screen, not saved
+        self.mood_span = "week"  # week, month or year in the wellbeing chart, not saved
         self.week = 0  # week in the calories chart: 0 is this one, -1 the one before; not saved
         self.data = default_data()
         self.reload()
@@ -309,6 +326,8 @@ class Nutrition:
     def set_settings(self, targets: Dict[str, float], protein_first: bool) -> None:
         self.data["targets"] = {**self.data["targets"], **{k: max(0, round(v)) for k, v in targets.items()}}
         self.data["protein_first"] = bool(protein_first)
+        if self.data["diet_break"] and self.data["targets"]["kcal"] != self.data["diet_break"].get("kcal"):
+            self._close_break(date.today())  # new targets were chosen: nothing to put back later
         self.save()
 
     def set_body(self, **values: Any) -> None:
@@ -443,7 +462,7 @@ class Nutrition:
 
     def skip_day(self, day: str, on: bool = True) -> None:
         """Mark a day as not tracked (or take the mark off). Such a day is left out of every average,
-        keeps a streak going without adding to it, and gets no reminder."""
+        and gets no dinner reminder."""
         days = [d for d in self.data["skipped"] if d != day]
         self.data["skipped"] = sorted([*days, day]) if on else days
         self.save()
@@ -508,13 +527,12 @@ class Nutrition:
     def week_bank(self, day: str) -> Optional[float]:
         """Calories under (+) or over (-) the target in the six days before ``day``. Days with nothing
         logged do not count. None without a target or without any logged day."""
-        target = self.data["targets"]["kcal"]
         end = date.fromisoformat(day)
         days = [(end - timedelta(days=i)).isoformat() for i in range(1, 7)]
         logged = [d for d in days if self.entries(d)]
-        if not target or not logged:
+        if not self.data["targets"]["kcal"] or not logged:
             return None
-        return _round(sum(target - self.totals(d)["kcal"] for d in logged))
+        return _round(sum(self.targets_on(d)["kcal"] - self.totals(d)["kcal"] for d in logged))
 
     # --- meal prep ---
 
@@ -633,7 +651,7 @@ class Nutrition:
         self.save()
 
     def reminder_times(self, now: datetime, days: int = 7) -> List[Tuple[datetime, str]]:
-        """The coming food reminders as (when, "dinner" or "weigh"); none for what is already done today."""
+        """The coming food reminders as (when, "dinner", "weigh" or "mood"); none for what is already done."""
         settings, out = self.data["reminders"], []
         if not self.enabled:
             return out
@@ -643,6 +661,7 @@ class Nutrition:
             for kind, done, due in (
                 ("dinner", iso in self.data["skipped"] or any(e["meal"] == "dinner" for e in self.entries(iso)), True),
                 ("weigh", iso in self.data["weights"], settings["weigh_day"] in ("daily", str(day.weekday()))),
+                ("mood", iso in self.data["mood"], True),
             ):
                 if not settings[f"{kind}_on"] or done or not due:
                     continue
@@ -671,13 +690,6 @@ class Nutrition:
             whole = sum(amounts.values())
             return {k: v / whole for k, v in amounts.items()} if whole else {}
 
-        streak = 0
-        day = today if self.entries(window[0]) or self.is_skipped(window[0]) else today - timedelta(days=1)
-        while self.entries(day.isoformat()) or self.is_skipped(day.isoformat()):
-            if self.entries(day.isoformat()):  # a skipped day neither adds nor breaks
-                streak += 1
-            day -= timedelta(days=1)
-
         meals = dict.fromkeys(MEALS, 0.0)
         often: Dict[str, List[Any]] = {}
         for d in done:
@@ -695,9 +707,9 @@ class Nutrition:
             "logged": len(done),
             "skipped": sum(self.is_skipped(d) and not self.entries(d) for d in window[1:]),
             "average": {k: mean([totals[d][k] for d in done]) for k in MACROS},
-            "on_target": sum(abs(totals[d]["kcal"] - targets["kcal"]) <= targets["kcal"] * 0.1 for d in done) if targets["kcal"] else None,
+            "on_target": sum(abs(totals[d]["kcal"] - self.targets_on(d)["kcal"]) <= self.targets_on(d)["kcal"] * 0.1
+                             for d in done) if targets["kcal"] else None,
             "protein_hits": sum(totals[d]["protein"] >= targets["protein"] for d in done) if targets["protein"] else None,
-            "streak": streak,
             "water": mean(water),
             "water_hits": sum(w >= targets["water"] for w in water) if targets["water"] else None,
             "meals": shares(meals),
@@ -709,6 +721,173 @@ class Nutrition:
             "weekdays": mean(weekdays),
             "weight": self.weight_change(days, today),
         }
+
+    # --- how the user feels ---
+
+    def mood(self, day: str) -> Dict[str, Any]:
+        return self.data["mood"].get(day) or {}
+
+    def set_mood(self, day: str, score: int) -> None:
+        """Rate the day; choosing the same rating again takes it away."""
+        if not 1 <= score <= 5:
+            raise ValueError("The rating is from 1 to 5.")
+        old = self.mood(day)
+        if old.get("score") == score:
+            self.data["mood"].pop(day, None)
+        else:
+            self.data["mood"][day] = {**old, "score": score, "tags": old.get("tags", [])}
+        self.save()
+
+    def close_mood_question(self, day: str) -> None:
+        """The answer is complete: the Today tab stops asking for that day."""
+        if self.mood(day):
+            self.data["mood"][day] = {**self.mood(day), "answered": True}
+            self.save()
+
+    def toggle_mood_tag(self, day: str, tag: str) -> None:
+        old = self.mood(day)
+        if not old or tag not in MOOD_TAGS:
+            return
+        tags = old.get("tags", [])
+        self.data["mood"][day] = {**old, "tags": [x for x in tags if x != tag] if tag in tags else [*tags, tag]}
+        self.save()
+
+    def _moods(self, first: date, last: date) -> List[Tuple[str, Dict[str, Any]]]:
+        return sorted((d, m) for d, m in self.data["mood"].items() if first.isoformat() <= d <= last.isoformat())
+
+    def mood_series(self, span: str, today: Optional[date] = None) -> List[Tuple[date, date, Optional[float]]]:
+        """(first day, last day, average rating) of each bar: the last 7 days one by one, the last
+        five weeks, or the last twelve calendar months."""
+        today = today or date.today()
+        if span == "year":
+            months = [divmod(today.year * 12 + today.month - 1 - back, 12) for back in range(11, -1, -1)]
+            parts = [(date(y, m + 1, 1), date(y + (m == 11), (m + 1) % 12 + 1, 1) - timedelta(days=1)) for y, m in months]
+        else:
+            length, count = (7, 5) if span == "month" else (1, 7)
+            ends = [today - timedelta(days=length * back) for back in range(count - 1, -1, -1)]
+            parts = [(end - timedelta(days=length - 1), end) for end in ends]
+        out = []
+        for first, last in parts:
+            scores = [m["score"] for _, m in self._moods(first, last)]
+            out.append((first, last, sum(scores) / len(scores) if scores else None))
+        return out
+
+    def mood_calories(self, first: date, last: date) -> Tuple[Optional[float], Optional[float]]:
+        """Average calories eaten on the days that felt bad (1-2) and on the days that felt good (4-5)."""
+        low, good = [], []
+        for day, mood in self._moods(first, last):
+            if self.entries(day) and mood["score"] != 3:
+                (low if mood["score"] < 3 else good).append(self.totals(day)["kcal"])
+        return (sum(low) / len(low) if low else None, sum(good) / len(good) if good else None)
+
+    def mood_advice(self, today: Optional[date] = None) -> Optional[Dict[str, Any]]:
+        """What to suggest after a week of feeling low while eating below maintenance: "raise" or "break"
+        (with the new calorie target), "rest" (sleep or stress look like the cause) or "doctor"
+        (low for three weeks). Never suggests eating less."""
+        today = today or date.today()
+        if today.isoformat() < self.data["mood_hide_until"]:
+            return None
+        plan, target = self.plan(today), self.data["targets"]["kcal"]
+        if plan["status"] != "ok" or not target or target >= plan["maintain"] - 50:
+            return None
+
+        def week(back: int) -> List[Dict[str, Any]]:
+            end = today - timedelta(days=7 * back)
+            return [m for _, m in self._moods(end - timedelta(days=6), end)]
+
+        def low(rated: List[Dict[str, Any]]) -> bool:
+            return len(rated) >= MOOD_DAYS and sum(m["score"] for m in rated) / len(rated) <= MOOD_LOW
+
+        if not low(week(0)):
+            return None
+        if low(week(1)) and low(week(2)):
+            return {"kind": "doctor"}
+        bad = [m for m in week(0) if m["score"] <= 2]
+        rest = sum(bool({"sleep", "stress"} & set(m.get("tags", []))) for m in bad)
+        body = sum(bool({"hungry", "tired"} & set(m.get("tags", []))) for m in bad)
+        if rest > body:
+            return {"kind": "rest"}
+        recent = [(today - timedelta(days=i)).isoformat() for i in range(1, 57)]
+        recent = [d for d in recent if d > self.data["diet_break_ended"]]  # dieting since the last break
+        eaten = [self.totals(d)["kcal"] for d in recent if self.entries(d)]
+        maintain = int(plan["maintain"] // 10 * 10)
+        if len(eaten) >= 40 and sum(eaten) / len(eaten) < maintain - 50:
+            return {"kind": "break", "kcal": maintain}
+        return {"kind": "raise", "kcal": int(min(target + MOOD_STEP, maintain))}
+
+    # --- diet break ---
+
+    def break_kcal(self, today: Optional[date] = None) -> Optional[int]:
+        """The calories a break would eat at, or None when there is no diet to take a break from."""
+        plan, target = self.plan(today), self.data["targets"]["kcal"]
+        if self.data["diet_break"] or plan["status"] != "ok" or plan["direction"] != "lose":
+            return None
+        maintain = int(plan["maintain"] // 10 * 10)
+        return maintain if target and target < maintain - 50 else None
+
+    def start_break(self, weeks: int, today: Optional[date] = None) -> None:
+        """Eat at maintenance for ``weeks``; the added calories go to carbs. The diet targets are kept
+        to be put back afterwards."""
+        today = today or date.today()
+        kcal = self.break_kcal(today)
+        if kcal is None or weeks not in BREAK_WEEKS:
+            raise ValueError("There is no diet to take a break from.")
+        targets = self.data["targets"]
+        before = {k: targets[k] for k in MACROS}
+        if targets["carbs"]:
+            targets["carbs"] = max(0, round(targets["carbs"] + (kcal - targets["kcal"]) / 4))
+        targets["kcal"] = kcal
+        self.data["diet_break"] = {"from": today.isoformat(), "until": (today + timedelta(weeks=weeks, days=-1)).isoformat(),
+                                   "kcal": kcal, "carbs": targets["carbs"], "before": before}
+        self.save()
+
+    def targets_on(self, day: str) -> Dict[str, float]:
+        """The targets that counted on ``day``: a break's calories on its days, the diet's otherwise."""
+        targets, state = self.data["targets"], self.data["diet_break"]
+        for first, past in self.data["breaks"].items():
+            if first <= day <= past["to"]:
+                return {**targets, "kcal": past["kcal"], "carbs": past["carbs"]}
+        if state and not state.get("from", "") <= day <= state["until"]:
+            return {**targets, **state["before"]}
+        return targets
+
+    def break_days_left(self, today: Optional[date] = None) -> int:
+        """Days of the break still to go, today included; 0 without a break."""
+        until = self.data["diet_break"].get("until")
+        return max(0, (date.fromisoformat(until) - (today or date.today())).days + 1) if until else 0
+
+    def _close_break(self, today: date) -> None:
+        state = self.data["diet_break"]
+        last = min(state["until"], (today - timedelta(days=1)).isoformat())
+        if state.get("from") and state["from"] <= last:
+            self.data["breaks"][state["from"]] = {"to": last, "kcal": state["kcal"], "carbs": state["carbs"]}
+        self.data["diet_break"], self.data["diet_break_ended"] = {}, last
+
+    def end_break(self, today: Optional[date] = None) -> None:
+        """Back to the diet targets."""
+        if self.data["diet_break"]:
+            self.data["targets"] = {**self.data["targets"], **self.data["diet_break"]["before"]}
+            self._close_break(today or date.today())
+            self.save()
+
+    def finish_break(self, today: Optional[date] = None) -> bool:
+        """End a break whose time is up; True when it just did."""
+        if not self.data["diet_break"] or self.break_days_left(today):
+            return False
+        self.end_break(today)
+        return True
+
+    def hide_mood_advice(self, today: Optional[date] = None) -> None:
+        self.data["mood_hide_until"] = ((today or date.today()) + timedelta(days=MOOD_HIDE_DAYS)).isoformat()
+        self.save()
+
+    def use_mood_advice(self, kcal: int, today: Optional[date] = None) -> None:
+        """Take the suggested target; the added calories go to carbs, protein and fat stay."""
+        targets = self.data["targets"]
+        if targets["carbs"]:
+            targets["carbs"] = max(0, round(targets["carbs"] + (kcal - targets["kcal"]) / 4))
+        targets["kcal"] = kcal
+        self.hide_mood_advice(today)
 
     # --- water and weight ---
 
