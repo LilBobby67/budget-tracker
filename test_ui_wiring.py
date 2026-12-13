@@ -2,6 +2,7 @@
 import asyncio
 import dataclasses
 import inspect
+from datetime import date
 from unittest.mock import MagicMock
 
 import flet as ft
@@ -269,3 +270,28 @@ def test_desktop_settings_keep_their_captions_when_revisited(storage_dir, monkey
     for _ in range(3):
         assert {"Main currency", "Language"} <= set(visit("General"))
         assert {"Net salary (€)", "Payday (day of month)"} <= set(visit("Budget"))
+
+
+def test_phone_spending_calendar_filters_the_list_to_a_day_and_back(storage_dir, monkeypatch):
+    monkeypatch.setattr(ft.BaseControl, "update", lambda self: None)
+    m = bdm.BudgetDataManager(base_dir=str(storage_dir))
+    today = date.today().isoformat()
+    other = m.period_start.isoformat() if m.period_start < date.today() else m.period_end.isoformat()
+    m.add_entry({"description": "Coffee today", "price": 3.0, "category": "Food", "date": today})
+    m.add_entry({"description": "Another day", "price": 7.0, "category": "Food", "date": other})
+    page = fake_page()
+    flet_app.main(page)
+
+    def shown():
+        return texts([page.controls])
+
+    opener = next(c for c in walk([page.controls]) if isinstance(c, ft.Container) and c.on_click
+                  and isinstance(c.content, ft.Icon) and c.content.icon == ft.Icons.CALENDAR_MONTH_OUTLINED)
+    opener.on_click(None)
+    cell = next(c for c in walk(page.dialogs[-1]) if isinstance(c, ft.Container) and c.on_click and str(date.today().day) in texts(c)[:1])
+    cell.on_click(None)
+    assert not page.dialogs  # the sheet closed by itself
+    assert "Coffee today" in shown() and "Another day" not in shown()
+    chip = next(c for c in walk([page.controls]) if isinstance(c, ft.Container) and c.on_click and c.border_radius == 16)
+    chip.on_click(None)
+    assert "Coffee today" in shown() and "Another day" in shown()

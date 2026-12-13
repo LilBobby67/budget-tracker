@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from functools import lru_cache
 import os
 
 import json
@@ -9,7 +10,7 @@ import json
 import asyncio
 import re
 from datetime import date, time
-from typing import Callable, Dict, Optional
+from typing import Callable, Dict, Optional, Tuple
 
 import flet as ft
 
@@ -63,6 +64,7 @@ MIN_TEXT_CONTRAST = 4.5  # WCAG minimum for text
 _backgrounds: list = []  # page/box colours of the theme on screen, set by refine_palette
 
 
+@lru_cache(maxsize=4096)
 def _luminance(color: str) -> float:
     channels = []
     for i in (0, 2, 4):
@@ -96,6 +98,17 @@ def daily_today_view(daily: Dict[str, object], cur: str, t: Callable[..., str]) 
         "note": t("kpi_today_over", cur=cur, over=f"{-left:,.2f}") if left < 0 else "",
         "small": t("kpi_daily_small", cur=cur, daily=f"{float(daily.get('daily_budget') or 0.0):,.2f}"),
     }
+
+
+OVER_DAYS_HUE = "#EA580C"  # orange; ``ink`` shades it to read on the theme's boxes
+
+
+def days_over_note(daily: Dict[str, object], t: Callable[..., str]) -> Optional[Tuple[str, bool]]:
+    """The daily card's small tally: (text, True while no day has gone over). None without a share to go over."""
+    days = daily.get("days_over")
+    if days is None:
+        return None
+    return (t("kpi_days_over", n=days), False) if days else (t("kpi_days_over_none"), True)
 
 
 def day_gap(p: Dict[str, str]) -> ft.Control:
@@ -140,6 +153,13 @@ def ink(color: str, grounds: Optional[list] = None) -> str:
     grounds = _text_grounds if grounds is None else grounds
     if not grounds or not (isinstance(color, str) and color.startswith("#") and len(color) == 7):
         return color
+    return _inked(color, tuple(grounds))
+
+
+@lru_cache(maxsize=2048)
+def _inked(color: str, grounds: tuple) -> str:
+    """The search behind ``ink``. Remembered: every redraw asks for the same colours hundreds of times,
+    which is what made long lists sluggish on the phone."""
     dark_theme = _luminance(grounds[0]) < 0.18
     target = "#FFFFFF" if dark_theme else "#000000"
     grounds = [*grounds, blend_hex_colors(grounds[0], color, 0.2)]

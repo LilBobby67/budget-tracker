@@ -42,6 +42,8 @@ from ui_kit import (
     keep_scroll,
     SubtaskEditor,
     daily_today_view,
+    days_over_note,
+    OVER_DAYS_HUE,
     day_changes,
     day_gap,
     wordmark,
@@ -1596,6 +1598,9 @@ def main(page: ft.Page):
                         d_col = p["danger"] if view["over"] else p["text"]
                         d_extra = [ft.Text(view["note"], size=fsc(10.5), weight=ft.FontWeight.W_600, color=p["danger_text"])] if view["note"] else []
                         d_extra.append(ft.Text(view["small"], size=fsc(10.5), weight=ft.FontWeight.W_600, color=p["text"]))
+                tally = days_over_note(daily, t)
+                d_tally = [ft.Text(tally[0], size=fsc(10.5), weight=ft.FontWeight.W_600,
+                                   color=p["success_text"] if tally[1] else ink(OVER_DAYS_HUE))] if tally else []
                 controls.append(
                     build_kpi_card_shell(
                         "daily",
@@ -1607,6 +1612,7 @@ def main(page: ft.Page):
                             ft.Text(d_val, size=fsc(21), weight=ft.FontWeight.W_600, color=d_col),
                             *d_extra,
                             ft.Text(d_sub, size=fsc(10.5), color=p["danger_text"] if d_col == p["danger"] and not d_extra else p["muted"]),
+                            *d_tally,
                         ],
                     )
                 )
@@ -2425,6 +2431,7 @@ def main(page: ft.Page):
             year, month = state["tx_cal_month"]
             totals = data_mgr.spend_by_day()
             peak = max(totals.values(), default=0.0)
+            over = data_mgr.calculate_daily_budget()["over_days"]
 
             def cell(day: int, weekend: bool = False) -> ft.Control:
                 if not day:
@@ -2452,7 +2459,8 @@ def main(page: ft.Page):
                     )
                 ]
                 if spent:
-                    lines.append(ft.Text(fmt_money(spent, 0), size=fsc(11.5), weight=ft.FontWeight.W_600, color=p["text"], max_lines=1))
+                    lines.append(ft.Text(fmt_money(spent, 0), size=fsc(11.5), weight=ft.FontWeight.W_600,
+                                         color=ink(OVER_DAYS_HUE) if iso in over else p["text"], max_lines=1))
                 base = weekend_fill(p, p["surface"]) if weekend else p["surface"]
                 if in_period:
                     # tinted towards the main colour, with a coloured edge
@@ -2465,8 +2473,9 @@ def main(page: ft.Page):
                     height=sc(46),
                     border_radius=6,
                     bgcolor=fill,
-                    border=ft.Border.all(2 if selected else 1, p["primary"] if selected else edge),
-                    tooltip=t("todo_cal_today") if is_today else None,
+                    border=ft.Border.all(2 if selected or iso in over else 1,
+                                         p["primary"] if selected else OVER_DAYS_HUE if iso in over else edge),
+                    tooltip=t("cal_over_legend") if iso in over else t("todo_cal_today") if is_today else None,
                     opacity=1.0 if in_period or selected else 0.55,
                     ink=True,
                     on_click=lambda _e: pick_day(iso),
@@ -2486,6 +2495,8 @@ def main(page: ft.Page):
                 ft.Row([ft.Container(expand=True, content=ft.Text(d, size=fsc(12), weight=ft.FontWeight.BOLD, color=weekend_text(p) if i >= 5 else p["text"], text_align=ft.TextAlign.CENTER)) for i, d in enumerate(weekdays)], spacing=3),
             ]
             out += [ft.Row([cell(d, i >= 5) for i, d in enumerate(week)], spacing=3) for week in calendar.monthcalendar(year, month)]
+            if over:
+                out.append(ft.Text(t("cal_over_legend"), size=fsc(11.5), weight=ft.FontWeight.W_600, color=ink(OVER_DAYS_HUE)))
             if state["filter_date"]:
                 day_total = totals.get(state["filter_date"], 0.0)
                 out.append(ft.Text(f"{state['filter_date']}: {fmt_money(day_total)}", size=fsc(12), weight=ft.FontWeight.W_600, color=p["text"]))

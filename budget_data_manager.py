@@ -4908,7 +4908,31 @@ class BudgetDataManager:
                 and e.get("recurring_id") is None and str(e.get("date", ""))[:10] == today_iso
             ), 2)
         daily_start = ((spendable + spent_today) / days_left) if eff_income > 0 else None
+        # Days of this period on which the everyday purchases went past that day's share. The share is worked
+        # out again from the entries: what was spendable before that day's purchases, over the days left then.
+        over_days: set = set()
+        days_over = None
+        if not self.view_mode and eff_income > 0:
+            bought: Dict[date, float] = {}
+            for e in self.entries:
+                if e.get("id") == exclude_entry_id or e.get("type") == "Monthly Bill" or e.get("recurring_id") is not None:
+                    continue
+                try:
+                    day = date.fromisoformat(str(e.get("date", ""))[:10])
+                except ValueError:
+                    continue
+                if self.period_start <= day <= date.today():
+                    bought[day] = bought.get(day, 0.0) + float(e.get("price", 0.0))
+            since = 0.0
+            for day in sorted(bought, reverse=True):
+                since += bought[day]
+                share = (spendable + since) / max(1, (self.period_end - day).days + 1)
+                if bought[day] > share + 0.005:
+                    over_days.add(day.isoformat())
+            days_over = len(over_days)
         return {
+            "over_days": over_days,
+            "days_over": days_over,
             "spent_today": spent_today,
             "daily_start": daily_start,
             "held": held,

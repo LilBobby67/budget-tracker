@@ -90,3 +90,22 @@ def test_day_cue_only_between_days_of_a_list_sorted_by_date():
     assert day_changes("2026-12-10T09:00", "2026-12-11", "Oldest Date")
     assert not day_changes("2026-12-11", "2026-12-10", "Highest Price")
 
+
+
+def test_days_over_are_counted_from_the_purchases_of_the_period(tmp_path):
+    m = _daily_manager(tmp_path)
+    assert m.calculate_daily_budget()["days_over"] == 0
+    today = date.today().isoformat()
+    m.add_entry({"description": "Small", "price": 1.0, "category": "Food", "date": today})
+    assert m.calculate_daily_budget()["days_over"] == 0
+    start = m.calculate_daily_budget()["daily_start"]
+    m.add_entry({"description": "Big", "price": start + 5, "category": "Food", "date": today})
+    assert m.calculate_daily_budget()["days_over"] == 1
+    assert m.calculate_daily_budget()["over_days"] == {today}
+    m.add_entry({"description": "Bill", "price": 10.0, "category": "Home", "type": "Monthly Bill", "date": today})
+    assert m.calculate_daily_budget()["days_over"] == 1
+    if date.today() > m.period_start:  # an earlier day counts on its own
+        big = m.calculate_daily_budget()["remaining"] / 2
+        m.add_entry({"description": "Early", "price": big, "category": "Food",
+                     "date": (date.today() - timedelta(days=1)).isoformat()})
+        assert m.calculate_daily_budget()["days_over"] >= 1

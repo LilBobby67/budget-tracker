@@ -18,7 +18,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 
 import flet as ft
 
-from charts import blend_hex_colors, build_balance_curve_chart, build_donut_chart
+from charts import blend_hex_colors, build_balance_curve_chart, build_donut_chart, with_alpha
 from update_ui import build_update_section, notify_if_update
 import profiles
 import salary_check
@@ -37,6 +37,8 @@ from ui_kit import (
     keep_scroll,
     SubtaskEditor,
     daily_today_view,
+    days_over_note,
+    OVER_DAYS_HUE,
     day_changes,
     day_gap,
     wordmark,
@@ -73,6 +75,7 @@ from ui_kit import (
 
 from budget_data_manager import (
     entry_amount,
+    entry_day,
     BudgetDataManager,
     CATEGORIES,
     clean_notify,
@@ -514,6 +517,7 @@ def main(page: ft.Page):
     filter_category = "All Categories"
     sort_option = "Newest Date"
     show_filters_panel = False
+    tx_day = [""]  # a day picked in the spending calendar; the list then shows that day only
     savings_custom_monthly: Optional[float] = None
     analytics_scope = "month"
     analytics_year: Optional[int] = None
@@ -2273,6 +2277,10 @@ def main(page: ft.Page):
             if today_view["note"]:
                 today_note.append(ft.Text(today_view["note"], size=12, weight=ft.FontWeight.W_600, color=p["danger_text"]))
             today_note.append(ft.Text(today_view["small"], size=12, weight=ft.FontWeight.W_600, color=p["text"]))
+        tally = days_over_note(daily_stats, t)
+        if tally:
+            today_note.append(ft.Text(tally[0], size=11, weight=ft.FontWeight.W_600,
+                                      color=p["success_text"] if tally[1] else ink(OVER_DAYS_HUE)))
 
         card = make_card(
             padding=18,
@@ -2451,6 +2459,9 @@ def main(page: ft.Page):
                 daily_val, daily_title = fmt_money(kpi_view["left"]), kpi_view["title"]
                 daily_col = "#F43F5E" if kpi_view["over"] else "#0EA5E9"
                 daily_sub = "\n".join(x for x in (kpi_view["note"], kpi_view["small"], daily_sub) if x)
+            tally = days_over_note(d, t)
+            if tally:
+                daily_sub += "\n" + tally[0]
         elif eff_income > 0:
             daily_val = fmt_money(0.0)
             daily_col = "#F43F5E"
@@ -3072,6 +3083,8 @@ def main(page: ft.Page):
                     continue
                 if filter_category != "All Categories" and cat != filter_category:
                     continue
+                if tx_day[0] and entry_day(item) != tx_day[0]:
+                    continue
                 out.append(item)
 
             if sort_option == "Oldest Date":
@@ -3094,6 +3107,8 @@ def main(page: ft.Page):
                 loc_tag = tr_income_tag(lang, raw_tag)
                 comm = str(inc.get("comment", "") or "")
                 dt = str(inc.get("date", "") or "")
+                if tx_day[0] and dt[:10] != tx_day[0]:
+                    continue
                 if q and (
                     q not in raw_tag.lower()
                     and q not in loc_tag.lower()
@@ -3128,9 +3143,119 @@ def main(page: ft.Page):
             filter_necessity = "All Needs/Wants"
             filter_category = "All Categories"
             sort_option = "Newest Date"
+            tx_day[0] = ""
             show_toast(t("toast_filters_cleared"), kind="info")
             render_active_tab()
             page.update()
+
+        # A picked day belongs to the period it was picked in
+        if tx_day[0] and not data_mgr.period_start.isoformat() <= tx_day[0] <= data_mgr.period_end.isoformat():
+            tx_day[0] = ""
+
+        def show_day(iso: str) -> None:
+            tx_day[0] = iso
+            render_active_tab()
+            page.update()
+
+        def open_spend_calendar(e) -> None:
+            totals = data_mgr.spend_by_day()
+            peak = max(totals.values(), default=0.0)
+            over = data_mgr.calculate_daily_budget()["over_days"]
+            first, last = data_mgr.period_start, data_mgr.period_end
+            anchor = parse_iso_date(tx_day[0]) or min(max(date.today(), first), last)
+            shown = [anchor.year * 12 + anchor.month - 1]  # months since year 0
+            low, high = first.year * 12 + first.month - 1, last.year * 12 + last.month - 1
+            body = ft.Column([], spacing=4, tight=True, horizontal_alignment=ft.CrossAxisAlignment.STRETCH)
+
+            def pick(iso: str) -> None:
+                page.pop_dialog()
+                show_day("" if tx_day[0] == iso else iso)
+
+            def cell(year: int, month: int, day: int, weekend: bool) -> ft.Control:
+                if not day:
+                    return ft.Container(expand=True, height=48)
+                d = date(year, month, day)
+                iso = d.isoformat()
+                spent = totals.get(iso, 0.0)
+                inside, today, selected = first <= d <= last, d == date.today(), tx_day[0] == iso
+                number = contrast_text_for_bg(p["primary"]) if today else (p["muted"] if not inside else weekend_text(p) if weekend else p["text"])
+                lines: List[ft.Control] = [ft.Container(
+                    content=ft.Text(str(day), size=13, weight=ft.FontWeight.BOLD, color=number),
+                    bgcolor=p["primary"] if today else None, border_radius=6, padding=ft.Padding(5, 0, 5, 0),
+                )]
+                if spent:
+                    amount = f"{spent / 1000:.1f}k" if spent >= 1000 else f"{spent:,.0f}"
+                    lines.append(ft.Text(amount, size=10, weight=ft.FontWeight.W_600,
+                                         color=ink(OVER_DAYS_HUE) if iso in over else p["text"], max_lines=1))
+                base = weekend_fill(p, p["surface"]) if weekend else p["surface"]
+                heat = 0.08 + 0.3 * (spent / peak) if spent > 0 and peak > 0 else 0.0
+                return ft.Container(
+                    expand=True, height=48, border_radius=6,
+                    bgcolor=blend_hex_colors(base, p["primary"], max(heat, 0.07)) if inside else None,
+                    border=ft.Border.all(2 if selected or iso in over else 1, p["primary"] if selected else
+                                         OVER_DAYS_HUE if iso in over else with_alpha(p["primary"] if inside else p["border"], 0.45)),
+                    opacity=1.0 if inside else 0.55,
+                    ink=inside, on_click=(lambda _e, iso=iso: pick(iso)) if inside else None,
+                    content=ft.Column(lines, spacing=0, tight=True, alignment=ft.MainAxisAlignment.CENTER,
+                                      horizontal_alignment=ft.CrossAxisAlignment.CENTER),
+                    alignment=ft.Alignment.CENTER,
+                )
+
+            def month_view() -> List[ft.Control]:
+                year, month = divmod(shown[0], 12)
+                month += 1
+
+                def arrow(icon, step: int) -> ft.IconButton:
+                    usable = low <= shown[0] + step <= high
+
+                    def go(_e) -> None:
+                        shown[0] += step
+                        body.controls = [scale_control_tree(c) for c in month_view()]
+                        body.update()
+
+                    return ft.IconButton(icon=icon, icon_size=22, on_click=go if usable else None, disabled=not usable,
+                                         icon_color=p["primary"] if usable else with_alpha(p["muted"], 0.4))
+
+                names = SHORT_WEEKDAYS.get(lang, SHORT_WEEKDAYS["en"])
+                return [
+                    ft.Row([
+                        arrow(ft.Icons.CHEVRON_LEFT_ROUNDED, -1),
+                        ft.Text(f"{FULL_MONTHS.get(lang, FULL_MONTHS['en'])[month - 1]} {year}", size=16, weight=ft.FontWeight.BOLD,
+                                color=p["text"], expand=True, text_align=ft.TextAlign.CENTER),
+                        arrow(ft.Icons.CHEVRON_RIGHT_ROUNDED, 1),
+                    ]),
+                    ft.Row([ft.Text(n, size=11, weight=ft.FontWeight.BOLD, expand=True, text_align=ft.TextAlign.CENTER,
+                                    color=weekend_text(p) if i >= 5 else p["muted"]) for i, n in enumerate(names)], spacing=3),
+                    *[ft.Row([cell(year, month, d, i >= 5) for i, d in enumerate(week)], spacing=3)
+                      for week in calendar.monthcalendar(year, month)],
+                    *([ft.Text(t("cal_over_legend"), size=11, weight=ft.FontWeight.W_600, color=ink(OVER_DAYS_HUE))] if over else []),
+                    ft.Text(t("side_cal_hint_tap"), size=11, color=p["muted"]),
+                ]
+
+            body.controls = month_view()
+            open_sheet(body)
+
+        calendar_pill = ft.Container(
+            content=ft.Icon(ft.Icons.CALENDAR_MONTH_OUTLINED, size=18, color=p["primary_text"] if tx_day[0] else p["muted"]),
+            tooltip=t("side_calendar"),
+            bgcolor=ft.Colors.with_opacity(0.14, p["primary"]) if tx_day[0] else p["surface"],
+            border=ft.Border.all(1, p["primary"] if tx_day[0] else p["border"]),
+            border_radius=8,
+            padding=ft.Padding(10, 5, 10, 5),
+            on_click=open_spend_calendar,
+        )
+        day_chip: List[ft.Control] = []
+        if tx_day[0]:
+            spent_that_day = data_mgr.spend_by_day().get(tx_day[0], 0.0)
+            day_chip = [ft.Row([ft.Container(
+                content=ft.Row(
+                    [ft.Text(f"{format_short_date(tx_day[0])} · {fmt_money(spent_that_day)}", size=13, weight=ft.FontWeight.W_600, color=p["text"]),
+                     ft.Icon(ft.Icons.CLOSE_ROUNDED, size=16, color=p["danger_text"])],
+                    spacing=8, tight=True,
+                ),
+                bgcolor=ft.Colors.with_opacity(0.14, p["primary"]), border=ft.Border.all(1, p["primary"]),
+                border_radius=16, padding=ft.Padding(12, 6, 10, 6), ink=True, on_click=lambda _e: show_day(""),
+            )])]
 
         filtered = compute_filtered_entries()
         filtered_sum = sum(float(x.get("price", 0.0)) for x in filtered)
@@ -3170,7 +3295,7 @@ def main(page: ft.Page):
         tx_header_row = ft.Row(
             [
                 count_text_ctrl,
-                ft.Row([reset_btn_ctrl, filter_pill], spacing=4, tight=True),
+                ft.Row([reset_btn_ctrl, calendar_pill, filter_pill], spacing=4, tight=True),
             ],
             alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
             vertical_alignment=ft.CrossAxisAlignment.CENTER,
@@ -3807,6 +3932,7 @@ def main(page: ft.Page):
             [
                 hero,
                 tx_header_row,
+                *day_chip,
                 *filter_panel_list,
                 tx_list_col,
                 ft.Container(height=80),
