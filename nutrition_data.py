@@ -93,6 +93,7 @@ def default_data() -> Dict[str, Any]:
         "diet_break_ended": "",  # the last day of the latest break
         "breaks": {},  # first day of a finished break -> {"to", "kcal", "carbs"}, to judge those days fairly
         "mood_hide_until": "",  # no calorie advice from the wellbeing ratings before this day
+        "quick_per100": False,  # how quick add was last filled in
         "water": {},
         "weights": {},
         "pinned": [],
@@ -482,11 +483,13 @@ class Nutrition:
         self.data["last_grams"] = {**last, food["key"]: _round(grams)}  # newest last
         self.save()
 
-    def quick_add(self, day: str, meal: str, name: str, kcal: float, protein: float = 0, carbs: float = 0, fat: float = 0) -> None:
+    def quick_add(self, day: str, meal: str, name: str, kcal: float, protein: float = 0, carbs: float = 0, fat: float = 0,
+                  grams: float = 0) -> None:
+        """Totals typed in by hand; ``grams`` is the weight, if known, so the entry can be re-weighed."""
         if kcal <= 0:
             raise ValueError("Calories must be more than zero.")
         self._append(day, {
-            "meal": meal, "name": name.strip(), "key": "", "grams": 0,
+            "meal": meal, "name": name.strip(), "key": "", "grams": _round(grams),
             "kcal": _round(kcal), "protein": _round(protein), "carbs": _round(carbs), "fat": _round(fat),
         })
         self.save()

@@ -1,6 +1,6 @@
 # Continuing work on another PC
 
-State as of 2026-12-13: `main` is the working branch and v2.12.0 is the latest tag. Older `feature/*`,
+State as of 2026-12-13: `main` is the working branch and v2.13.0 is the latest tag. Older `feature/*`,
 `fix/*` and `ui/*` branches are finished work.
 
 ## Setup
@@ -35,6 +35,9 @@ Ideas not built yet are in [IDEAS.md](IDEAS.md).
   Ticky wordmark in the top bars (`wordmark_on_dark.png` / `wordmark_on_light.png`, picked by the theme's text
   colour through `ui_kit.wordmark`) and the daily card change below. None of it has been tried on a real phone
   except the installer, which was tried with a test build.
+- **v2.13.0** lets quick add take either total calories or kcal per 100 g plus the weight, on both apps.
+  Macros are then per 100 g too, and the entry keeps its grams so it can be re-weighed. The last way used is
+  remembered (`quick_per100`). The phone layout was not looked at.
 - **v2.12.0** adds wellbeing ratings and diet breaks to Food, on both apps. A day is rated 1-5 with optional tags
   (`mood` in `nutrition.json`); the Today tab asks until "Done" is tapped, and the Body tab holds the rating and a
   week / month / year chart. A low week while dieting brings a suggestion (`Nutrition.mood_advice`: more food, a

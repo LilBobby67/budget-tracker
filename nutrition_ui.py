@@ -373,9 +373,61 @@ class _Screen:
         shown = self.store.shown_macros()
         macros = {"protein": protein, "carbs": carbs, "fat": fat}
         presets = eating_out(self.data_mgr.language)
+        kcal100 = self.field("kcal / 100 g", "", number=True, expand=True)
+        weight = self.field(self.t("food_grams"), "", number=True, expand=True)
+        macros100 = {k: self.field(f"{self.t(f'food_{k}_g')} / 100 g", "", number=True) for k in macros}
+        total = self.text("", 14, bold=True)
+        per100 = bool(self.store.data["quick_per100"])
+
+        def stack(controls) -> ft.Column:
+            return ft.Column(controls, spacing=10, tight=True, horizontal_alignment=ft.CrossAxisAlignment.STRETCH)
+
+        by_total = stack([kcal, *(macros[k] for k in shown)])
+        by_weight = stack([ft.Row([kcal100, weight], spacing=8), *(macros100[k] for k in shown), total])
+        modes = ft.Row([], spacing=4)
+
+        def number(box: ft.TextField) -> float:
+            try:
+                return max(0.0, float((box.value or "0").replace(",", ".")))
+            except ValueError:
+                return 0.0
+
+        def weighed() -> Dict[str, float]:
+            food = {"kcal": number(kcal100), **{k: number(box) for k, box in macros100.items()}}
+            return scaled(food, number(weight))
+
+        def refresh(e=None) -> None:
+            total.value = self.macro_line(weighed())
+            if e is not None:
+                total.update()
+
+        def choose(by_100: bool) -> None:
+            nonlocal per100
+            per100 = by_100
+            by_total.visible, by_weight.visible = not per100, per100
+            modes.controls = [mode_button("food_by_total", False), mode_button("food_by_100", True)]
+
+        def mode_button(label: str, value: bool) -> ft.Control:
+            def pick(e) -> None:
+                choose(value)
+                self.page.update()
+
+            on = value == per100
+            return ft.Container(
+                content=self.text(self.t(label), 11.5, self.p["primary"] if on else self.p["muted"], on),
+                expand=True, ink=True, on_click=pick, border_radius=8, padding=ft.Padding(2, 8, 2, 8),
+                alignment=ft.Alignment(0, 0), bgcolor=with_alpha(self.p["primary"], 0.14) if on else None,
+                border=ft.Border.all(1, self.p["primary"] if on else self.p["border"]),
+            )
+
+        for box in (kcal100, weight, *macros100.values()):
+            box.on_change = refresh
+        refresh()
+        choose(per100)
 
         def fill(e) -> None:
             item = presets[int(preset.value)]
+            choose(False)  # a preset is a whole portion
             name.value, kcal.value, kcal.error = item["name"], str(item["kcal"]), None
             for key, box in macros.items():  # the hidden ones too, so the entry is complete
                 box.value = str(item[key])
@@ -387,18 +439,26 @@ class _Screen:
         )
 
         def save(e) -> None:
-            values = [self.read(kcal, required=True)]
-            values += [self.read(box) for box in macros.values()]  # an untracked one is empty unless a preset filled it
+            grams = 0.0
+            if per100:
+                typed = [self.read(kcal100, required=True), self.read(weight, required=True)]
+                typed += [self.read(box) for box in macros100.values()]
+                values = None if None in typed else list(weighed().values())
+                grams = 0.0 if values is None else typed[1]
+            else:
+                values = [self.read(kcal, required=True)]
+                values += [self.read(box) for box in macros.values()]  # an untracked one is empty unless a preset filled it
             cost = self.read(price) if show_price else 0.0
-            if None in values or cost is None:
+            if values is None or None in values or cost is None:
                 return
             label = (name.value or "").strip() or self.t("food_quick_add")
-            self.store.quick_add(self.log_day(), meal_dd.value or meal, label, *values)
+            self.store.data["quick_per100"] = per100
+            self.store.quick_add(self.log_day(), meal_dd.value or meal, label, *values, grams=grams)
             self.add_expense(label, cost)
             self.close()
 
         controls = [ft.Row([preset]), self.muted(self.t("food_presets_help"), 10.5),
-                    name, kcal, *(macros[k] for k in shown), meal_dd]
+                    name, modes, by_total, by_weight, meal_dd]
         if show_price:
             controls += [price, self.muted(self.t("food_price_help"), 10.5)]
         self.dialog(ft.Icons.BOLT, self.t("food_quick_add"), controls, self.t("food_log"), save)

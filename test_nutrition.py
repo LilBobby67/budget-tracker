@@ -701,3 +701,11 @@ def test_the_wellbeing_reminder_time_is_chosen_in_settings(tmp_path, monkeypatch
     picker = page.dialogs[-1]
     picker.on_change(type("E", (), {"control": type("C", (), {"value": datetime(2026, 1, 1, 21, 30).time()})()})())
     assert Nutrition(str(tmp_path)).data["reminders"]["mood_at"] == "21:30" and planned
+
+
+def test_quick_add_with_a_weight_can_be_reweighed(tmp_path):
+    food = Nutrition(str(tmp_path))
+    food.quick_add(TODAY, "lunch", "Soup", 120, 6, 10, 4, grams=200)
+    entry = food.entries(TODAY)[0]
+    food.change_grams(TODAY, entry["id"], 300)
+    assert (food.entries(TODAY)[0]["grams"], food.totals(TODAY)["kcal"]) == (300, 180)
