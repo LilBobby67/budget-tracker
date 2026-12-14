@@ -1,6 +1,6 @@
 # Continuing work on another PC
 
-State as of 2026-12-14: `main` is the working branch and v2.14.0 is the latest tag. Older `feature/*`,
+State as of 2026-12-14: `main` is the working branch and v2.15.0 is the latest tag. Older `feature/*`,
 `fix/*` and `ui/*` branches are finished work.
 
 ## Where things stand
@@ -12,6 +12,18 @@ Nothing is half done: everything built so far is committed and released. To chec
   weight, editing food, the goal window, activity card and charts, and the advice cards.
 - Wellbeing reminder (v2.12.0) not yet seen on a real phone.
 - A build-muscle or maintain target saved before v2.14.0 is 5 % low until "Use as my daily targets" is tapped.
+
+## Projects and editing old periods (v2.15.0)
+
+- **Projects**: a label on purchases that can span periods (config list `projects`, entries carry `project` id).
+  Closed projects are archived (look only). One project at a time can be the default for new purchases.
+- **Editing an old period**: the banner has "Unlock editing". Only purchases and extra income can be changed, as a
+  draft in memory. Save shows the changes and the effect on the starting money of later periods; Confirm writes the
+  period and the later periods together. Cancel, switching period, 5 minutes idle, the app going to the background
+  (Android) or a reload discard the draft. See `past_edit_ui.py` and "Fixing a mistake in an old period" in
+  `budget_data_manager.py`.
+- Not yet seen on a real phone: the banner with Save/Cancel, the save popup, and the keyboard-blank fix on the
+  to-do screen. The Estonian and Russian texts have not been read by a speaker.
 
 ## Setup
 
@@ -168,5 +180,5 @@ Commit to `main`, then push a `v*` tag. GitHub tests, builds, signs and publishe
 
 ## Not in the repository
 
-- `API.env` (exchange-rate key) is git-ignored. Copy it into the project folder by hand if needed.
+- Nothing else is needed: exchange rates use a public address without a key (`API.env` is no longer read).
 - Personal data (`budget_data.json`, `budget_config.json`, `monthly_data/`, `backups/`) is git-ignored too.

@@ -26,6 +26,8 @@ python main.py                      # picks the UI by platform; --mobile / --des
 | `budget_data_manager.py` | **All rules and storage.** Periods, bills, entries, savings, to-do, analytics, JSON + backups. No UI imports. |
 | `nutrition_data.py`, `nutrition_foods.py` | Food rules and storage (`nutrition.json`), and the built-in food list. No UI imports. |
 | `nutrition_ui.py` | The Food screens, shared by both UIs. |
+| `projects_ui.py` | Project labels for purchases (chips, project view, list), shared by both UIs. |
+| `past_edit_ui.py` | Unlocking an old period, its Save/Cancel buttons and the save confirmation, shared by both UIs. |
 | `translations.py` | Every user-visible string, in `en`, `et` and `ru`. |
 | `budget_desktop_ui.py`, `flet_app.py` | The two UIs. Layout and event wiring only. |
 | `charts.py` | Canvas chart builders + colour helpers (pure functions: data in, shapes out). |
@@ -107,6 +109,6 @@ Updating replaces only the program, never the data.
 ## Foreign-currency entries
 The add-entry form has a currency dropdown (default = main currency, set in Settings). Pick another currency,
 type the amount in it, and the entry is stored converted to the main currency (original amount shown beside it).
-Rates come from exchangerate-api.com: put your key in `API.env` as `EXCHANGE_API_KEY=...` next to the program
-(or set that environment variable). Releases contain no key. `API.env` is git-ignored — never commit it. Without a key the free
-keyless endpoint is used; rates are cached in `fx_rates.json` for offline use.
+Rates come from the open access address of exchangerate-api.com, which needs no key (see `fx.py`). The address can be
+changed in Settings if it ever closes. Rates are cached in `fx_rates.json` for offline use and a failed address is left
+alone for an hour.

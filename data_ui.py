@@ -218,6 +218,109 @@ def build_backup_section(
     )
 
 
+def build_exchange_section(
+    page: ft.Page,
+    data_mgr: Any,
+    t: Translate,
+    p: Dict[str, str],
+    *,
+    mobile: bool,
+    fs: Callable[[float], float] = lambda x: x,
+) -> ft.Control:
+    """Where the exchange rates come from (locked until "Change address") and when they were last fetched."""
+    import fx
+
+    shown = lambda: data_mgr.fx_url or fx.DEFAULT_URL
+    field = ft.TextField(
+        label=t("fx_addr"), value=shown(), disabled=True, dense=True, text_size=fs(12), min_lines=1,
+        max_lines=3 if mobile else 1,
+    )
+    status = ft.Text("", size=fs(11), color=p["muted"])
+    change = ft.OutlinedButton(content=ft.Text(t("fx_change"), size=fs(11.5)))
+    save = ft.FilledButton(content=ft.Text(t("btn_save"), size=fs(11.5)))
+    cancel = ft.TextButton(content=ft.Text(t("mc_btn_cancel"), size=fs(11.5)))
+    default = ft.TextButton(content=ft.Text(t("fx_default"), size=fs(11.5)))
+    editing = ft.Row([save, cancel, default], spacing=6, wrap=True, visible=False)
+    unlocked = ft.Row([change], visible=True)
+
+    def updated() -> str:
+        ts = fx.last_update(data_mgr.base_dir)
+        if not ts:
+            return t("fx_never")
+        return t("fx_updated", when=time.strftime("%d.%m.%Y %H:%M", time.localtime(ts)))
+
+    when = ft.Text(updated(), size=fs(11), color=p["muted"])
+
+    def refresh() -> None:
+        status.visible = bool(status.value)
+        for control in (field, status, when, editing, unlocked, change, save, cancel, default):
+            try:
+                control.update()
+            except Exception:
+                pass
+
+    def lock(on: bool) -> None:
+        field.disabled = on
+        editing.visible = not on
+        unlocked.visible = on
+
+    def start(_e=None):
+        lock(False)
+        status.value = t("fx_addr_help", base="{base}")
+        refresh()
+
+    def stop(_e=None):
+        lock(True)
+        field.value, field.error, status.value = shown(), None, ""
+        refresh()
+
+    async def keep(value: str) -> None:
+        """Save ``value`` ('' = default) once rates really come back from it."""
+        value = value.strip()
+        if value == fx.DEFAULT_URL:
+            value = ""
+        if value and not fx.valid_url(value):
+            field.error = t("fx_bad_url", base="{base}")
+            refresh()
+            return
+        field.error = None
+        status.value = t("fx_checking")
+        save.disabled = default.disabled = True
+        refresh()
+        base = fx.iso_code(data_mgr.currency)
+        quote = await asyncio.to_thread(fx.get_quote, base, data_mgr.base_dir, force=True, url=value or None)
+        save.disabled = default.disabled = False
+        if quote["stale"] or not quote["rates"]:
+            field.error = t("fx_no_rates")
+            status.value = ""
+            refresh()
+            return
+        data_mgr.set_fx_url(value)
+        lock(True)
+        field.value, status.value = shown(), t("fx_saved")
+        when.value = updated()
+        refresh()
+
+    async def link(_e=None):
+        from update_ui import _launcher
+
+        await _launcher(page).launch_url(fx.PROVIDER_URL)
+
+    change.on_click = start
+    cancel.on_click = stop
+    save.on_click = lambda e: keep(field.value or "")
+    default.on_click = lambda e: keep("")
+    credit = ft.TextButton(
+        content=ft.Text(t("fx_source", name="ExchangeRate-API"), size=fs(10.5), color=p["muted"]), on_click=link,
+        style=ft.ButtonStyle(padding=ft.Padding.symmetric(horizontal=0, vertical=0)),
+    )
+    status.visible = False
+    return ft.Column(
+        [field, status, unlocked, editing, when, ft.Row([credit])], spacing=6, tight=True,
+        horizontal_alignment=ft.CrossAxisAlignment.STRETCH,
+    )
+
+
 def format_age(seconds: float) -> str:
     if seconds < 3600:
         return f"{max(0, int(seconds // 60))} min"

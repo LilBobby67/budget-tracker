@@ -16,11 +16,11 @@ Snapshot = Dict[str, Any]
 
 # Settings that belong to one screen or one device. They are never overwritten by the other side.
 LOCAL_ONLY = {
-    "ui_scale", "theme_mode", "recurring_bills_collapsed", "extra_income_collapsed",
+    "ui_scale", "fx_url", "theme_mode", "recurring_bills_collapsed", "extra_income_collapsed",
     "collapsed_recurring_groups", "collapsed_todo_folders", "hidden_panels", "tx_side_view",
     "sidebar_card_order", "sidebar_card_heights", "reminders_on", "reminder_time",
 }
-CONFIG_RECORDS = ("presets", "wishlist", "purchases", "recurring_bills", "todo_tasks", "savings_entries")
+CONFIG_RECORDS = ("presets", "projects", "wishlist", "purchases", "recurring_bills", "todo_tasks", "savings_entries")
 PERIOD_RECORDS = ("entries", "extra_incomes", "resisted")
 SETS = ("recurring_groups", "todo_folders", "dismissed_recurring_ids")
 MAPS = ("category_limits", "folder_colors", "folder_emojis")
@@ -33,6 +33,7 @@ REFERENCES = {
     "todo_tasks": (("recurring_bills", "todo_id"), ("entries", "todo_id")),
     "purchases": (("entries", "purchase_id"), ("savings_entries", "purchase_id")),
     "entries": (("todo_tasks", "entry_id"),),
+    "projects": (("entries", "project"),),
 }
 
 # The food document (nutrition.json): lists of records, and settings merged entry by entry.

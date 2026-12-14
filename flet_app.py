@@ -4,6 +4,7 @@ Designed for effortless one-thumb use on Android phones while maintaining 100%
 feature, formula, theme, translation, and storage parity with budget_app.py.
 """
 
+import asyncio
 import calendar
 from datetime import date, datetime, timedelta
 import os
@@ -11,6 +12,7 @@ import sys
 import threading
 
 import fx
+import past_edit_ui
 import reminders
 from calendar_spans import color_indexes, is_weekend, span_of, week_lanes
 import time
@@ -26,11 +28,12 @@ import sync_engine
 import sync_ui
 import users_ui
 from app_version import APP_VERSION
-from data_ui import attach, build_backup_section, convert_foreign
+from data_ui import attach, build_backup_section, build_exchange_section, convert_foreign
 from nutrition_data import Nutrition
 from nutrition_ui import build_food_settings, build_food_view, open_add_food
 from category_ui import build_category_legend
 from storage import parse_amount
+from projects_ui import build_project_chips, build_project_list, build_project_view, project_tag
 from purchases_ui import build_purchases_card
 from ui_kit import (
     ink,
@@ -974,7 +977,7 @@ def main(page: ft.Page):
                 tooltip=t("todo_add_header"),
                 on_click=lambda e: open_todo_sheet(due=todo_ui["cal_selected"] if selected_todo_tab == "calendar" else ""),
             )
-        elif data_mgr.view_mode or selected_tab_index in (3, 4):
+        elif selected_tab_index in (3, 4) or (data_mgr.view_mode and (selected_tab_index != 0 or data_mgr.entries_locked)):
             page.floating_action_button = None
         elif selected_tab_index == 1:
             page.floating_action_button = ft.FloatingActionButton(
@@ -1180,31 +1183,40 @@ def main(page: ft.Page):
             node.wrap = False
 
         if data_mgr.view_mode:
+            editing_now = past_edit_ui.editing(data_mgr)
+            edit_btns = past_edit_ui.edit_buttons(
+                page, data_mgr, t, p, fmt_money, on_changed=refresh_all, on_locked=on_past_locked, on_saved=on_past_saved)
+            banner_fg = p["danger_text"] if editing_now else p["toast_warn_fg"]
+            banner_row = ft.Row(
+                [
+                    ft.Icon(ft.Icons.EDIT_OUTLINED if editing_now else ft.Icons.VISIBILITY_OUTLINED, size=22, color=banner_fg),
+                    ft.Text(
+                        past_edit_ui.banner_text(data_mgr, t) or t("view_banner_short"),
+                        size=12,
+                        weight=ft.FontWeight.W_600,
+                        color=banner_fg,
+                        expand=True,
+                    ),
+                    *([] if editing_now else [ft.FilledButton(
+                        content=ft.Text(t("btn_back_current"), size=11),
+                        bgcolor=p["warning_btn"],
+                        color=contrast_text_for_bg(p["warning_btn"]),
+                        on_click=lambda e: return_to_current_month(),
+                    )]),
+                ],
+                spacing=8,
+                vertical_alignment=ft.CrossAxisAlignment.CENTER,
+            )
             view_banner_slot.visible = True
             view_banner_slot.content = scale_control_tree(
                 ft.Container(
-                    bgcolor=p["toast_warn_bg"],
-                    border=ft.Border.only(bottom=ft.BorderSide(1, p["warning"])),
+                    bgcolor=ft.Colors.with_opacity(0.16, p["danger"]) if editing_now else p["toast_warn_bg"],
+                    border=ft.Border.only(bottom=ft.BorderSide(1, p["danger"] if editing_now else p["warning"])),
                     padding=ft.Padding(14, 8, 14, 8),
-                    content=ft.Row(
-                        [
-                            ft.Icon(ft.Icons.VISIBILITY_OUTLINED, size=22, color=p["toast_warn_fg"]),
-                            ft.Text(
-                                t("view_banner_short"),
-                                size=12,
-                                weight=ft.FontWeight.W_600,
-                                color=p["toast_warn_fg"],
-                                expand=True,
-                            ),
-                            ft.FilledButton(
-                                content=ft.Text(t("btn_back_current"), size=11),
-                                bgcolor=p["warning_btn"],
-                                color=contrast_text_for_bg(p["warning_btn"]),
-                                on_click=lambda e: return_to_current_month(),
-                            ),
-                        ],
-                        spacing=8,
-                        vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                    content=ft.Column(
+                        [banner_row, *([ft.Row(edit_btns, alignment=ft.MainAxisAlignment.END, spacing=8)] if edit_btns else [])],
+                        spacing=6,
+                        tight=True,
                     ),
                 )
             )
@@ -1358,6 +1370,14 @@ def main(page: ft.Page):
         page.update()
         if rollover:
             announce_new_period(*rollover)
+
+    def on_past_locked():
+        refresh_all()
+        show_toast(past_edit_ui.locked_note(data_mgr, t), kind="info")
+
+    def on_past_saved():
+        refresh_all()
+        show_toast(t("past_saved_toast"), kind="info")
 
     def announce_new_period(old_m: str, new_m: str):
         """Payday passed and a new period started by itself: ask whether the salary stayed the same."""
@@ -2731,7 +2751,7 @@ def main(page: ft.Page):
 
     def open_extra_income_sheet(edit_item: Optional[Dict[str, Any]] = None):
         """Quick bottom sheet to add, edit, or delete period Additional / Side Income."""
-        if data_mgr.view_mode:
+        if data_mgr.entries_locked:
             return
         p = pal()
         lang = data_mgr.language
@@ -2757,7 +2777,7 @@ def main(page: ft.Page):
         )
         date_in = make_date_field(
             label=t("extra_inc_lbl_date"),
-            value=str(edit_item.get("date", "") or date.today().isoformat()) if is_edit else date.today().isoformat(),
+            value=str(edit_item.get("date", "") or data_mgr.default_entry_date()) if is_edit else data_mgr.default_entry_date(),
         )
 
         def save_extra(e):
@@ -3291,11 +3311,21 @@ def main(page: ft.Page):
             on_click=reset_filters,
             visible=bool(f_count),
         )
+        # Always in sight, next to the search pill, as an icon so the header stays as short as before
+        projects_pill = ft.Container(
+            content=ft.Icon(ft.Icons.FOLDER_SPECIAL_OUTLINED, size=18, color=p["muted"]),
+            tooltip=t("proj_btn"),
+            bgcolor=p["surface"],
+            border=ft.Border.all(1, p["border"]),
+            border_radius=8,
+            padding=ft.Padding(10, 5, 10, 5),
+            on_click=lambda e: open_project_list_sheet(),
+        )
 
         tx_header_row = ft.Row(
             [
                 count_text_ctrl,
-                ft.Row([reset_btn_ctrl, calendar_pill, filter_pill], spacing=4, tight=True),
+                ft.Row([reset_btn_ctrl, projects_pill, calendar_pill, filter_pill], spacing=4, tight=True),
             ],
             alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
             vertical_alignment=ft.CrossAxisAlignment.CENTER,
@@ -3457,6 +3487,9 @@ def main(page: ft.Page):
             ]
             if is_want:
                 entry_tags.append(tag(t("badge_want"), "#F59E0B", p, 11))
+            proj_chip = project_tag(data_mgr, item, p, 11, on_click=lambda pid: open_project_view_sheet(pid))
+            if proj_chip is not None:
+                entry_tags.append(proj_chip)
 
             mid_items: List[ft.Control] = [
                 ft.Text(
@@ -3499,7 +3532,7 @@ def main(page: ft.Page):
             ]
             fx_txt = fx.foreign_note(item)
             if fx_txt:
-                right_items.append(ft.Text(fx_txt, size=11, italic=True, color=sub_col))
+                mid_items.append(ft.Container(ft.Text(fx_txt, size=11, color=sub_col, max_lines=1, overflow=ft.TextOverflow.ELLIPSIS), padding=ft.Padding(0, 3, 0, 1)))
             if is_rec:
                 right_items.append(
                     make_paid_toggle_btn(
@@ -3571,7 +3604,7 @@ def main(page: ft.Page):
                 border_color=p["rec_paid_border"],
                 padding=ft.Padding(12, 10, 12, 10),
                 radius=12,
-                on_click=None if data_mgr.view_mode else (lambda e, it=inc: open_extra_income_sheet(edit_item=it)),
+                on_click=None if data_mgr.entries_locked else (lambda e, it=inc: open_extra_income_sheet(edit_item=it)),
                 content=ft.Row(
                     [
                         ft.Container(
@@ -3663,7 +3696,7 @@ def main(page: ft.Page):
                             page.update()
 
                     add_income_btn = None
-                    if not data_mgr.view_mode:
+                    if not data_mgr.entries_locked:
                         add_income_btn = ft.Container(
                             content=ft.Icon(ft.Icons.PAYMENTS_OUTLINED, size=18, color=icon_color(ft.Icons.PAYMENTS_OUTLINED)),
                             bgcolor=p["surface_alt"],
@@ -4022,8 +4055,8 @@ def main(page: ft.Page):
             elif children:
                 rows.append(ft.Text(t("link_tag_includes", total=fmt_money(sum(map(entry_amount, children)))), size=13, color=p["primary_text"]))
 
-        if not data_mgr.view_mode:
-            if not is_rec:
+        if not data_mgr.entries_locked:
+            if not is_rec and not data_mgr.view_mode:
                 rows.append(
                     ft.OutlinedButton(
                         content=ft.Text(t("link_title"), size=13, weight=ft.FontWeight.W_600, color=p["text"]),
@@ -4031,7 +4064,7 @@ def main(page: ft.Page):
                         on_click=lambda e: (page.pop_dialog(), open_link_dialog(item["id"])),
                     )
                 )
-            if is_rec:
+            if is_rec and not data_mgr.view_mode:
                 if not is_paid:
                     rows.append(
                         ft.FilledButton(
@@ -6284,7 +6317,7 @@ def main(page: ft.Page):
 
     def open_transaction_sheet(prefill: Optional[Dict[str, Any]] = None, edit_item: Optional[Dict[str, Any]] = None):
         """Fast 3-second mobile Add/Edit Expense bottom sheet."""
-        if data_mgr.view_mode:
+        if data_mgr.entries_locked:
             return
         p = pal()
         lang = data_mgr.language
@@ -6330,9 +6363,12 @@ def main(page: ft.Page):
         date_in = make_date_field(
             label=t("csv_date"),
             placeholder=t("ph_date"),
-            value=initial.get("date", date.today().isoformat()),
+            value=initial.get("date", data_mgr.default_entry_date()),
         )
         comment_in = ft.TextField(label=t("csv_comment"), hint_text=t("ph_comment"), value=initial.get("comment", ""), dense=True)
+        # A new purchase starts with the project that is switched on; an edited one keeps its own
+        project_sel: List[Optional[int]] = [initial.get("project") if (is_edit or "project" in initial) else data_mgr.default_project_id()]
+        project_row = build_project_chips(page, data_mgr, t, p, project_sel[0], lambda pid: project_sel.__setitem__(0, pid))
 
         async def save(e):
             try:
@@ -6370,6 +6406,7 @@ def main(page: ft.Page):
                 "type": sel_type,
                 "necessity": sel_nec,
                 "comment": (comment_in.value or "").strip(),
+                "project": project_sel[0],
             }
             if foreign:
                 converted = await convert_foreign(page, data_mgr, t, show_toast, price, foreign)
@@ -6393,7 +6430,7 @@ def main(page: ft.Page):
                     commit_edit()
                 return
 
-            if sel_nec == "Unnecessary" and data_mgr.mindful_check:
+            if sel_nec == "Unnecessary" and data_mgr.mindful_check and not data_mgr.view_mode:
                 open_mindful_check_sheet(entry_data)
                 return
 
@@ -6497,6 +6534,7 @@ def main(page: ft.Page):
             nec_seg,
             date_in.control,
             comment_in,
+            project_row,
             ft.FilledButton(
                 content=ft.Text(t("btn_save_changes") if is_edit else t("btn_add_entry"), size=14, weight=ft.FontWeight.W_600),
                 bgcolor=p["primary"],
@@ -6516,6 +6554,39 @@ def main(page: ft.Page):
                 )
             )
         open_sheet(ft.Column(controls, scroll=ft.ScrollMode.ADAPTIVE, spacing=10, tight=True, horizontal_alignment=ft.CrossAxisAlignment.STRETCH))
+
+    # --- Projects ---
+
+    def open_project_list_sheet():
+        p = pal()
+        sheet_ref: List[Any] = []
+
+        def close():
+            page.pop_dialog()
+
+        body = build_project_list(
+            data_mgr, t, p, fmt_money,
+            on_open=lambda pid: (close(), open_project_view_sheet(pid)),
+            on_close=close,
+        )
+        sheet_ref.append(open_sheet(body))
+
+    def open_project_view_sheet(project_id: int):
+        p = pal()
+
+        def edit(item: Dict[str, Any]):
+            page.pop_dialog()
+            open_transaction_sheet(edit_item=item)
+
+        body = build_project_view(
+            page, data_mgr, t, p, project_id, fmt_money,
+            on_edit=edit,
+            on_changed=refresh_all,
+            on_close=lambda: page.pop_dialog(),
+            date_field=lambda label, value: make_date_field(label, value, allow_clear=True),
+            lang=data_mgr.language,
+        )
+        open_sheet(ft.Column([body], scroll=ft.ScrollMode.ADAPTIVE, tight=True))
 
     # --- Recurring Bill Sheet ---
 
@@ -7487,7 +7558,8 @@ def main(page: ft.Page):
                 "general": (t("settings_sec_language"), lambda: [panel([
                     ft.Row([ft.Dropdown(expand=True, label=t("settings_lbl_currency"), value=data_mgr.currency, disabled=data_mgr.has_financial_records(), options=[ft.DropdownOption(key=c, text=c) for c in CURRENCIES], on_select=on_curr)]),
                     ft.Row([ft.Dropdown(expand=True, label=t("settings_lbl_lang"), value=data_mgr.language, options=[ft.DropdownOption(key=code, text=label) for code, label in LANGUAGE_LABELS.items()], on_select=on_lang)]),
-                ], t("settings_sec_language"))]),
+                ], t("settings_sec_language")),
+                    panel([build_exchange_section(page, data_mgr, t, p, mobile=True)], t("fx_section"))]),
                 "food": (t("food_section"), lambda: [panel(
                     [build_food_settings(food, t, refresh_settings_in_place, p, page=page, lang=data_mgr.language,
                                          on_time=lambda: reminders.sync(page, data_mgr, t))], t("food_section"))]),
@@ -8030,6 +8102,22 @@ def main(page: ft.Page):
                 refresh_all()
 
     page.on_platform_brightness_change = on_brightness_change
+
+    async def on_app_lifecycle(e):
+        # Coming back from another app with the keyboard still open could leave the lower half of the
+        # screen blank (the keyboard's space was never given back). Nudging the page padding by a
+        # hair makes the app lay itself out again against the real screen size.
+        if e.state in (ft.AppLifecycleState.HIDE, ft.AppLifecycleState.PAUSE):
+            past_edit_ui.lock_when_leaving(data_mgr, on_past_locked)
+            return
+        if e.state not in (ft.AppLifecycleState.RESUME, ft.AppLifecycleState.SHOW):
+            return
+        for pad in (0.5, 0):
+            page.padding = pad
+            page.update()
+            await asyncio.sleep(0.12)
+
+    page.on_app_lifecycle_state_change = on_app_lifecycle
 
     # Mount & render
     if data_mgr.damaged:

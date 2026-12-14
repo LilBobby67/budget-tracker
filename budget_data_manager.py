@@ -19,6 +19,7 @@ import os
 import re
 import shutil
 import tempfile
+import time
 import sys
 from typing import Any, Dict, List, Optional, Tuple, Union
 
@@ -42,6 +43,7 @@ MONTHLY_DIR = "monthly_data"
 BACKUP_DIR = "backups"
 AUTO_BACKUPS_KEPT = 7
 DEFAULT_REMINDER_TIME = "10:00"
+PAST_EDIT_IDLE_SEC = 300  # an unlocked old period locks again after this long without a change
 
 
 def clock_time(value: Any) -> str:
@@ -106,6 +108,14 @@ SAVINGS_SOURCES = [
 SAVINGS_HORIZONS = (1, 3, 5, 10)
 DEFAULT_SIDEBAR_CARD_ORDER = ["salary", "spent", "balance", "savings", "daily", "burn", "want", "resisted"]
 UNGROUPED_REC_GROUP_KEY = "__ungrouped__"
+
+
+def _clean_fx_url(value: Any) -> str:
+    """The saved exchange-rate address if it is usable, else '' (the default)."""
+    import fx
+
+    text = str(value or "").strip()
+    return text if fx.valid_url(text) and text != fx.DEFAULT_URL else ""
 
 
 def normalize_ui_scale(val: Any) -> float:
@@ -1757,6 +1767,8 @@ def _transaction(rollover: str = ""):
                     if self.damaged:
                         raise BudgetError("damaged")
                     watched = (self.config_path, self.get_month_file_path(self.current_month))
+                    if self.past_unlocked and self.viewed_file_path:
+                        watched += (self.viewed_file_path,)
                     if any(self.store.changed_on_disk(p) for p in watched):
                         raise BudgetError("stale")
                     before = copy.deepcopy(
@@ -1812,6 +1824,7 @@ class BudgetDataManager:
         self.color_theme: str = "classic"
         self.theme_mode: str = "System"
         self.ui_scale: float = UI_SCALE_DEFAULT
+        self.fx_url: str = ""  # where exchange rates come from; empty = the default address
         self.mindful_check: bool = True
         self.recurring_bills_collapsed: bool = False
         self.extra_income_collapsed: bool = False
@@ -1829,6 +1842,7 @@ class BudgetDataManager:
         self.folder_emojis: Dict[str, str] = {}  # "todo:<name>" -> emoji shown in place of the folder icon
         self.presets: List[Dict[str, Any]] = []
         self.wishlist: List[Dict[str, Any]] = []
+        self.projects: List[Dict[str, Any]] = []
         self.recurring_bills: List[Dict[str, Any]] = []
         self.todo_tasks: List[Dict[str, Any]] = []
         self.savings_entries: List[Dict[str, Any]] = []
@@ -1852,6 +1866,10 @@ class BudgetDataManager:
         self.display_planned_next_payday: date = p_next
         self._period_bounds_cache: Dict[str, Tuple[date, date]] = {}
         self.view_mode: bool = False
+        self.past_unlocked: bool = False  # purchases of an old period may be changed (memory only, never saved)
+        self._past_touched: float = 0.0
+        self._past_snapshot: Optional[Dict[str, Any]] = None  # the old period as it was when editing began
+        self.last_discarded = False  # the last lock threw away unsaved changes
         self.viewed_file_path: Optional[str] = None
         self.salary: float = 0.0
         self.carryover: float = 0.0
@@ -2514,6 +2532,7 @@ class BudgetDataManager:
             "color_theme",
             "theme_mode",
             "ui_scale",
+            "fx_url",
             "mindful_check",
             "recurring_bills_collapsed",
             "extra_income_collapsed",
@@ -2530,6 +2549,7 @@ class BudgetDataManager:
             "folder_colors",
             "folder_emojis",
             "presets",
+            "projects",
             "wishlist",
             "purchases",
             "recurring_bills",
@@ -2575,6 +2595,7 @@ class BudgetDataManager:
                     raw_mode = cfg.get("theme_mode", COLOR_THEMES[self.color_theme]["default_appearance"])
                     self.theme_mode = raw_mode if raw_mode in APPEARANCE_MODES else "System"
                     self.ui_scale = normalize_ui_scale(cfg.get("ui_scale", UI_SCALE_DEFAULT))
+                    self.fx_url = _clean_fx_url(cfg.get("fx_url", ""))
                     self.mindful_check = bool(cfg.get("mindful_check", True))
                     self.recurring_bills_collapsed = bool(cfg.get("recurring_bills_collapsed", False))
                     self.extra_income_collapsed = bool(cfg.get("extra_income_collapsed", False))
@@ -2612,6 +2633,10 @@ class BudgetDataManager:
                     else:
                         self.presets = copy.deepcopy(DEFAULT_PRESETS)
                     self.wishlist = cfg.get("wishlist", []) if isinstance(cfg.get("wishlist"), list) else []
+                    self.projects = [
+                        p for p in (cfg.get("projects") if isinstance(cfg.get("projects"), list) else [])
+                        if isinstance(p, dict) and isinstance(p.get("id"), int) and str(p.get("name", "")).strip()
+                    ]
                     self.recurring_bills = (
                         cfg.get("recurring_bills", []) if isinstance(cfg.get("recurring_bills"), list) else []
                     )
@@ -2680,6 +2705,7 @@ class BudgetDataManager:
         self.color_theme = "classic"
         self.theme_mode = "System"
         self.ui_scale = UI_SCALE_DEFAULT
+        self.fx_url = ""
         self.mindful_check = True
         self.recurring_bills_collapsed = False
         self.extra_income_collapsed = False
@@ -2697,6 +2723,7 @@ class BudgetDataManager:
         self.folder_emojis = {}
         self.presets = copy.deepcopy(DEFAULT_PRESETS)
         self.wishlist = []
+        self.projects = []
         self.recurring_bills = []
         self.todo_tasks = []
         self.savings_entries = []
@@ -2820,6 +2847,7 @@ class BudgetDataManager:
             "color_theme": self.color_theme,
             "theme_mode": self.theme_mode,
             "ui_scale": self.ui_scale,
+            "fx_url": self.fx_url,
             "mindful_check": self.mindful_check,
             "recurring_bills_collapsed": self.recurring_bills_collapsed,
             "extra_income_collapsed": self.extra_income_collapsed,
@@ -2836,6 +2864,7 @@ class BudgetDataManager:
             "folder_colors": self.folder_colors,
             "folder_emojis": self.folder_emojis,
             "presets": self.presets,
+            "projects": self.projects,
             "wishlist": self.wishlist,
             "recurring_bills": self.recurring_bills,
             "todo_tasks": self.todo_tasks,
@@ -2908,6 +2937,7 @@ class BudgetDataManager:
             if path not in self.damaged:
                 self.damaged.append(path)
             data = {}
+        self.lock_past()  # a draft belongs to the data that was on screen; reloading replaces it
         self.active_display_month = month_key
         self.view_mode = month_key != self.current_month
 
@@ -2976,6 +3006,7 @@ class BudgetDataManager:
             return False, str(err)
 
         self.view_mode = True
+        self.lock_past()
         self.viewed_file_path = file_path
         self.active_display_month = label_month or str(data.get("month") or os.path.basename(file_path))
         self._apply_period_bounds_for_load(self.active_display_month, data)
@@ -3091,6 +3122,8 @@ class BudgetDataManager:
     @_transaction()
     def save_current_month(self, closed: bool = False):
         if self.view_mode:
+            if not self.entries_locked:
+                self._past_touched = time.monotonic()  # kept in memory until it is saved on purpose
             return
         path = self.get_month_file_path(self.current_month)
         now_iso = datetime.now().isoformat(timespec="seconds")
@@ -3118,6 +3151,170 @@ class BudgetDataManager:
         if closed:
             payload["closed_at"] = now_iso
         self._write_json(path, payload)
+
+    # --- Fixing a mistake in an old period ---
+
+    @property
+    def entries_locked(self) -> bool:
+        """True while purchases and extra income cannot be changed: an old period is open and it
+        has not been unlocked (or the unlock ran out after a few minutes without changes)."""
+        if not self.view_mode:
+            return False
+        if self.past_unlocked and time.monotonic() - self._past_touched <= PAST_EDIT_IDLE_SEC:
+            return False
+        self.lock_past()
+        return True
+
+    def default_entry_date(self) -> str:
+        """Today, or the nearest day of the period on screen when that is an old one."""
+        today = date.today()
+        if self.view_mode:
+            if today < self.period_start:
+                return self.period_start.isoformat()
+            if today > self.period_end:
+                return self.period_end.isoformat()
+        return today.isoformat()
+
+    def can_unlock_past(self) -> bool:
+        """A saved period of its own (not a file opened from elsewhere) that is not the current one."""
+        return bool(
+            self.view_mode
+            and not self.damaged
+            and self.viewed_file_path
+            and self.active_display_month != self.current_month
+            and os.path.abspath(self.viewed_file_path) == os.path.abspath(self.get_month_file_path(self.active_display_month))
+        )
+
+    def unlock_past(self) -> bool:
+        if not self.can_unlock_past():
+            return False
+        self.past_unlocked, self._past_touched = True, time.monotonic()
+        self._past_snapshot = copy.deepcopy(
+            {"entries": self.entries, "extra_incomes": self.extra_incomes, "resisted": self.resisted}
+        )
+        self.last_discarded = False
+        return True
+
+    def lock_past(self) -> bool:
+        """Lock again and throw away whatever was not saved. True if it was unlocked."""
+        was, self.past_unlocked = self.past_unlocked, False
+        snap, self._past_snapshot = self._past_snapshot, None
+        if was and snap is not None:
+            self.last_discarded = self._past_dirty(snap)
+            self.entries, self.extra_incomes, self.resisted = snap["entries"], snap["extra_incomes"], snap["resisted"]
+        return was
+
+    def _past_dirty(self, snap: Dict[str, Any]) -> bool:
+        return any(getattr(self, k) != snap[k] for k in ("entries", "extra_incomes", "resisted"))
+
+    @property
+    def past_has_changes(self) -> bool:
+        return bool(self.past_unlocked and self._past_snapshot is not None and self._past_dirty(self._past_snapshot))
+
+    def past_seconds_left(self) -> float:
+        if not self.past_unlocked:
+            return 0.0
+        return max(0.0, PAST_EDIT_IDLE_SEC - (time.monotonic() - self._past_touched))
+
+    def past_changes(self) -> List[Dict[str, Any]]:
+        """What was added, removed or changed since editing began (for the save confirmation)."""
+        snap = self._past_snapshot
+        if not self.past_unlocked or snap is None:
+            return []
+        out: List[Dict[str, Any]] = []
+        for kind, key, amount, label in (
+            ("entry", "entries", "price", lambda r: str(r.get("description") or r.get("category") or "")),
+            ("income", "extra_incomes", "amount", lambda r: str(r.get("comment") or r.get("tag") or "")),
+        ):
+            old = {r.get("id"): r for r in snap[key]}
+            new = {r.get("id"): r for r in getattr(self, key)}
+            for rid, r in new.items():
+                if rid not in old:
+                    out.append({"kind": kind, "op": "added", "label": label(r), "date": r.get("date", ""), "old": None, "new": float(r.get(amount, 0) or 0)})
+                elif r != old[rid]:
+                    out.append({"kind": kind, "op": "changed", "label": label(r), "date": r.get("date", ""),
+                                "old": float(old[rid].get(amount, 0) or 0), "new": float(r.get(amount, 0) or 0)})
+            for rid, r in old.items():
+                if rid not in new:
+                    out.append({"kind": kind, "op": "removed", "label": label(r), "date": r.get("date", ""), "old": float(r.get(amount, 0) or 0), "new": None})
+        return out
+
+    @staticmethod
+    def _carry_out(doc: Dict[str, Any], key: str, savings_entries: List[Dict[str, Any]]) -> float:
+        """What a period passes on to the next one: the same sum the payday rollover makes."""
+        entries = doc.get("entries", [])
+        spent = sum(float(e.get("price", 0.0) or 0.0) for e in entries) if isinstance(entries, list) else 0.0
+        spent += savings_set_aside(savings_entries, key)
+        extra = sum_extra_incomes(doc.get("extra_incomes", []))
+        return round(max(0.0, period_base_salary(doc) + period_carryover(doc) + extra - spent), 2)
+
+    def _plan_past(self) -> Tuple[List[Tuple[str, Dict[str, Any]]], List[Dict[str, Any]]]:
+        """What saving the draft would write: the old period, then each later period whose starting
+        money changes (each takes over what the one before it passes on). Nothing is written here."""
+        key = self.active_display_month
+        path = self.get_month_file_path(key)
+        doc = self.store.read(path)
+        if doc is None:
+            return [], []
+        doc = copy.deepcopy(doc)
+        before = self._carry_out(doc, key, self.savings_entries)
+        doc["entries"] = copy.deepcopy(self.entries)
+        doc["extra_incomes"] = copy.deepcopy(self.extra_incomes)
+        doc["resisted"] = copy.deepcopy(self.resisted)
+        doc["last_saved_at"] = datetime.now().isoformat(timespec="seconds")
+        writes: List[Tuple[str, Dict[str, Any]]] = [(path, doc)]
+        changes: List[Dict[str, Any]] = []
+        after = self._carry_out(doc, key, self.savings_entries)
+        if abs(after - before) < 0.005:
+            return writes, changes
+        chain = []
+        for other in self.list_available_months():
+            other_path = self.get_month_file_path(other)
+            other_doc = self.store.read(other_path)
+            if not isinstance(other_doc, dict):
+                continue
+            start = parse_iso_date(str(other_doc.get("period_start", ""))) or month_bounds(other)[0]
+            chain.append((start, other, other_path, copy.deepcopy(other_doc)))
+        chain.sort(key=lambda item: (item[0], item[1]))
+        keys = [item[1] for item in chain]
+        if key not in keys:
+            return writes, changes
+        carried = after
+        for _start, other, other_path, other_doc in chain[keys.index(key) + 1:]:
+            old = period_carryover(other_doc)
+            if abs(carried - old) < 0.005:
+                break  # nothing changes from here on
+            if not other_doc.get("salary_excludes_carryover"):
+                other_doc["salary"] = period_base_salary(other_doc)  # keep the pay apart from the carryover
+                other_doc["salary_excludes_carryover"] = True
+            other_doc["carryover"] = carried
+            other_doc["last_saved_at"] = datetime.now().isoformat(timespec="seconds")
+            writes.append((other_path, other_doc))
+            changes.append(
+                {"period": other, "label": self.format_period(other, compact=True), "old": old, "new": carried,
+                 "current": other == self.current_month}
+            )
+            carried = self._carry_out(other_doc, other, self.savings_entries)
+        return writes, changes
+
+    def past_impact(self) -> List[Dict[str, Any]]:
+        """Which later periods would get a different starting money if the draft were saved."""
+        if not self.past_has_changes:
+            return []
+        return self._plan_past()[1]
+
+    @_transaction()
+    def commit_past(self) -> List[Dict[str, Any]]:
+        """Save the draft (all periods together, or none), then lock. Returns the starting-money changes."""
+        if self.entries_locked:
+            raise BudgetError("period_locked")
+        writes, changes = self._plan_past()
+        if not writes:  # the period file is gone: nothing to save into
+            raise BudgetError("stale")
+        for path, doc in writes:
+            self._write_json(path, doc)
+        self.past_unlocked, self._past_snapshot, self.last_discarded = False, None, False
+        return changes
 
     @_transaction()
     def manual_save(self) -> Optional[str]:
@@ -3538,7 +3735,7 @@ class BudgetDataManager:
         main_iso, from_iso = fx.iso_code(self.currency), fx.iso_code(symbol)
         if from_iso == main_iso:
             return {"amount": round(value, 2), "rate": 1.0, "ts": 0.0, "stale": False}
-        quote = fx.get_quote(main_iso, self.base_dir)
+        quote = fx.get_quote(main_iso, self.base_dir, url=self.fx_url or None)
         converted = fx.to_main(value, from_iso, main_iso, quote["rates"])
         if converted is None:
             return None
@@ -3570,7 +3767,7 @@ class BudgetDataManager:
         """Warm the rate cache (call from a background thread)."""
         import fx
 
-        fx.get_rates(fx.iso_code(self.currency), self.base_dir)
+        fx.get_rates(fx.iso_code(self.currency), self.base_dir, url=self.fx_url or None)
 
     @_transaction("continue")
     def set_currency(self, currency: str):
@@ -3610,6 +3807,13 @@ class BudgetDataManager:
             self.save_config()
 
     @_transaction()
+    def set_fx_url(self, url: str) -> str:
+        """Choose where exchange rates come from; '' goes back to the default. Returns what was saved."""
+        self.fx_url = _clean_fx_url(url)
+        self.save_config()
+        return self.fx_url
+
+    @_transaction()
     def set_ui_scale(self, scale: float) -> float:
         target = normalize_ui_scale(scale)
         if abs(target - self.ui_scale) >= 1e-4:
@@ -3635,6 +3839,8 @@ class BudgetDataManager:
     @_transaction("continue")
     def add_entry(self, entry_data: Dict[str, Any]) -> Dict[str, Any]:
         """Add an entry at index 0 of the current month (matching budget_app.py)."""
+        if self.entries_locked:
+            raise BudgetError("period_locked")
         new_entry: Dict[str, Any] = {
             "id": next_id(self.entries),
             "uid": uuid.uuid4().hex,
@@ -3658,6 +3864,8 @@ class BudgetDataManager:
             new_entry["recurring_id"] = entry_data["recurring_id"]
             new_entry["paid"] = bool(entry_data.get("paid", False))
             new_entry["recurring_group"] = str(entry_data.get("recurring_group", "") or "").strip()
+        if self.get_project(entry_data.get("project")) is not None:
+            new_entry["project"] = entry_data["project"]
         self.entries.insert(0, new_entry)
         self.save_current_month()
         return new_entry
@@ -3665,6 +3873,8 @@ class BudgetDataManager:
     @_transaction("abort")
     def update_entry(self, entry_id: int, entry_data: Dict[str, Any]) -> bool:
         """Update an existing entry."""
+        if self.entries_locked:
+            raise BudgetError("period_locked")
         for item in self.entries:
             if item.get("id") == entry_id:
                 item["date"] = entry_data.get("date", item["date"])
@@ -3683,6 +3893,11 @@ class BudgetDataManager:
                 else:
                     item["price"] = new_price
                 item["comment"] = entry_data.get("comment", item.get("comment", "")).strip()
+                if "project" in entry_data:
+                    if self.get_project(entry_data["project"]) is not None:
+                        item["project"] = entry_data["project"]
+                    else:
+                        item.pop("project", None)
                 self.save_current_month()
                 return True
         return False
@@ -3690,6 +3905,8 @@ class BudgetDataManager:
     @_transaction("abort")
     def delete_entry(self, entry_id: int) -> Optional[Dict[str, Any]]:
         """Delete an entry. If it was a recurring entry, mark its recurring_id dismissed for this month."""
+        if self.entries_locked:
+            raise BudgetError("period_locked")
         target = next((e for e in self.entries if e.get("id") == entry_id), None)
         if not target:
             return None
@@ -4623,6 +4840,127 @@ class BudgetDataManager:
             buckets.append((UNGROUPED_REC_GROUP_KEY, "", by_group[""]))
         return True, buckets
 
+    # --- Projects: a label that gathers purchases from any period ---
+
+    def get_project(self, project_id: Any) -> Optional[Dict[str, Any]]:
+        if not isinstance(project_id, int) or isinstance(project_id, bool):
+            return None
+        return next((p for p in self.projects if p.get("id") == project_id), None)
+
+    def project_is_default(self, project: Dict[str, Any], today: Optional[date] = None) -> bool:
+        """New purchases start with the project chosen only while it is switched on and today is
+        inside its optional dates."""
+        if not project.get("active") or project.get("closed"):
+            return False
+        today = today or date.today()
+        start, end = parse_iso_date(str(project.get("start", "") or "")), parse_iso_date(str(project.get("end", "") or ""))
+        return (start is None or today >= start) and (end is None or today <= end)
+
+    def default_project_id(self, today: Optional[date] = None) -> Optional[int]:
+        return next((p["id"] for p in self.projects if self.project_is_default(p, today)), None)
+
+    @staticmethod
+    def _project_dates(start: Any, end: Any) -> Tuple[str, str]:
+        s, e = parse_iso_date(str(start or "")), parse_iso_date(str(end or ""))
+        if s is not None and e is not None and e < s:
+            s, e = e, s
+        return (s.isoformat() if s else ""), (e.isoformat() if e else "")
+
+    @_transaction()
+    def add_project(self, name: str, start: str = "", end: str = "") -> Optional[Dict[str, Any]]:
+        """A new project, switched off. A name that already exists gives that project back."""
+        name = " ".join(str(name or "").split())[:40]
+        if not name:
+            return None
+        same = next((p for p in self.projects if p["name"].casefold() == name.casefold()), None)
+        if same is not None:
+            return same
+        s, e = self._project_dates(start, end)
+        project = {"id": next_id(self.projects), "name": name, "active": False, "closed": False, "start": s, "end": e}
+        self.projects.append(project)
+        self.save_config()
+        return project
+
+    @_transaction()
+    def update_project(self, project_id: int, **fields: Any) -> Optional[Dict[str, Any]]:
+        """Change name, active, start, end or closed. Only one project at a time is the default.
+        A closed project is kept as it is until it is reactivated."""
+        target = self.get_project(project_id)
+        if target is None:
+            return None
+        if "closed" in fields:
+            target["closed"] = bool(fields["closed"])
+            if target["closed"]:
+                target["active"] = False  # finished: never the default again
+        if target.get("closed"):
+            self.save_config()
+            return target
+        if "name" in fields:
+            name = " ".join(str(fields["name"] or "").split())[:40]
+            if name and not any(p is not target and p["name"].casefold() == name.casefold() for p in self.projects):
+                target["name"] = name
+        if "start" in fields or "end" in fields:
+            target["start"], target["end"] = self._project_dates(
+                fields.get("start", target.get("start", "")), fields.get("end", target.get("end", ""))
+            )
+        if "active" in fields:
+            target["active"] = bool(fields["active"])
+            if target["active"]:
+                for other in self.projects:
+                    if other is not target:
+                        other["active"] = False
+        self.save_config()
+        return target
+
+    def project_entries(self, project_id: int) -> List[Dict[str, Any]]:
+        """Every purchase with this project from all periods, newest first. ``editable`` is true
+        only for the period that is open for changes."""
+        out: List[Dict[str, Any]] = []
+        for key in self.list_available_months():
+            if key == self.active_display_month:
+                items = self.entries
+            else:
+                try:
+                    data = self.store.read(self.get_month_file_path(key))
+                except DamagedFile:
+                    continue
+                items = data.get("entries", []) if isinstance(data, dict) else []
+            editable = key == self.current_month and not self.view_mode
+            out += [
+                {"month": key, "entry": e, "editable": editable}
+                for e in items if isinstance(e, dict) and e.get("project") == project_id
+            ]
+        out.sort(key=lambda r: (str(r["entry"].get("date", "")), r["entry"].get("id") or 0), reverse=True)
+        return out
+
+    def project_summary(self, project_id: int) -> Dict[str, Any]:
+        """Total, number of purchases, first/last date and the total per category."""
+        rows = self.project_entries(project_id)
+        by_cat: Dict[str, float] = {}
+        total = 0.0
+        for r in rows:
+            amount = entry_amount(r["entry"])
+            total += amount
+            cat = str(r["entry"].get("category", "Other"))
+            by_cat[cat] = by_cat.get(cat, 0.0) + amount
+        dates = sorted(str(r["entry"].get("date", "")) for r in rows if r["entry"].get("date"))
+        return {
+            "count": len(rows),
+            "total": round(total, 2),
+            "first": dates[0] if dates else "",
+            "last": dates[-1] if dates else "",
+            "by_category": sorted(((c, round(v, 2)) for c, v in by_cat.items()), key=lambda kv: -kv[1]),
+        }
+
+    @_transaction()
+    def delete_project(self, project_id: int) -> bool:
+        """Only a project without purchases can go: purchases in past periods keep its number."""
+        if self.get_project(project_id) is None or self.project_entries(project_id):
+            return False
+        self.projects = [p for p in self.projects if p.get("id") != project_id]
+        self.save_config()
+        return True
+
     # --- Presets CRUD ---
 
     @_transaction()
@@ -4770,7 +5108,7 @@ class BudgetDataManager:
         comment: str = "",
         entry_date: Optional[str] = None,
     ) -> Optional[Dict[str, Any]]:
-        if self.view_mode:
+        if self.entries_locked:
             return None
         amt = _money(amount)
         if amt <= 0:
@@ -4806,7 +5144,7 @@ class BudgetDataManager:
         comment: str = "",
         entry_date: Optional[str] = None,
     ) -> Optional[Dict[str, Any]]:
-        if self.view_mode:
+        if self.entries_locked:
             return None
         amt = _money(amount)
         if amt <= 0:
@@ -4828,7 +5166,7 @@ class BudgetDataManager:
 
     @_transaction("abort")
     def delete_extra_income(self, item_id: int) -> Optional[Dict[str, Any]]:
-        if self.view_mode:
+        if self.entries_locked:
             return None
         for idx, item in enumerate(self.extra_incomes):
             if item.get("id") == item_id:

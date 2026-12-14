@@ -1,24 +1,25 @@
 """Exchange rates for per-entry foreign currencies.
 
-The API key is read from the EXCHANGE_API_KEY environment variable or from an
-``API.env`` file (``EXCHANGE_API_KEY=...``, or a bare key on one line) found next to the
-program, in the data folder or the working directory. The key is never committed or logged.
-Without a key the free keyless endpoint is used. Rates are cached in ``fx_rates.json`` so
-the app keeps working offline.
+Rates come from a public address that needs no key (``DEFAULT_URL``, the open access service of
+ExchangeRate-API). The address can be changed in Settings in case it closes: ``{base}`` in it stands for
+the main currency's ISO code, and the answer must list the rates under ``rates`` or ``conversion_rates``.
+Rates are cached in ``fx_rates.json`` so the app keeps working offline, and after a failed attempt the
+address is left alone for an hour.
 """
 from __future__ import annotations
 
 import json
 import os
-import re
-import sys
 import time
 import urllib.request
-from typing import Dict, Iterable, Optional
+from typing import Dict, Optional
 
 CACHE_FILE = "fx_rates.json"
 CACHE_TTL_SEC = 12 * 3600
-ENV_NAME = "EXCHANGE_API_KEY"
+DEFAULT_URL = "https://open.er-api.com/v6/latest/{base}"
+PROVIDER_URL = "https://www.exchangerate-api.com"
+RETRY_AFTER_SEC = 3600
+_failed: Dict[str, float] = {}  # address -> when it last failed (this run only)
 
 # UI currency symbol -> ISO code
 ISO = {"€": "EUR", "$": "USD", "£": "GBP", "¥": "JPY", "zł": "PLN", "CHF": "CHF", "C$": "CAD", "A$": "AUD"}
@@ -36,80 +37,69 @@ def iso_code(symbol: str) -> str:
     return ISO.get(symbol, symbol)
 
 
-def load_api_key(extra_dirs: Iterable[str] = ()) -> str:
-    key = os.environ.get(ENV_NAME, "").strip()
-    if key:
-        return key
-    dirs = list(extra_dirs) + [os.getcwd(), os.path.dirname(os.path.abspath(sys.argv[0] or "."))]
-    if getattr(sys, "frozen", False):
-        dirs.append(os.path.dirname(sys.executable))
-    for d in dirs:
-        path = os.path.join(d, "API.env")
-        try:
-            with open(path, encoding="utf-8-sig") as fh:
-                for raw in fh:
-                    line = raw.strip()
-                    if not line or line.startswith("#"):
-                        continue
-                    if "=" in line:
-                        name, _, val = line.partition("=")
-                        if name.strip().upper().endswith("KEY") or name.strip().upper() in ("API", "API_KEY"):
-                            return val.strip().strip("\"'")
-                    elif re.fullmatch(r"[A-Za-z0-9]{12,}", line):
-                        return line
-        except OSError:
-            continue
-    return ""
+def valid_url(url: str) -> bool:
+    """An https address with {base} in it, as the settings page asks for."""
+    return (isinstance(url, str) and url.startswith("https://") and "{base}" in url
+            and len(url) <= 300 and not any(ch.isspace() for ch in url))
 
 
-def _fetch(base: str, key: str, timeout: float = 8.0) -> Dict[str, float]:
-    url = (
-        f"https://v6.exchangerate-api.com/v6/{key}/latest/{base}"
-        if key
-        else f"https://open.er-api.com/v6/latest/{base}"
-    )
-    req = urllib.request.Request(url, headers={"User-Agent": "BudgetTracker"})
+def _fetch(base: str, url: str, timeout: float = 8.0) -> Dict[str, float]:
+    req = urllib.request.Request(url.replace("{base}", base), headers={"User-Agent": "BudgetTracker"})
     with urllib.request.urlopen(req, timeout=timeout) as resp:
         data = json.loads(resp.read().decode("utf-8"))
     rates = data.get("conversion_rates") or data.get("rates") or {}
     return {k: float(v) for k, v in rates.items() if isinstance(v, (int, float)) and v > 0}
 
 
-def get_quote(base_iso: str, cache_dir: str, *, force: bool = False, key: Optional[str] = None) -> Dict:
+def last_update(cache_dir: str) -> Optional[float]:
+    """When the saved rates were fetched (Unix time), or None if there are none."""
+    try:
+        with open(os.path.join(cache_dir, CACHE_FILE), encoding="utf-8") as fh:
+            return float(json.load(fh)["ts"]) or None
+    except (OSError, ValueError, TypeError, KeyError):
+        return None
+
+
+def get_quote(base_iso: str, cache_dir: str, *, force: bool = False, url: Optional[str] = None) -> Dict:
     """Rates per 1 ``base_iso`` with their age: {"rates", "ts", "stale"}.
 
-    Fresh cache -> network -> old cache (stale=True) -> no rates.
+    Fresh cache -> network -> old cache (stale=True) -> no rates. ``url`` is the address to ask (default
+    ``DEFAULT_URL``); rates saved from another address are not used.
     """
+    url = url or DEFAULT_URL
     path = os.path.join(cache_dir, CACHE_FILE)
     try:
         with open(path, encoding="utf-8") as fh:
             cached = json.load(fh)
         rates = {k: float(v) for k, v in cached["rates"].items() if 0 < float(v) < float("inf")}
         ts = float(cached["ts"])
-        if cached["base"] != base_iso:
+        if cached["base"] != base_iso or cached.get("url", DEFAULT_URL) != url:
             rates, ts = {}, 0.0
     except (OSError, ValueError, TypeError, KeyError, AttributeError):
         rates, ts = {}, 0.0
     if rates and not force and 0 <= time.time() - ts < CACHE_TTL_SEC:
         return {"rates": rates, "ts": ts, "stale": False}
-    try:
-        fetched = _fetch(base_iso, load_api_key([cache_dir]) if key is None else key)
+    if force or time.time() - _failed.get(url, 0.0) >= RETRY_AFTER_SEC:
+        try:
+            fetched = _fetch(base_iso, url)
+        except Exception:
+            fetched = {}
         if fetched:
+            _failed.pop(url, None)
             now = time.time()
             try:
                 with open(path, "w", encoding="utf-8") as fh:
-                    json.dump({"base": base_iso, "ts": now, "rates": fetched}, fh)
+                    json.dump({"base": base_iso, "ts": now, "rates": fetched, "url": url}, fh)
             except OSError:
                 pass
             return {"rates": fetched, "ts": now, "stale": False}
-    except Exception:
-        pass
+        _failed[url] = time.time()
     return {"rates": rates, "ts": ts, "stale": bool(rates)}
 
 
-def get_rates(base_iso: str, cache_dir: str, *, force: bool = False, key: Optional[str] = None) -> Dict[str, float]:
+def get_rates(base_iso: str, cache_dir: str, *, force: bool = False, url: Optional[str] = None) -> Dict[str, float]:
     """Units of each currency per 1 ``base_iso`` (may be old; see ``get_quote``)."""
-    return get_quote(base_iso, cache_dir, force=force, key=key)["rates"]
+    return get_quote(base_iso, cache_dir, force=force, url=url)["rates"]
 
 
 def to_main(amount: float, from_iso: str, main_iso: str, rates: Dict[str, float]) -> Optional[float]:

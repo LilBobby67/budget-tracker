@@ -281,6 +281,13 @@ def test_csv_formulas_are_written_as_text(tmp_path):
     assert row[2] == "'=HYPERLINK(\"x\")" and row[7] == "'@SUM(1)" and row[6] == "-3.00"
 
 
+@pytest.fixture(autouse=True)
+def _forget_failed_addresses():
+    fx._failed.clear()
+    yield
+    fx._failed.clear()
+
+
 # --- M7: old rates ------------------------------------------------------------
 
 def test_old_rate_is_reported_with_its_age(tmp_path, monkeypatch):
