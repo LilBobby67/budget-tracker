@@ -1,7 +1,17 @@
 # Continuing work on another PC
 
-State as of 2026-12-13: `main` is the working branch and v2.14.0 is the latest tag. Older `feature/*`,
+State as of 2026-12-14: `main` is the working branch and v2.14.0 is the latest tag. Older `feature/*`,
 `fix/*` and `ui/*` branches are finished work.
+
+## Where things stand
+
+Nothing is half done: everything built so far is committed and released. To check after v2.14.0:
+
+- The release run for the tag was still going when this was written (`gh run list`).
+- The phone layout of the new Food features has not been checked on a real phone or in screenshots: quick add by
+  weight, editing food, the goal window, activity card and charts, and the advice cards.
+- Wellbeing reminder (v2.12.0) not yet seen on a real phone.
+- A build-muscle or maintain target saved before v2.14.0 is 5 % low until "Use as my daily targets" is tapped.
 
 ## Setup
 
