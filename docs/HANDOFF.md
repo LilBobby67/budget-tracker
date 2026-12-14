@@ -1,6 +1,6 @@
 # Continuing work on another PC
 
-State as of 2026-12-14: `main` is the working branch and v2.15.0 is the latest tag. Older `feature/*`,
+State as of 2026-12-14: `main` is the working branch and v2.15.1 is the latest tag. Older `feature/*`,
 `fix/*` and `ui/*` branches are finished work.
 
 ## Where things stand
@@ -24,6 +24,8 @@ Nothing is half done: everything built so far is committed and released. To chec
   `budget_data_manager.py`.
 - Not yet seen on a real phone: the banner with Save/Cancel, the save popup, and the keyboard-blank fix on the
   to-do screen. The Estonian and Russian texts have not been read by a speaker.
+
+v2.15.1 fixes a crash when searching for an ingredient while making a recipe (seen on a real phone).
 
 ## Setup
 

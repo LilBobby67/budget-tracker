@@ -852,3 +852,20 @@ def test_only_a_diet_aims_below_the_estimated_burn():
     assert keep["options"][0]["kcal"] == int(burn // 10 * 10)
     first = lose["options"][0]
     assert first["kcal"] == int((burn * nd.SAFETY - first["rate"] * nd.KCAL_PER_KG / 7) // 10 * 10)
+
+
+def test_searching_for_an_ingredient_updates_only_what_is_on_screen(tmp_path, monkeypatch):
+    manager, food = BudgetDataManager(base_dir=str(tmp_path)), Nutrition(str(tmp_path))
+    page = fake_page()
+    colours = dict.fromkeys(("primary_text", "danger_text", "primary", "text", "muted", "surface", "border"), "#000000")
+    screen = nutrition_ui._Screen(page, manager, food, colours, lambda key, **kw: key, True, lambda x: x, lambda: None)
+    for meal in ("", "lunch"):
+        screen.pick_food(lambda f: None, meal)
+        shown = list(walk([page.dialogs[-1]]))
+        updated = []
+        for kind in (ft.Row, ft.Column):
+            monkeypatch.setattr(kind, "update", lambda self: updated.append(self))
+        search = next(c for c in shown if isinstance(c, ft.TextField))
+        search.value = "egg"
+        search.on_change(None)
+        assert updated and all(any(c is seen for seen in shown) for c in updated)

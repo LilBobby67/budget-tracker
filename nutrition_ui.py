@@ -338,7 +338,8 @@ class _Screen:
 
         def typed(e) -> None:
             fill()
-            tabs.update()
+            if meal:  # without one the tabs are not in the dialog, and updating them crashes
+                tabs.update()
             results.update()
 
         search = ft.TextField(hint_text=self.t("food_search"), prefix_icon=ft.Icons.SEARCH, color=self.p["text"], on_change=typed, autofocus=not self.mobile)
