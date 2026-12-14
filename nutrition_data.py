@@ -83,6 +83,9 @@ def default_data() -> Dict[str, Any]:
         "protein_first": False,  # the simple view: calories only
         "show_protein": False,  # in the simple view, protein beside the calories
         "water_on": True,
+        "workouts_on": True,
+        "workouts": {},  # day -> [WORKOUTS done], only to look back at: no calories follow from it
+        "workouts_closed": "",  # the day the Today tab's activity question was last answered
         "targets": {"kcal": 0, "protein": 0, "carbs": 0, "fat": 0, "water": 2000},
         "foods": [],
         "recipes": [],
@@ -93,6 +96,8 @@ def default_data() -> Dict[str, Any]:
         "diet_break_ended": "",  # the last day of the latest break
         "breaks": {},  # first day of a finished break -> {"to", "kcal", "carbs"}, to judge those days fairly
         "mood_hide_until": "",  # no calorie advice from the wellbeing ratings before this day
+        "weight_hide_until": "",  # no calorie advice from the weigh-ins before this day
+        "target_kg": 0.0,  # the weight the calorie target was chosen at
         "quick_per100": False,  # how quick add was last filled in
         "water": {},
         "weights": {},
@@ -102,7 +107,7 @@ def default_data() -> Dict[str, Any]:
         "height_cm": 0,
         # for BMI and body fat; all optional, 0 / "" mean not given
         "body": {"sex": "", "birth_year": 0, "waist": 0, "neck": 0, "hip": 0, "lower_limits": False, "activity": ""},
-        "goal": {"weight": 0, "pace": "steady"},
+        "goal": {"weight": 0, "pace": "steady", "kind": ""},  # kind: see KINDS; "" for older data
         "meals": [],  # saved meals, logged again in one tap
         "prepped": [],  # portions of a cooked batch waiting on their day to be eaten
         "reminders": {"dinner_on": False, "dinner_at": "19:00", "weigh_on": False, "weigh_at": "08:00", "weigh_day": "0",
@@ -176,10 +181,19 @@ def bmi_body_fat(value: float, age: int, sex: str) -> Optional[float]:
 
 ACTIVITY = {"sedentary": 1.2, "light": 1.375, "moderate": 1.55, "very": 1.725, "extra": 1.9}
 PACES = ("gentle", "steady", "fast", "extreme")
+KINDS = ("lose", "build", "maintain")
+WORKOUTS = ("gym", "run", "walk", "bike", "swim", "sport", "other")
+PROTEIN_PER_KG = {"lose": 1.8, "build": 1.8, "maintain": 1.5}
+FAT_SHARE = {"lose": 0.3, "build": 0.25, "maintain": 0.3}
+WEIGHT_STEP = 150  # kcal added or taken when the weigh-ins do not follow a muscle-building plan
+WEIGHT_HIDE_DAYS = 21  # new targets get this long before the weigh-ins are judged again
+# daily weight swings by more than a muscle-building week adds, so a trend needs this much to show
+WEIGH_INS, WEIGH_DAYS = 4, 21
+TARGET_DRIFT = 100  # kcal the suggestion must have moved with the weight before an update is offered
 LOSS_RATES = dict(zip(PACES, (0.25, 0.5, 0.75, 1.0)))  # kg a week
 GAIN_RATES = dict(zip(PACES, (0.15, 0.25, 0.4)))  # no extreme way up
 KCAL_PER_KG = 7700
-SAFETY = 0.95  # what people report about activity and food is rarely exact, so aim a little lower
+SAFETY = 0.95  # what people report about activity and food is rarely exact, so a diet aims a little lower
 FLOOR = {"female": 1200, "male": 1500}  # never suggest less
 
 
@@ -189,25 +203,35 @@ def resting_kcal(sex: str, kg: float, height_cm: float, age: int) -> float:
 
 
 def calorie_plan(sex: str, kg: float, height_cm: float, age: int, activity: str, goal_kg: float,
-                 today: Optional[date] = None) -> Dict[str, Any]:
-    """Suggested daily calories on the way to ``goal_kg``. ``status`` says why there is no suggestion:
+                 today: Optional[date] = None, kind: str = "") -> Dict[str, Any]:
+    """Suggested daily calories on the way to ``goal_kg``. ``kind`` is what the person is after (KINDS);
+    without it the direction is read from the goal weight. Only losing needs a goal weight. ``status`` says why there is no suggestion:
     "missing" inputs, "young", or a "goal_low" for the height."""
-    if sex not in FLOOR or not (kg and height_cm and age and activity in ACTIVITY and goal_kg):
+    needs_goal = kind in ("", "lose")
+    if sex not in FLOOR or not (kg and height_cm and age and activity in ACTIVITY and (goal_kg or not needs_goal)):
         return {"status": "missing"}
     if age < ADULT_AGE:
         return {"status": "young"}
     lowest = healthy_weights(height_cm)[0]
-    if goal_kg < lowest - 0.05 and goal_kg < kg + 0.5:
+    if needs_goal and goal_kg < lowest - 0.05 and goal_kg < kg + 0.5:
         return {"status": "goal_low", "lowest": lowest}
     today = today or date.today()
-    maintain = resting_kcal(sex, kg, height_cm, age) * ACTIVITY[activity] * SAFETY
-    away = goal_kg - kg
+    maintain = resting_kcal(sex, kg, height_cm, age) * ACTIVITY[activity]
+    cautious = maintain * SAFETY  # only for losing: aiming low would eat into keeping or building
+    away = goal_kg - kg if goal_kg and kind != "maintain" else 0.0
     direction = "keep" if abs(away) < 0.5 else "lose" if away < 0 else "gain"
+    if kind == "lose" and direction == "gain":
+        direction = "keep"  # already below the goal
+    elif kind == "build":
+        direction = "keep" if goal_kg and direction != "gain" else "gain"
+    mode = kind or {"lose": "lose", "gain": "build", "keep": "maintain"}[direction]
+    if mode == "lose" and direction == "keep":
+        mode = "maintain"
     def option(pace: str, kcal: float, rate: float, floored: bool = False, blocked: str = "") -> Dict[str, Any]:
-        weeks = abs(away) / rate if direction != "keep" and rate > 0.05 else None
+        weeks = abs(away) / rate if direction != "keep" and away and rate > 0.05 else None
         kcal = int(max(kcal, FLOOR[sex]) // 10 * 10)
-        protein = round(1.6 * (min(kg, goal_kg) if direction == "lose" else kg))
-        fat = round(0.3 * kcal / 9)
+        protein = round(PROTEIN_PER_KG[mode] * (min(kg, goal_kg) if direction == "lose" else kg))
+        fat = round(FAT_SHARE[mode] * kcal / 9)
         return {
             "pace": pace, "kcal": kcal, "rate": max(0.0, rate), "floored": floored, "blocked": blocked,
             "protein": protein, "fat": fat, "carbs": max(0, round((kcal - 4 * protein - 9 * fat) / 4)),
@@ -217,18 +241,47 @@ def calorie_plan(sex: str, kg: float, height_cm: float, age: int, activity: str,
     if direction == "keep":
         options = [option(PACES[0], maintain, 0.0)]
     elif direction == "gain":
-        options = [option(pace, maintain + rate * KCAL_PER_KG / 7, rate) for pace, rate in GAIN_RATES.items()]
+        options = []
+        for pace, asked in GAIN_RATES.items():
+            rate = min(asked, kg * 0.005)  # faster than half a percent a week is mostly fat
+            options.append(option(pace, maintain + rate * KCAL_PER_KG / 7, rate))
     else:
         options = []
         for pace, asked in LOSS_RATES.items():
             # Never more than 1% of body weight a week; the extreme pace is only for those it fits whole.
             rate = min(asked, kg * 0.01)
-            wanted = maintain - rate * KCAL_PER_KG / 7
+            wanted = cautious - rate * KCAL_PER_KG / 7
             blocked = "rate" if pace == "extreme" and asked > kg * 0.01 else "floor" if wanted < FLOOR[sex] else ""
             options.append(option(pace, wanted, rate, blocked=blocked))
         if all(o["blocked"] for o in options):  # no pace fits: offer the lowest safe amount instead
-            options[0] = option(PACES[0], FLOOR[sex], (maintain - FLOOR[sex]) * 7 / KCAL_PER_KG, floored=True)
+            options[0] = option(PACES[0], FLOOR[sex], (cautious - FLOOR[sex]) * 7 / KCAL_PER_KG, floored=True)
     return {"status": "ok", "direction": direction, "maintain": int(maintain // 10 * 10), "options": options}
+
+
+def span_parts(span: str, today: Optional[date] = None, back: int = 0) -> List[Tuple[date, date]]:
+    """(first day, last day) of each bar of a history chart: the days of a week from Monday, the weeks of
+    a month (cut at its first and last day) or the months of a year. ``back`` periods before the current one."""
+    today = today or date.today()
+    if back and span == "year":
+        today = date(today.year - back, 1, 1)
+    elif back and span == "month":
+        year, month = divmod(today.year * 12 + today.month - 1 - back, 12)
+        today = date(year, month + 1, 1)
+    elif back:
+        today -= timedelta(weeks=back)
+    if span == "year":
+        firsts = [date(today.year, m, 1) for m in range(1, 13)] + [date(today.year + 1, 1, 1)]
+        return [(first, after - timedelta(days=1)) for first, after in zip(firsts, firsts[1:])]
+    if span == "month":
+        first, end = today.replace(day=1), (today.replace(day=28) + timedelta(days=4)).replace(day=1) - timedelta(days=1)
+        parts = []
+        while first <= end:
+            last = min(first + timedelta(days=6 - first.weekday()), end)
+            parts.append((first, last))
+            first = last + timedelta(days=1)
+        return parts
+    monday = today - timedelta(days=today.weekday())
+    return [(monday + timedelta(days=i),) * 2 for i in range(7)]
 
 
 def meal_for_hour(hour: int) -> str:
@@ -282,6 +335,8 @@ class Nutrition:
         self.day = date.today().isoformat()  # the day on screen, not saved
         self.period = 30  # days covered by the statistics on screen, not saved
         self.mood_span = "week"  # week, month or year in the wellbeing chart, not saved
+        self.activity_span = "week"  # the same for the activity chart
+        self.mood_back = self.activity_back = 0  # periods before the current one on screen, not saved
         self.week = 0  # week in the calories chart: 0 is this one, -1 the one before; not saved
         self.data = default_data()
         self.reload()
@@ -320,13 +375,36 @@ class Nutrition:
 
     def shown_macros(self) -> Tuple[str, ...]:
         """What is tracked on screen besides calories."""
-        if not self.data["protein_first"]:
+        if not self.simple():
             return ("protein", "carbs", "fat")
         return ("protein",) if self.data["show_protein"] else ()
 
+    def goal_kind(self) -> str:
+        """What the person is after (KINDS); read from the goal weight for goals saved before the choice.
+        "" without a goal."""
+        goal, kg = self.data["goal"], self.latest_weight()
+        if goal["kind"] in KINDS:
+            return goal["kind"]
+        if not goal["weight"] or not kg:
+            return ""
+        away = goal["weight"] - kg
+        return "maintain" if abs(away) < 0.5 else "lose" if away < 0 else "build"
+
+    def building(self) -> bool:
+        """Building muscle: falling short of the targets is the problem, not going over them."""
+        return self.goal_kind() == "build"
+
+    def simple(self) -> bool:
+        """The calories-only view; building muscle always shows every macro."""
+        return bool(self.data["protein_first"]) and not self.building()
+
     def set_settings(self, targets: Dict[str, float], protein_first: bool) -> None:
+        old = self.data["targets"]["kcal"]
         self.data["targets"] = {**self.data["targets"], **{k: max(0, round(v)) for k, v in targets.items()}}
         self.data["protein_first"] = bool(protein_first)
+        if self.data["targets"]["kcal"] != old:
+            self._quiet_weight_advice(date.today())
+            self.data["target_kg"] = float(self.latest_weight() or 0)
         if self.data["diet_break"] and self.data["targets"]["kcal"] != self.data["diet_break"].get("kcal"):
             self._close_break(date.today())  # new targets were chosen: nothing to put back later
         self.save()
@@ -494,11 +572,14 @@ class Nutrition:
         })
         self.save()
 
-    def change_grams(self, day: str, entry_id: int, grams: float) -> None:
+    def update_entry(self, day: str, entry_id: int, name: str, meal: str, grams: float, **values: float) -> None:
+        """Change an entry already logged; ``values`` are its totals."""
+        if values.get("kcal", 0) <= 0:
+            raise ValueError("Calories must be more than zero.")
         for entry in self.entries(day):
-            if entry["id"] == entry_id and entry.get("grams", 0) > 0 and grams > 0:
-                factor = grams / entry["grams"]
-                entry.update({k: _round(entry.get(k, 0) * factor) for k in MACROS}, grams=_round(grams))
+            if entry["id"] == entry_id:
+                entry.update({k: _round(v) for k, v in values.items()},
+                             name=name.strip() or entry["name"], meal=meal, grams=_round(grams))
         self.save()
 
     def delete_entry(self, day: str, entry_id: int) -> None:
@@ -609,10 +690,61 @@ class Nutrition:
         self.data["goal"] = {**self.data["goal"], **values}
         self.save()
 
-    def plan(self, today: Optional[date] = None) -> Dict[str, Any]:
+    def plan(self, today: Optional[date] = None, kg: float = 0) -> Dict[str, Any]:
+        """The suggestion at the latest weight, or at ``kg``."""
         body = self.data["body"]
-        return calorie_plan(body["sex"], self.latest_weight() or 0, self.data["height_cm"], self.age(today),
-                            body["activity"], self.data["goal"]["weight"], today)
+        return calorie_plan(body["sex"], kg or self.latest_weight() or 0, self.data["height_cm"], self.age(today),
+                            body["activity"], self.data["goal"]["weight"], today, self.data["goal"]["kind"])
+
+    # --- the target growing stale as the weight changes ---
+
+    def target_advice(self, today: Optional[date] = None) -> Optional[Dict[str, Any]]:
+        """A new target when the weight has changed enough to move the suggestion since the target was
+        chosen. The move is applied to the target as it is, so a person's own adjustment stays."""
+        target, kg, then = self.data["targets"]["kcal"], self.latest_weight(), self.data["target_kg"]
+        if not target or not kg or self.data["diet_break"]:
+            return None
+        if not then:  # a target from before this was kept: watch from today's weight on
+            self.data["target_kg"] = float(kg)
+            self.save()
+            return None
+        now, before = self.plan(today), self.plan(today, then)
+        if now["status"] != "ok" or before["status"] != "ok":
+            return None
+        option, was = self.chosen_option(now), self.chosen_option(before)["kcal"]
+        moved = option["kcal"] - was
+        if abs(moved) < TARGET_DRIFT:
+            return None
+        followed = abs(target - was) <= 10  # on the plan's own numbers: its macros follow too
+        kcal = option["kcal"] if followed else int(max(target + moved, FLOOR[self.data["body"]["sex"]]))
+        if kcal == target:
+            return None
+        return {"kcal": kcal, "old": int(target), "kg": kg, "protein": option["protein"],
+                "macros": {k: option[k] for k in ("protein", "carbs", "fat")} if followed else None}
+
+    def use_target_advice(self, advice: Dict[str, Any]) -> None:
+        """Protein always follows the new weight; on adjusted targets carbs take up the difference."""
+        self._retarget(advice["kcal"])
+        targets = self.data["targets"]
+        if advice["macros"]:
+            targets.update(advice["macros"])
+        elif targets["protein"]:  # 4 kcal a gram, the same as carbs
+            if targets["carbs"]:
+                targets["carbs"] = max(0, round(targets["carbs"] - (advice["protein"] - targets["protein"])))
+            targets["protein"] = advice["protein"]
+        self.hide_target_advice()
+
+    def hide_target_advice(self) -> None:
+        """Ask again only after the weight has moved as much once more."""
+        self.data["target_kg"] = float(self.latest_weight() or 0)
+        self.save()
+
+    def chosen_option(self, plan: Dict[str, Any]) -> Dict[str, Any]:
+        """The saved pace, or the quickest one still allowed below it."""
+        usable = [o for o in plan["options"] if not o["blocked"]]
+        pace = self.data["goal"]["pace"]
+        wanted = PACES.index(pace) if pace in PACES else 0
+        return next((o for o in reversed(usable) if PACES.index(o["pace"]) <= wanted), usable[0])
 
     # --- recent foods and saved meals ---
 
@@ -652,6 +784,10 @@ class Nutrition:
     def set_reminders(self, **values: Any) -> None:
         self.data["reminders"] = {**self.data["reminders"], **values}
         self.save()
+
+    def reminder_body(self, kind: str) -> str:
+        """The translation key of a reminder's text."""
+        return "food_rem_dinner_build_body" if kind == "dinner" and self.building() else f"food_rem_{kind}_body"
 
     def reminder_times(self, now: datetime, days: int = 7) -> List[Tuple[datetime, str]]:
         """The coming food reminders as (when, "dinner", "weigh" or "mood"); none for what is already done."""
@@ -706,12 +842,15 @@ class Nutrition:
         water = [self.water(d) for d in window[1:] if self.water(d)]
         weekend = [totals[d]["kcal"] for d in done if date.fromisoformat(d).weekday() >= 5]
         weekdays = [totals[d]["kcal"] for d in done if date.fromisoformat(d).weekday() < 5]
+        def on_target(day: str) -> bool:
+            kcal, limit = totals[day]["kcal"], self.targets_on(day)["kcal"]
+            return kcal >= limit * 0.9 if self.building() else abs(kcal - limit) <= limit * 0.1
+
         return {
             "logged": len(done),
             "skipped": sum(self.is_skipped(d) and not self.entries(d) for d in window[1:]),
             "average": {k: mean([totals[d][k] for d in done]) for k in MACROS},
-            "on_target": sum(abs(totals[d]["kcal"] - self.targets_on(d)["kcal"]) <= self.targets_on(d)["kcal"] * 0.1
-                             for d in done) if targets["kcal"] else None,
+            "on_target": sum(map(on_target, done)) if targets["kcal"] else None,
             "protein_hits": sum(totals[d]["protein"] >= targets["protein"] for d in done) if targets["protein"] else None,
             "water": mean(water),
             "water_hits": sum(w >= targets["water"] for w in water) if targets["water"] else None,
@@ -724,6 +863,39 @@ class Nutrition:
             "weekdays": mean(weekdays),
             "weight": self.weight_change(days, today),
         }
+
+    # --- activity ---
+
+    def workouts(self, day: str) -> List[str]:
+        return self.data["workouts"].get(day) or []
+
+    def toggle_workout(self, day: str, kind: str) -> None:
+        if kind not in WORKOUTS:
+            return
+        done = self.workouts(day)
+        done = [x for x in done if x != kind] if kind in done else [x for x in WORKOUTS if x in (*done, kind)]
+        if done:
+            self.data["workouts"][day] = done
+        else:
+            self.data["workouts"].pop(day, None)
+        self.save()
+
+    def close_workout_question(self, day: str) -> None:
+        """The answer is complete, also when it is "nothing": the Today tab stops asking for that day."""
+        self.data["workouts_closed"] = day
+        self.save()
+
+    def workout_series(self, span: str, today: Optional[date] = None, back: int = 0) -> List[Tuple[date, date, int]]:
+        """(first day, last day, days with any activity) of each bar."""
+        return [(first, last, len(self._active(first, last))) for first, last in span_parts(span, today, back)]
+
+    def workout_counts(self, first: date, last: date) -> Dict[str, int]:
+        """On how many days each activity was done, the most frequent first."""
+        counts = {k: sum(k in self.workouts(d) for d in self._active(first, last)) for k in WORKOUTS}
+        return {k: n for k, n in sorted(counts.items(), key=lambda item: -item[1]) if n}
+
+    def _active(self, first: date, last: date) -> List[str]:
+        return [d for d, done in self.data["workouts"].items() if done and first.isoformat() <= d <= last.isoformat()]
 
     # --- how the user feels ---
 
@@ -758,19 +930,11 @@ class Nutrition:
     def _moods(self, first: date, last: date) -> List[Tuple[str, Dict[str, Any]]]:
         return sorted((d, m) for d, m in self.data["mood"].items() if first.isoformat() <= d <= last.isoformat())
 
-    def mood_series(self, span: str, today: Optional[date] = None) -> List[Tuple[date, date, Optional[float]]]:
-        """(first day, last day, average rating) of each bar: the last 7 days one by one, the last
-        five weeks, or the last twelve calendar months."""
-        today = today or date.today()
-        if span == "year":
-            months = [divmod(today.year * 12 + today.month - 1 - back, 12) for back in range(11, -1, -1)]
-            parts = [(date(y, m + 1, 1), date(y + (m == 11), (m + 1) % 12 + 1, 1) - timedelta(days=1)) for y, m in months]
-        else:
-            length, count = (7, 5) if span == "month" else (1, 7)
-            ends = [today - timedelta(days=length * back) for back in range(count - 1, -1, -1)]
-            parts = [(end - timedelta(days=length - 1), end) for end in ends]
+    def mood_series(self, span: str, today: Optional[date] = None,
+                    back: int = 0) -> List[Tuple[date, date, Optional[float]]]:
+        """(first day, last day, average rating) of each bar, see span_parts."""
         out = []
-        for first, last in parts:
+        for first, last in span_parts(span, today, back):
             scores = [m["score"] for _, m in self._moods(first, last)]
             out.append((first, last, sum(scores) / len(scores) if scores else None))
         return out
@@ -791,7 +955,7 @@ class Nutrition:
         if today.isoformat() < self.data["mood_hide_until"]:
             return None
         plan, target = self.plan(today), self.data["targets"]["kcal"]
-        if plan["status"] != "ok" or not target or target >= plan["maintain"] - 50:
+        if plan["status"] != "ok" or not target or target >= plan["maintain"] - 50 or self.goal_kind() != "lose":
             return None
 
         def week(back: int) -> List[Dict[str, Any]]:
@@ -886,11 +1050,56 @@ class Nutrition:
 
     def use_mood_advice(self, kcal: int, today: Optional[date] = None) -> None:
         """Take the suggested target; the added calories go to carbs, protein and fat stay."""
+        self._retarget(kcal)
+        self.hide_mood_advice(today)
+
+    def _retarget(self, kcal: int) -> None:
         targets = self.data["targets"]
         if targets["carbs"]:
             targets["carbs"] = max(0, round(targets["carbs"] + (kcal - targets["kcal"]) / 4))
         targets["kcal"] = kcal
-        self.hide_mood_advice(today)
+
+    # --- advice from the weigh-ins while building muscle ---
+
+    def weight_advice(self, today: Optional[date] = None) -> Optional[Dict[str, Any]]:
+        """When three weeks or more of weigh-ins do not follow the plan: "more" or "less" (with the new
+        calorie target), or "eat" when the target itself is not being reached."""
+        today = today or date.today()
+        target = self.data["targets"]["kcal"]
+        if not self.building() or not target or today.isoformat() < self.data["weight_hide_until"]:
+            return None
+        plan, kg = self.plan(today), self.latest_weight()
+        if plan["status"] != "ok" or plan["direction"] != "gain":
+            return None
+        since = (today - timedelta(days=28)).isoformat()
+        points = sorted((date.fromisoformat(d).toordinal(), w) for d, w in self.data["weights"].items()
+                        if since <= d <= today.isoformat())
+        if len(points) < WEIGH_INS or points[-1][0] - points[0][0] < WEIGH_DAYS:
+            return None
+        mid_day, mid_kg = (sum(p[i] for p in points) / len(points) for i in (0, 1))
+        weekly = 7 * sum((d - mid_day) * (w - mid_kg) for d, w in points) / sum((d - mid_day) ** 2 for d, _ in points)
+        planned = self.chosen_option(plan)["rate"]
+        if weekly < planned * 0.5:
+            recent = [(today - timedelta(days=i)).isoformat() for i in range(1, 15)]
+            eaten = [self.totals(d)["kcal"] for d in recent if self.entries(d)]
+            if len(eaten) >= 7 and sum(eaten) / len(eaten) < target - WEIGHT_STEP:
+                return {"kind": "eat", "kcal": int(target)}
+            return {"kind": "more", "kcal": int(target + WEIGHT_STEP)}
+        lower = int(max(target - WEIGHT_STEP, plan["maintain"]))
+        if weekly > max(planned * 1.5, kg * 0.005) and lower < target:
+            return {"kind": "less", "kcal": lower}
+        return None
+
+    def _quiet_weight_advice(self, today: date) -> None:
+        self.data["weight_hide_until"] = (today + timedelta(days=WEIGHT_HIDE_DAYS)).isoformat()
+
+    def hide_weight_advice(self, today: Optional[date] = None) -> None:
+        self._quiet_weight_advice(today or date.today())
+        self.save()
+
+    def use_weight_advice(self, kcal: int, today: Optional[date] = None) -> None:
+        self._retarget(kcal)
+        self.hide_weight_advice(today)
 
     # --- water and weight ---
 

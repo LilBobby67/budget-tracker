@@ -111,7 +111,7 @@ def scheduled(data_mgr: Any, t: Callable[..., str], now: datetime) -> List[Tuple
             found.append((when, str(task.get("title", "")), task_body(data_mgr, task)))
     if data_mgr.reminders_on:
         found += [(datetime.combine(r.day, default), r.title, r.body) for r in upcoming(data_mgr, t, now.date())]
-    found += [(when, t(f"food_rem_{kind}"), t(f"food_rem_{kind}_body"))
+    found += [(when, t(f"food_rem_{kind}"), t(Nutrition(data_mgr.base_dir).reminder_body(kind)))
               for when, kind in Nutrition(data_mgr.base_dir).reminder_times(now)]
     return sorted(item for item in found if item[0] > now)[:LIMIT]
 
@@ -176,7 +176,7 @@ def show_due(page: ft.Page, data_mgr: Any, t: Callable[..., str]) -> None:
         rows.append(ft.Column(lines, spacing=2, tight=True))
     for _key_, kind, _when in food:
         rows.append(ft.Column(
-            [ft.Text(t(f"food_rem_{kind}"), size=14, weight=ft.FontWeight.BOLD), ft.Text(t(f"food_rem_{kind}_body"), size=12.5)],
+            [ft.Text(t(f"food_rem_{kind}"), size=14, weight=ft.FontWeight.BOLD), ft.Text(t(Nutrition(data_mgr.base_dir).reminder_body(kind)), size=12.5)],
             spacing=2, tight=True,
         ))
 

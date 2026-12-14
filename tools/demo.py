@@ -190,6 +190,17 @@ if len(_food.data["log"]) < 5:
         _food.add_water(_day, 1500 + 250 * (_ago % 4))
 
 # wellbeing ratings: a good few months, then a low week of hunger, so the suggestion shows
+if not _food.data["target_kg"] and _food.data["targets"]["kcal"] and _food.latest_weight():
+    _food.data["target_kg"] = _food.latest_weight() + 10  # so the "your weight has changed" card shows
+    _food.save()
+
+if not _food.data["workouts"]:  # months of activity for the Body tab's chart
+    for _ago in range(1, 300):
+        _day = (date.today() - timedelta(days=_ago)).isoformat()
+        for _kind, _every in (("gym", 3), ("walk", 4), ("run", 7)):
+            if (_ago + _ago // 25) % _every == 1:
+                _food.toggle_workout(_day, _kind)
+
 if not _food.data["mood"]:
     for _ago in range(300, -1, -1):
         _day = (date.today() - timedelta(days=_ago)).isoformat()

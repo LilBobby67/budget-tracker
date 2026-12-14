@@ -270,7 +270,7 @@ def test_calorie_plan_has_three_paces_and_stays_above_the_floor():
     assert extreme["blocked"] == "rate" and extreme["date"] is None  # 1 kg is over 1% of 90 kg
     assert not gentle["blocked"] and not steady["blocked"]
     assert fast["blocked"] == "floor"  # 0.75 kg a week would mean under 1500 kcal
-    assert plan["maintain"] == 2140  # (900 + 1125 - 150 + 5) x 1.2, less the 5% margin
+    assert plan["maintain"] == 2250  # (900 + 1125 - 150 + 5) x 1.2
     assert gentle["kcal"] > steady["kcal"] >= fast["kcal"] >= 1500
     assert gentle["date"] > steady["date"] and fast["date"] is None
 
@@ -406,9 +406,9 @@ def test_food_settings_choose_what_today_shows(tmp_path):
     seen = lambda kind: [c for c in walk([screen.today()]) if isinstance(c, kind)]
     has = lambda key: any(getattr(c, "value", "") == key for c in seen(ft.Text))
 
-    assert [s.disabled for s in switches()] == [False, True, True, True, True]  # the section is off
+    assert [s.disabled for s in switches()] == [False, True, True, True, True, True]  # the section is off
     turn(0, True)
-    assert [s.disabled for s in switches()] == [False, False, True, False, False]  # protein is a part of the simple view
+    assert [s.disabled for s in switches()] == [False, False, True, False, False, False]  # protein is a part of the simple view
     assert seen(ft.ProgressRing) == [] and has("food_water")
 
     turn(1, True)
@@ -621,8 +621,10 @@ def test_wellbeing_ratings_are_averaged_cleared_and_merged(tmp_path):
     food.set_mood(day_back(1), 2)
     food.quick_add(TODAY, "lunch", "x", 2000)
     food.quick_add(day_back(1), "lunch", "y", 1500)
-    assert [len(food.mood_series(s)) for s in ("week", "month", "year")] == [7, 5, 12]
-    assert food.mood_series("month")[-1][2] == 3
+    assert [len(food.mood_series(s)) for s in ("week", "year")] == [7, 12]
+    now = next(value for first, last, value in food.mood_series("month") if first <= date.today() <= last)
+    together = date.today().weekday() > 0 and date.today().day > 1  # yesterday is in the same bar
+    assert now == (3 if together else 4)
     assert food.mood_calories(date.today() - timedelta(days=6), date.today()) == (1500, 2000)
     food.close_mood_question(TODAY)
     food.toggle_mood_tag(TODAY, "tired")
@@ -703,9 +705,150 @@ def test_the_wellbeing_reminder_time_is_chosen_in_settings(tmp_path, monkeypatch
     assert Nutrition(str(tmp_path)).data["reminders"]["mood_at"] == "21:30" and planned
 
 
-def test_quick_add_with_a_weight_can_be_reweighed(tmp_path):
+def test_quick_add_keeps_a_weight(tmp_path):
     food = Nutrition(str(tmp_path))
     food.quick_add(TODAY, "lunch", "Soup", 120, 6, 10, 4, grams=200)
+    assert (food.entries(TODAY)[0]["grams"], food.totals(TODAY)["kcal"]) == (200, 120)
+
+def test_a_logged_food_can_be_edited(tmp_path):
+    food = Nutrition(str(tmp_path))
+    food.quick_add(TODAY, "lunch", "Soup", 120)
+    ident = food.entries(TODAY)[0]["id"]
+    food.update_entry(TODAY, ident, "Stew", "dinner", 0, kcal=200, protein=9)
     entry = food.entries(TODAY)[0]
-    food.change_grams(TODAY, entry["id"], 300)
-    assert (food.entries(TODAY)[0]["grams"], food.totals(TODAY)["kcal"]) == (300, 180)
+    assert (entry["name"], entry["meal"], entry["kcal"], entry["protein"]) == ("Stew", "dinner", 200, 9)
+
+
+def test_the_plan_follows_what_the_person_is_after():
+    build = nd.calorie_plan("male", 70, 180, 30, "light", 0, kind="build")
+    keep = nd.calorie_plan("male", 70, 180, 30, "light", 0, kind="maintain")
+    lose = nd.calorie_plan("male", 90, 180, 30, "light", 80, kind="lose")
+    assert (build["direction"], keep["direction"], lose["direction"]) == ("gain", "keep", "lose")
+    first = build["options"][0]
+    assert first["kcal"] > build["maintain"] and first["protein"] == 126 and first["date"] is None
+    assert first["fat"] == round(0.25 * first["kcal"] / 9)
+    assert keep["options"][0]["protein"] == 105 and lose["options"][0]["protein"] == 144
+    assert nd.calorie_plan("male", 70, 180, 30, "light", 0, kind="lose")["status"] == "missing"
+
+
+def _builder(tmp_path):
+    food = Nutrition(str(tmp_path))
+    food.set_height(180)
+    food.set_body(sex="male", birth_year=date.today().year - 30, activity="light")
+    food.set_weight(TODAY, 70)
+    food.set_goal(kind="build")
+    food.data["protein_first"] = True
+    food.set_settings({"kcal": 2700, "protein": 126, "carbs": 350, "fat": 75}, True)
+    return food
+
+
+def test_building_shows_every_macro_and_counts_going_over_as_fine(tmp_path):
+    food = _builder(tmp_path)
+    assert not food.simple() and food.shown_macros() == ("protein", "carbs", "fat")
+    food.quick_add((date.today() - timedelta(days=1)).isoformat(), "lunch", "Feast", 3400)
+    assert food.stats(7)["on_target"] == 1
+    assert food.reminder_body("dinner") == "food_rem_dinner_build_body"
+    food.set_goal(kind="lose", weight=65)
+    assert food.simple() and food.stats(7)["on_target"] == 0
+
+
+def test_weigh_ins_that_do_not_move_suggest_more_food(tmp_path):
+    food = _builder(tmp_path)
+    later = date.today() + timedelta(days=25)
+    for ago in (23, 16, 9, 2):
+        food.set_weight((later - timedelta(days=ago)).isoformat(), 70)
+    assert food.weight_advice() is None  # the new targets get two weeks first
+    assert food.weight_advice(later) == {"kind": "more", "kcal": 2850}
+    for ago in range(1, 9):
+        food.quick_add((later - timedelta(days=ago)).isoformat(), "lunch", "Small", 1800)
+    assert food.weight_advice(later) == {"kind": "eat", "kcal": 2700}
+    food.use_weight_advice(2850, later)
+    assert food.data["targets"]["kcal"] == 2850 and food.weight_advice(later) is None
+
+
+def test_a_saved_goal_without_a_kind_is_read_from_the_weight(tmp_path):
+    food = Nutrition(str(tmp_path))
+    assert food.goal_kind() == ""
+    food.set_weight(TODAY, 70)
+    for kg, kind in ((80, "build"), (60, "lose"), (70, "maintain")):
+        food.set_goal(weight=kg)
+        assert food.goal_kind() == kind
+
+
+def test_activity_is_marked_and_counted_without_touching_calories(tmp_path):
+    food = Nutrition(str(tmp_path))
+    yesterday = (date.today() - timedelta(days=1)).isoformat()
+    for day, kind in ((TODAY, "walk"), (TODAY, "gym"), (yesterday, "walk")):
+        food.toggle_workout(day, kind)
+    assert food.workouts(TODAY) == ["gym", "walk"]
+    monday = date.today() - timedelta(days=date.today().weekday())
+    in_week = sum(monday.isoformat() <= d for d in (TODAY, yesterday))
+    assert sum(n for _, _, n in food.workout_series("week")) == in_week
+    assert food.workout_counts(date.today() - timedelta(days=6), date.today()) == {"walk": 2, "gym": 1}
+    food.toggle_workout(yesterday, "walk")
+    assert yesterday not in Nutrition(str(tmp_path)).data["workouts"]
+    assert food.data["targets"]["kcal"] == 0
+
+
+def test_the_activity_question_leaves_today_once_answered(tmp_path):
+    manager, food = BudgetDataManager(base_dir=str(tmp_path)), Nutrition(str(tmp_path))
+    colours = dict.fromkeys(("primary_text", "danger_text", "primary", "text", "muted", "surface", "border"), "#000000")
+    screen = nutrition_ui._Screen(fake_page(), manager, food, colours, lambda key, **kw: key, True, lambda x: x, lambda: None)
+    assert screen.activity_question()
+    food.close_workout_question(TODAY)  # nothing done is an answer too
+    assert not screen.activity_question() and screen.activity_card() and not food.data["workouts"]
+    food.day = (date.today() - timedelta(days=1)).isoformat()
+    assert screen.activity_question()  # an earlier day can still be filled in
+
+
+def test_history_charts_cover_the_current_week_month_and_year():
+    day = date(2026, 12, 16)  # a Wednesday
+    week, month, year = (nd.span_parts(s, day) for s in ("week", "month", "year"))
+    assert (week[0][0], week[-1][1], len(week)) == (date(2026, 12, 14), date(2026, 12, 20), 7)
+    assert [(a.day, b.day) for a, b in month] == [(1, 6), (7, 13), (14, 20), (21, 27), (28, 31)]
+    assert (year[0][0], year[-1][1], len(year)) == (date(2026, 1, 1), date(2026, 12, 31), 12)
+    february = nd.span_parts("month", date(2027, 2, 10))
+    assert (february[0][0].day, february[-1][1].day) == (1, 28)
+
+
+def test_history_charts_step_back_through_periods():
+    day = date(2026, 1, 15)
+    assert nd.span_parts("week", day, 1)[0][0] == date(2026, 1, 5)
+    assert (nd.span_parts("month", day, 1)[0][0], nd.span_parts("month", day, 1)[-1][1]) == (date(2025, 12, 1), date(2025, 12, 31))
+    assert nd.span_parts("year", day, 2)[0][0] == date(2024, 1, 1)
+
+
+def test_a_target_is_offered_anew_once_the_weight_has_moved(tmp_path):
+    food = Nutrition(str(tmp_path))
+    food.set_height(180)
+    food.set_body(sex="male", birth_year=date.today().year - 30, activity="light")
+    food.set_weight(day_back(30), 100)
+    food.set_goal(kind="lose", weight=75)
+    first = food.chosen_option(food.plan())
+    food.set_settings({k: first[k] for k in ("kcal", "protein", "carbs", "fat")}, False)
+    assert food.target_advice() is None
+    food.set_weight(day_back(1), 97)
+    assert food.target_advice() is None  # too small a change to bother with
+    food.set_weight(TODAY, 90)
+    advice = food.target_advice()
+    assert advice["kcal"] == food.chosen_option(food.plan())["kcal"] < first["kcal"] and advice["macros"]
+    food.data["targets"]["kcal"] = first["kcal"] + 200  # their own adjustment stays
+    mine = food.target_advice()
+    assert mine["kcal"] == advice["kcal"] + 200 and mine["macros"] is None
+    before = dict(food.data["targets"])
+    food.use_target_advice(mine)
+    now = food.data["targets"]
+    assert now["protein"] == mine["protein"] and now["fat"] == before["fat"]
+    carbs = round(before["carbs"] + (mine["kcal"] - before["kcal"]) / 4)
+    assert now["carbs"] == carbs - (now["protein"] - before["protein"])
+    assert food.data["targets"]["kcal"] == mine["kcal"] and food.target_advice() is None
+
+
+def test_only_a_diet_aims_below_the_estimated_burn():
+    lose, keep, build = (nd.calorie_plan("male", 80, 180, 30, "light", goal, kind=kind)
+                         for goal, kind in ((70, "lose"), (0, "maintain"), (0, "build")))
+    burn = nd.resting_kcal("male", 80, 180, 30) * nd.ACTIVITY["light"]
+    assert lose["maintain"] == keep["maintain"] == build["maintain"] == int(burn // 10 * 10)
+    assert keep["options"][0]["kcal"] == int(burn // 10 * 10)
+    first = lose["options"][0]
+    assert first["kcal"] == int((burn * nd.SAFETY - first["rate"] * nd.KCAL_PER_KG / 7) // 10 * 10)

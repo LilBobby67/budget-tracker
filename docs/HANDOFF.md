@@ -1,6 +1,6 @@
 # Continuing work on another PC
 
-State as of 2026-12-13: `main` is the working branch and v2.13.0 is the latest tag. Older `feature/*`,
+State as of 2026-12-13: `main` is the working branch and v2.14.0 is the latest tag. Older `feature/*`,
 `fix/*` and `ui/*` branches are finished work.
 
 ## Setup
@@ -35,6 +35,17 @@ Ideas not built yet are in [IDEAS.md](IDEAS.md).
   Ticky wordmark in the top bars (`wordmark_on_dark.png` / `wordmark_on_light.png`, picked by the theme's text
   colour through `ui_kit.wordmark`) and the daily card change below. None of it has been tried on a real phone
   except the installer, which was tried with a test build.
+- **v2.14.0**, Food on both apps:
+  - The goal is chosen (Lose weight, Build muscle, Maintain; `goal.kind`). Building shows every macro, counts
+    falling short as the miss, and after 3 weeks of weigh-ins suggests more or less food (`weight_advice`).
+    A "lose fat and build muscle" choice was discussed and left out.
+  - The 5% safety margin (`SAFETY`) is used only for losing. Saved targets do not change by themselves.
+  - When the weight has moved the suggestion by 100 kcal, Today offers a new target (`target_advice`, `target_kg`).
+  - Activity (gym, run, walk, ...) is marked on Today and charted on the Body tab; it never changes calories.
+  - Wellbeing and activity charts cover the current week, month or year, with arrows to earlier ones.
+  - Logged food can be edited, and deleting it asks first.
+  - Not built: a measured burn from food logs and weigh-ins, and a workout log. The phone layout was not looked at
+    in screenshots, and the Estonian and Russian wording is unchecked.
 - **v2.13.0** lets quick add take either total calories or kcal per 100 g plus the weight, on both apps.
   Macros are then per 100 g too, and the entry keeps its grams so it can be re-weighed. The last way used is
   remembered (`quick_per100`). The phone layout was not looked at.
