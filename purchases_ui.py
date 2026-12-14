@@ -9,7 +9,7 @@ import flet as ft
 
 from budget_data_manager import contrast_text_for_bg, parse_amount, parse_iso_date
 from charts import build_donut_chart, with_alpha
-from translations import format_short_date
+from translations import nice_date
 from ui_kit import ink, PRESET_EMOJIS, emoji_picker, heading, icon_color, strip_emoji, tag, titled, toggle_mark
 
 
@@ -382,7 +382,7 @@ def build_purchases_card(
         plan = data_mgr.purchase_plan(item)
         price, saved = float(item["price"]), float(item.get("saved", 0.0))
         due = parse_iso_date(item.get("due_date", ""))
-        when = format_short_date(data_mgr.language, due, True) if due else ""
+        when = nice_date(data_mgr.language, due) if due else ""
         hue = colors[item["id"]]
         if plan["remaining"] <= 0:
             status = tag(t("buy_funded"), p["success"], p, size(11))

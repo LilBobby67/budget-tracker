@@ -5,11 +5,12 @@ from __future__ import annotations
 import asyncio
 import os
 import time
-from datetime import date
+from datetime import date, datetime
 from typing import Any, Callable, Dict, Optional
 
 import flet as ft
 
+from translations import nice_date
 from ui_kit import heading
 from flet.messaging.session import Session
 
@@ -60,7 +61,8 @@ def show_recovery(page: ft.Page, data_mgr: Any, t: Translate, toast: Callable, r
     )
 
 
-def attach(page: ft.Page, data_mgr: Any, t: Translate, toast: Callable, refresh: Callable) -> None:
+def attach(page: ft.Page, data_mgr: Any, t: Translate, toast: Callable, refresh: Callable,
+           reminder_actions: Any = None) -> None:
     """Call once after the first render."""
     _install_error_guard()
 
@@ -75,7 +77,7 @@ def attach(page: ft.Page, data_mgr: Any, t: Translate, toast: Callable, refresh:
 
     data_mgr.error_listener = on_refused
     data_mgr.auto_backup()
-    reminders.startup(page, data_mgr, t, toast)
+    reminders.startup(page, data_mgr, t, toast, reminder_actions)
     if data_mgr.damaged:
         show_recovery(page, data_mgr, t, toast, refresh)
     elif data_mgr.backup_failed:
@@ -247,7 +249,8 @@ def build_exchange_section(
         ts = fx.last_update(data_mgr.base_dir)
         if not ts:
             return t("fx_never")
-        return t("fx_updated", when=time.strftime("%d.%m.%Y %H:%M", time.localtime(ts)))
+        at = datetime.fromtimestamp(ts)
+        return t("fx_updated", when=f"{nice_date(data_mgr.language, at.date())} {at:%H:%M}")
 
     when = ft.Text(updated(), size=fs(11), color=p["muted"])
 

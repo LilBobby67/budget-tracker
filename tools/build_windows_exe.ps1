@@ -70,12 +70,12 @@ $packArgs = @(
     "--hidden-import", "sync_merge",
     "--hidden-import", "sync_crypto",
     "--hidden-import", "sync_cloud",
-    "--product-name", "Ticky",
-    "--file-description", "Ticky",
+    "--product-name", "Daylo",
+    "--file-description", "Daylo",
     "--product-version", $ver,
     "--file-version", $fileVer,
-    "--company-name", "Ticky",
-    "--copyright", "(c) Ticky",
+    "--company-name", "Daylo",
+    "--copyright", "(c) Daylo",
     "--distpath", $dist,
     "--yes"
 )

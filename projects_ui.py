@@ -9,17 +9,11 @@ from typing import Any, Callable, Dict, List, Optional
 
 import flet as ft
 
-from budget_data_manager import contrast_text_for_bg, entry_amount, parse_iso_date
-from translations import format_short_date as _short_date, tr_category
+from budget_data_manager import contrast_text_for_bg, entry_amount
+from translations import nice_date, tr_category
 from ui_kit import CATEGORY_COLORS, ink, tag
 
 PROJECT_HUE = "#0EA5E9"
-
-
-def format_short_date(lang: str, iso: str) -> str:
-    """A date with its year: a project spans periods, so the year matters."""
-    day = parse_iso_date(str(iso or ""))
-    return _short_date(lang, day, include_year=True) if day else str(iso or "")
 
 
 def project_tag(data_mgr, entry: Dict[str, Any], p: Dict[str, str], size: float,
@@ -190,7 +184,7 @@ def build_project_view(
             size=fs(15), weight=ft.FontWeight.W_600, color=p["text"],
         ))
         if summary["first"]:
-            span = t("proj_range", first=format_short_date(lang, summary["first"]), last=format_short_date(lang, summary["last"]))
+            span = t("proj_range", first=nice_date(lang, summary["first"]), last=nice_date(lang, summary["last"]))
             out.append(ft.Text(span, size=size, color=p["muted"]))
         if summary["by_category"]:
             out.append(ft.Row(
@@ -295,7 +289,7 @@ def _project_row(r: Dict[str, Any], p, t, lang, fmt_money, fs, on_edit) -> ft.Co
     item, editable = r["entry"], r["editable"]
     cat = item.get("category", "Other")
     meta = ft.Row(
-        [ft.Text(format_short_date(lang, item.get("date", "")), size=fs(11.5), color=p["muted"]),
+        [ft.Text(nice_date(lang, item.get("date", "")), size=fs(11.5), color=p["muted"]),
          tag(tr_category(lang, cat), CATEGORY_COLORS.get(cat, "#64748B"), p, fs(10.5))],
         spacing=6, wrap=True, run_spacing=3,
     )

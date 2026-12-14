@@ -35,22 +35,22 @@ def test_bars_continue_across_weeks_and_never_overlap():
     trip = task("trip", "2030-05-08", "2030-05-14")  # Wed to the Tuesday after
     short = task("short", "2030-05-09", "2030-05-10")
     lanes, hidden = week_lanes([short, trip], WEEK, 3)
-    assert hidden == 0
+    assert hidden == []
     assert [[(s.task["title"], s.first, s.last, s.from_before, s.goes_on) for s in row] for row in lanes] == [
         [("trip", 2, 6, False, True)], [("short", 3, 4, False, False)]]
     next_week = [WEEK[0] + timedelta(days=7 + n) for n in range(7)]
     lanes, _ = week_lanes([short, trip], next_week, 3)
     assert [(s.first, s.last, s.from_before, s.goes_on) for row in lanes for s in row] == [(0, 1, True, False)]
-    assert week_lanes([trip], [WEEK[0] + timedelta(days=21 + n) for n in range(7)], 3) == ([], 0)
+    assert week_lanes([trip], [WEEK[0] + timedelta(days=21 + n) for n in range(7)], 3) == ([], [])
 
 
 def test_tasks_that_do_not_overlap_share_a_row_and_extras_are_counted():
     a, b = task("a", "2030-05-06", "2030-05-07"), task("b", "2030-05-09", "2030-05-10")
     lanes, hidden = week_lanes([b, a], WEEK, 1)
-    assert [s.task["title"] for s in lanes[0]] == ["a", "b"] and hidden == 0
+    assert [s.task["title"] for s in lanes[0]] == ["a", "b"] and hidden == []
     stacked = [task(name, "2030-05-06", "2030-05-08") for name in "abcd"]
     lanes, hidden = week_lanes(stacked, WEEK, 2)
-    assert len(lanes) == 2 and hidden == 2
+    assert len(lanes) == 2 and hidden == [2, 2, 2, 0, 0, 0, 0]
 
 
 def test_weekend_is_saturday_and_sunday():

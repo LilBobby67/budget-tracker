@@ -1,4 +1,4 @@
-# Ticky
+# Daylo
 
 Personal budgeting, to-do and calorie tracking app built with [Flet](https://flet.dev): one codebase, two UIs.
 

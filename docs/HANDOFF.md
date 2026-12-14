@@ -1,13 +1,24 @@
 # Continuing work on another PC
 
-State as of 2026-12-14: `main` is the working branch and v2.15.1 is the latest tag. Older `feature/*`,
+State as of 2026-12-15: `main` is the working branch and v2.16.0 is the latest tag. Older `feature/*`,
 `fix/*` and `ui/*` branches are finished work.
 
 ## Where things stand
 
-Nothing is half done: everything built so far is committed and released. To check after v2.14.0:
+Nothing is half done: everything built so far is committed and released. The owner's plan is to use the app and
+improve comfort and looks in small steps (see "Comfort suggestions" in IDEAS.md). CSV import comes some other time.
 
-- The release run for the tag was still going when this was written (`gh run list`).
+v2.16.0:
+
+- Renamed to **Daylo**, with new lettering drawn by `tools/make_wordmark.py`.
+- Comfort fixes: calendar "+N more" under the right days, no cut-off rows in PC Transactions, shorter phone
+  filters, "Need / Want" everywhere, short dates ("Dec 14", `translations.nice_date`), safer deleting (folders
+  ask first), and "Done" / "Tomorrow" / "Open" on the reminder popup.
+- Not yet tried on a real phone. "Done" and "Tomorrow" were only checked by tests. The Estonian and Russian
+  wording has not been read by a speaker.
+
+To check from earlier versions:
+
 - The phone layout of the new Food features has not been checked on a real phone or in screenshots: quick add by
   weight, editing food, the goal window, activity card and charts, and the advice cards.
 - Wellbeing reminder (v2.12.0) not yet seen on a real phone.
@@ -28,6 +39,9 @@ Nothing is half done: everything built so far is committed and released. To chec
 v2.15.1 fixes a crash when searching for an ingredient while making a recipe (seen on a real phone).
 
 ## Setup
+
+The budget data and `API.env` are not in the repository (it is public). Data comes over with the app's sync;
+`API.env` is only needed where the exchange-rate key is used and has to be copied by hand.
 
 1. Install Git and Python 3.13.
 2. `git clone https://github.com/LilBobby67/budget-tracker` (or `git pull` in an existing copy).
@@ -124,6 +138,12 @@ Ideas not built yet are in [IDEAS.md](IDEAS.md).
   (the Android build takes every file).
 - Android: expense comments and the foreign-currency note are still italic, which looks warped.
 - Android: the summary card at the top of the Bills tab does not reach full width.
+
+## Renamed to Daylo (v2.16.0)
+
+The visible name is now **Daylo** (was Ticky). Package id, `BudgetTracker` file names and data folders are
+unchanged. The wordmark pictures were redrawn; the triangle logo is the same. A small iPad app also uses the name
+"Daylo", which matters only if the app is ever published in a store.
 
 ## What changed in v2.8.1
 

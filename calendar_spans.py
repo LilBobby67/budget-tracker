@@ -43,15 +43,16 @@ def days_of(task: Dict[str, Any]) -> List[date]:
 
 def week_lanes(
     tasks: Sequence[Dict[str, Any]], week: Sequence[date], max_lanes: int, month: Optional[int] = None
-) -> Tuple[List[List[Segment]], int]:
+) -> Tuple[List[List[Segment]], List[int]]:
     """Stack the multi-day tasks of one week into rows that do not overlap.
 
     ``month``: only the days of that month count (the calendar leaves the others blank), so a bar
-    stops where the month does. Returns (rows, how many tasks did not fit under max_lanes).
+    stops where the month does. Returns (rows, hidden): for each of the seven days, how many tasks did
+    not fit under max_lanes; an empty list when all of them did.
     """
     shown = [d for d in week if month is None or d.month == month]
     if not shown:
-        return [], 0
+        return [], []
     start, stop, base = shown[0], shown[-1], week[0]
     segments: List[Segment] = []
     for task in tasks:
@@ -70,7 +71,8 @@ def week_lanes(
                 break
         else:
             rows.append([seg])
-    hidden = sum(len(row) for row in rows[max_lanes:])
+    over = [seg for row in rows[max_lanes:] for seg in row]
+    hidden = [sum(seg.first <= day <= seg.last for seg in over) for day in range(7)] if over else []
     return rows[:max_lanes], hidden
 
 

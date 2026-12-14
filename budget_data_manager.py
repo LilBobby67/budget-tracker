@@ -4360,6 +4360,16 @@ class BudgetDataManager:
         return task
 
     @_transaction("continue")
+    def snooze_todo(self, task_id: int, day: str, clock: str) -> bool:
+        """Remind about an open task on another day. Its dates and money stay as they are."""
+        task = self._todo_by_id(task_id)
+        if task is None or self.view_mode:
+            return False
+        task["notify_date"], task["notify_time"] = clean_notify({"notify_date": day, "notify_time": clock})
+        self.save_config()
+        return True
+
+    @_transaction("continue")
     def move_todo_to_folder(self, task_id: int, folder: str) -> Optional[Dict[str, Any]]:
         """Put a task at the end of ``folder`` ("" = no folder), also when it had no folder before."""
         return self._place_todo(task_id, None, folder)

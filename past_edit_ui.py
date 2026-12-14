@@ -12,6 +12,7 @@ from typing import Any, Callable, Dict, Optional
 import flet as ft
 
 from budget_data_manager import PAST_EDIT_IDLE_SEC, contrast_text_for_bg
+from translations import nice_date
 from ui_kit import heading
 
 _watch: Dict[str, Any] = {"timer": None, "month": ""}
@@ -84,7 +85,7 @@ def _changes_view(data_mgr, t, p, fmt_money, changes, impact) -> ft.Control:
             money = f"{fmt_money(c['old'])} → {fmt_money(c['new'])}" if abs(c["old"] - c["new"]) >= 0.005 else fmt_money(c["new"])
         else:
             money = fmt_money(c["new"] if c["new"] is not None else c["old"])
-        rows.append(ft.Text(f"{sign[c['op']]} {what} · {c['date']} · {money}", size=13, color=p["text"]))
+        rows.append(ft.Text(f"{sign[c['op']]} {what} · {nice_date(data_mgr.language, c['date'])} · {money}", size=13, color=p["text"]))
     rows.append(ft.Divider(height=10, color=p["border"]))
     rows.append(ft.Text(t("past_impact_title"), size=13, weight=ft.FontWeight.BOLD, color=p["text"]))
     if not impact:

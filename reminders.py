@@ -24,6 +24,7 @@ from budget_data_manager import (
 )
 from nutrition_data import Nutrition
 from storage import write_atomic
+from translations import nice_date
 from ui_kit import TimeField
 
 LIMIT = 40
@@ -156,7 +157,15 @@ def mark_seen(data_mgr: Any, tasks: List[Dict[str, Any]], food: Tuple[str, ...] 
     write_atomic(os.path.join(data_mgr.base_dir, SEEN_FILE), json.dumps(sorted(keys)))
 
 
-def show_due(page: ft.Page, data_mgr: Any, t: Callable[..., str]) -> None:
+class Actions(NamedTuple):
+    """What the app does for the popup's buttons: each takes the task's id."""
+
+    done: Callable[[int], None]
+    open: Callable[[int], None]
+    changed: Callable[[], None]  # redraw after a reminder was moved
+
+
+def show_due(page: ft.Page, data_mgr: Any, t: Callable[..., str], actions: Optional[Actions] = None) -> None:
     """The closable popup. Never on top of something the user is filling in."""
     stack = getattr(page, "_dialogs", None)
     if data_mgr.damaged or any(getattr(d, "open", False) for d in getattr(stack, "controls", [])):
@@ -166,23 +175,58 @@ def show_due(page: ft.Page, data_mgr: Any, t: Callable[..., str]) -> None:
     if not tasks and not food:
         return
     rows: List[ft.Control] = []
+    handled: Set[int] = set()  # done or moved: not to be marked seen with its old time
+
+    def close(_e=None) -> None:
+        mark_seen(data_mgr, [x for x in tasks if x.get("id") not in handled], tuple(item[0] for item in food))
+        page.pop_dialog()
+
+    def buttons(task_id: int, row: ft.Column) -> ft.Control:
+        def finish() -> None:
+            handled.add(task_id)
+            rows.remove(row)
+            if rows:
+                page.update()
+            else:
+                close()
+
+        def done(_e) -> None:
+            finish()
+            actions.done(task_id)
+
+        def tomorrow(_e) -> None:
+            task = next(x for x in tasks if x.get("id") == task_id)
+            clock = str(task.get("notify_time") or "") or data_mgr.reminder_time
+            data_mgr.snooze_todo(task_id, (date.today() + timedelta(days=1)).isoformat(), clock)
+            finish()
+            actions.changed()
+
+        def open_task(_e) -> None:
+            close()
+            actions.open(task_id)
+
+        found = [ft.TextButton(content=ft.Text(t("rem_open")), on_click=open_task)]
+        if not data_mgr.view_mode:  # an old period on screen changes nothing
+            found = [ft.FilledTonalButton(content=ft.Text(t("rem_done")), on_click=done),
+                     ft.TextButton(content=ft.Text(t("rem_tomorrow")), on_click=tomorrow), *found]
+        return ft.Row(found, spacing=4, wrap=True)
+
     for task in tasks:
         day, at = task_moment(task)
         lines = [ft.Text(str(task.get("title", "")), size=14, weight=ft.FontWeight.BOLD)]
         body = task_body(data_mgr, task)
         if body:
             lines.append(ft.Text(body, size=12.5))
-        lines.append(ft.Text(day.strftime("%d.%m.%Y") + (at.strftime(" %H:%M") if at else ""), size=11))
-        rows.append(ft.Column(lines, spacing=2, tight=True))
+        lines.append(ft.Text(nice_date(data_mgr.language, day) + (at.strftime(" %H:%M") if at else ""), size=11))
+        row = ft.Column(lines, spacing=2, tight=True)
+        if actions is not None:
+            row.controls.append(buttons(task.get("id"), row))
+        rows.append(row)
     for _key_, kind, _when in food:
         rows.append(ft.Column(
             [ft.Text(t(f"food_rem_{kind}"), size=14, weight=ft.FontWeight.BOLD), ft.Text(t(Nutrition(data_mgr.base_dir).reminder_body(kind)), size=12.5)],
             spacing=2, tight=True,
         ))
-
-    def close(_e=None) -> None:
-        mark_seen(data_mgr, tasks, tuple(item[0] for item in food))
-        page.pop_dialog()
 
     page.show_dialog(
         ft.AlertDialog(
@@ -198,12 +242,12 @@ def show_due(page: ft.Page, data_mgr: Any, t: Callable[..., str]) -> None:
     )
 
 
-async def watch(page: ft.Page, data_mgr: Any, t: Callable[..., str]) -> None:
+async def watch(page: ft.Page, data_mgr: Any, t: Callable[..., str], actions: Optional[Actions] = None) -> None:
     mine = page._budget_watch = object()  # replaced when the app is rebuilt for another user
     await asyncio.sleep(1.5)
     while page._budget_watch is mine:
         try:
-            show_due(page, data_mgr, t)
+            show_due(page, data_mgr, t, actions)
         except Exception:  # a reminder must never take the app down
             pass
         await asyncio.sleep(CHECK_EVERY)
@@ -264,9 +308,10 @@ def sync(page: ft.Page, data_mgr: Any, t: Callable[..., str]) -> None:
     page.run_task(replace)
 
 
-def startup(page: ft.Page, data_mgr: Any, t: Callable[..., str], toast: Callable) -> None:
+def startup(page: ft.Page, data_mgr: Any, t: Callable[..., str], toast: Callable,
+            actions: Optional[Actions] = None) -> None:
     sync(page, data_mgr, t)
-    page.run_task(watch, page, data_mgr, t)
+    page.run_task(watch, page, data_mgr, t, actions)
     if _can_notify(page) or not data_mgr.reminders_on or data_mgr.damaged:
         return
     today = date.today()

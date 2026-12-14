@@ -10,7 +10,7 @@ import json
 import asyncio
 import re
 from datetime import date, time
-from typing import Callable, Dict, Optional, Tuple
+from typing import List, Callable, Dict, Optional, Tuple
 
 import flet as ft
 
@@ -633,7 +633,8 @@ def span_color(p: Dict[str, str], task: Dict[str, object], today: date, index: i
 
 
 def span_overlay(
-    lanes, hidden: int, p: Dict[str, str], today: date, *, top: float, bar_h: float, size: float, more: str,
+    lanes, hidden: List[int], p: Dict[str, str], today: date, *, top: float, bar_h: float, size: float,
+    more: Callable[[int], str],
     colors: Optional[Dict] = None, gap: float = 2,
 ) -> Optional[ft.Control]:
     """The bars of multi-day tasks for one week, to lay over the week's seven cells in a Stack.
@@ -670,14 +671,18 @@ def span_overlay(
         if column < 7:
             parts.append(ft.Container(expand=7 - column))  # the rest of the week: keeps the bar its own width
         rows.append(ft.Row(parts, spacing=0))
-    if hidden:
-        rows.append(ft.Text(more, size=size, color=p["text"], height=bar_h))
+    if hidden:  # under the days that have more, not at the start of the week
+        rows.append(ft.Row([
+            ft.Container(expand=1, height=bar_h, padding=ft.Padding(gap + 2, 0, 0, 0),
+                         content=ft.Text(more(n), size=size, color=p["text"], max_lines=1) if n else None)
+            for n in hidden
+        ], spacing=0))
     return ft.Container(
         left=0, right=0, top=top, ignore_interactions=True, content=ft.Column(rows, spacing=2),
     )
 
 
-def span_height(lanes, hidden: int, bar_h: float) -> float:
+def span_height(lanes, hidden: List[int], bar_h: float) -> float:
     """Room to keep free in each cell of a week for its bars."""
     return (len(lanes) + (1 if hidden else 0)) * (bar_h + 2)
 

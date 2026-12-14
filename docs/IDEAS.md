@@ -37,6 +37,25 @@ Collected on 2026-12-10 from the conversations so far. Nothing here is approved 
   - Build order: import with column mapping, merchant and category review, the first two charts, subscription
     detection and suggested limits, then the before/after comparison. Shared module for both apps, like
     `nutrition_ui.py`.
+  - Additions from a second review (2026-12-14). They replace the points above where they differ:
+    - **Need / want:** each vendor also gets Essential or Unnecessary (default from the category, changeable),
+      so history can be compared with the app's split and suggest a want limit. "Food" covers both groceries
+      and takeaway, so the category alone is not enough.
+    - **Bank file quirks to check in the samples:** a D/C column with unsigned amounts, semicolons with comma
+      decimals, UTF-8 BOM or Windows-1257, opening/closing balance and turnover rows, and the merchant sitting
+      in the details column instead of the payer/payee column.
+    - **Keep the raw rows** (no storage question), with a way to delete the history. Recognise repeats by the
+      bank's transaction reference; without one, count identical rows so two equal purchases both stay.
+    - **Periods:** move a period start to the real salary date only when it lands within a few days of the
+      usual payday.
+    - **Vendor grouping:** by the full cleaned name, never the first word (Bolt and Bolt Food differ), keeping
+      the merchant behind payment processors; the person merges by hand.
+    - **Wizard:** four steps: file and columns, incoming money and transfers, vendors, check and finish.
+    - **More statistics:** median "normal month" with one-offs left out, emergency runway from history until
+      the app has its own periods, and frequent small payments with their yearly cost (neutral wording).
+    - **Several currencies:** start with the main currency only and say how many rows were skipped.
+    - **Sync (suggested, not decided):** keep everything on the importing device in the first version. Monthly
+      totals could sync later; vendor names can include people, so they are bank data too.
 - **Camera scanning** of barcodes or nutrition labels: "maybe come back to that a lot later". Input is mainly
   on the phone.
 
@@ -72,3 +91,19 @@ Collected on 2026-12-10 from the conversations so far. Nothing here is approved 
 - Free and lasting: a home-screen web app, without timed reminders.
 - Free, own phone only: sideloading (SideStore).
 - Reliable for other people: Apple developer account (99 USD a year) and TestFlight or the App Store.
+
+## Comfort suggestions, left for later (2026-12-15)
+
+From a look through every screen of both apps.
+
+- Food "Today": reconsider the order of the cards.
+- Add entry: start with the last used category.
+- Quick add: fold the macros away.
+- Add task: fold extra fields under "More"; the date labels appear twice.
+- PC sidebar: cards get cut off; let them be hidden; show the arrows on hover.
+- PC top bar: labels for the icons.
+- Phone: let the header rows scroll away; the "+" button covers "Mark Paid".
+- Food: the Eating and Body tabs have two range controls; the Body tab repeats the mood and activity cards.
+- Simpler wording for "Standalone Savings Vault" and "Sync Active Bills to Month".
+- Logo, if ever changed: one solid colour per side; a half-sun in the middle; a flatter version for the small
+  phone icon.

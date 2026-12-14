@@ -121,6 +121,7 @@ from translations import (
     SHORT_WEEKDAYS,
     canon_income_tag,
     format_short_date as format_loc_short_date,
+    nice_date,
     tr_category,
     tr_cooldown,
     tr_income_tag,
@@ -301,14 +302,6 @@ def _scale_control_tree(ctrl: Any, scale: float, responsive: bool = True) -> Any
                 stack.extend(item for item in items if isinstance(item, ft.BaseControl))
 
     return ctrl
-
-
-def format_short_date(iso_str: str) -> str:
-    """Format YYYY-MM-DD as a compact readable date like 'Dec 01'."""
-    dt = parse_iso_date(iso_str)
-    if dt is None:
-        return iso_str
-    return dt.strftime("%b %d")
 
 
 def _hex_to_win32_colorref(hex_color: str) -> Optional[int]:
@@ -817,7 +810,7 @@ def main(page: ft.Page):
                 dt = parse_iso_date(str(iso_val or "").strip())
                 self._value = dt.isoformat() if dt is not None else ""
                 if dt is not None:
-                    val_txt.value = format_loc_short_date(lang, dt, include_year=True)
+                    val_txt.value = nice_date(lang, dt)
                     val_txt.color = p["text"]
                     val_txt.weight = ft.FontWeight.W_500
                     clear_btn.visible = bool(allow_clear)
@@ -1020,21 +1013,21 @@ def main(page: ft.Page):
             msg = t(
                 "dlg_early_confirm_initial_same_day",
                 new_range=info["new_range"],
-                next_payday=format_loc_short_date(lang, info["new_planned_next"], include_year=True),
+                next_payday=nice_date(lang, info["new_planned_next"]),
             )
         else:
             msg = t(
                 "dlg_early_confirm_msg",
-                close_end=format_loc_short_date(lang, info["close_end"], include_year=True),
+                close_end=nice_date(lang, info["close_end"]),
                 old_range=info["old_range"],
                 new_range=info["new_range"],
-                next_payday=format_loc_short_date(lang, info["new_planned_next"], include_year=True),
+                next_payday=nice_date(lang, info["new_planned_next"]),
             )
         if info["moved_count"] > 0:
             msg += t(
                 "dlg_early_confirm_moved",
                 count=info["moved_count"],
-                early_date=info["early_date"].isoformat(),
+                early_date=nice_date(data_mgr.language, info["early_date"]),
             )
         if info.get("carryover", 0.0) > 0:
             msg += t(
@@ -1510,6 +1503,18 @@ def main(page: ft.Page):
             show_toast(t("todo_toast_kept"), kind="warn")
         refresh_todo_in_place()
 
+    def reminder_done(task_id: int):
+        on_toggle_todo(task_id)
+        refresh_all()
+
+    def reminder_open(task_id: int):
+        task = next((x for x in data_mgr.todo_tasks if x.get("id") == task_id), None)
+        switch_section("todo")
+        if task is not None:
+            open_todo_sheet(task)
+
+    reminder_actions = reminders.Actions(done=reminder_done, open=reminder_open, changed=lambda: refresh_all())
+
     def confirm_delete_todo(task: Dict[str, Any]):
         p = pal()
         paid_note = t("todo_del_paid_note") if task.get("done") and float(task.get("amount", 0) or 0) > 0 else ""
@@ -1527,7 +1532,7 @@ def main(page: ft.Page):
                 content=ft.Text(t("todo_del_msg", title=task.get("title", "")) + (" " + paid_note if paid_note else ""), color=p["text"]),
                 actions=[
                     ft.TextButton(content=ft.Text(t("todo_btn_cancel")), on_click=lambda e: page.pop_dialog()),
-                    ft.FilledButton(content=ft.Text("✓"), bgcolor=p["danger"], color=contrast_text_for_bg(p["danger"]), on_click=do_delete),
+                    ft.FilledButton(content=ft.Text(t("btn_delete")), bgcolor=p["danger"], color=contrast_text_for_bg(p["danger"]), on_click=do_delete),
                 ],
             )
         )
@@ -1611,8 +1616,7 @@ def main(page: ft.Page):
                 bgcolor=ft.Colors.with_opacity(0.12, p["danger"]), border=ft.Border.all(1, ft.Colors.with_opacity(0.5, p["danger"])),
                 border_radius=10, padding=10,
                 content=ft.Column([
-                    ft.Text(t("todo_overdue_note", date=format_loc_short_date(
-                        data_mgr.language, parse_iso_date(task["due_date"]), include_year=True)), size=12.5, color=p["text"]),
+                    ft.Text(t("todo_overdue_note", date=nice_date(data_mgr.language, task["due_date"])), size=12.5, color=p["text"]),
                     ft.OutlinedButton(content=ft.Text(t("todo_btn_move_today")), on_click=move_to_today),
                 ], spacing=6, tight=True),
             )
@@ -1711,6 +1715,12 @@ def main(page: ft.Page):
                         height=48,
                         on_click=save,
                     ),
+                    *([ft.OutlinedButton(
+                        content=ft.Text(t("btn_delete"), size=14, color=p["danger_text"]),
+                        icon=ft.Icon(ft.Icons.DELETE_OUTLINE_ROUNDED, color=p["danger_text"]),
+                        height=44,
+                        on_click=lambda e: (page.pop_dialog(), confirm_delete_todo(task)),
+                    )] if is_edit else []),
                 ],
                 scroll=ft.ScrollMode.ADAPTIVE,
                 spacing=10,
@@ -1728,7 +1738,7 @@ def main(page: ft.Page):
         amount = float(task.get("amount", 0.0) or 0.0)
         mode = task.get("pay_mode", TODO_PAY_NONE)
         due_dt = parse_iso_date(task.get("due_date", ""))
-        due_txt = format_loc_short_date(lang, due_dt, include_year=True) if due_dt else ""
+        due_txt = nice_date(lang, due_dt) if due_dt else ""
         overdue = bool(due_dt and not done and due_dt < today)
         badges: List[ft.Control] = []
         if amount > 0:
@@ -1743,13 +1753,13 @@ def main(page: ft.Page):
             if overdue:
                 badges.append(date_badge(ft.Icons.EVENT_BUSY_ROUNDED, t("todo_badge_overdue", date=due_txt), OVERDUE_HUE, p, 11))
             elif span_of(task):
-                first = format_loc_short_date(lang, span_of(task)[0], include_year=False)
+                first = nice_date(lang, span_of(task)[0])
                 badges.append(date_badge(ft.Icons.DATE_RANGE_ROUNDED, t("todo_badge_span", start=first, end=due_txt), DUE_HUE, p, 11))
             else:
                 badges.append(date_badge(ft.Icons.EVENT_ROUNDED, t("todo_badge_due", date=due_txt), DUE_HUE, p, 11))
         notify_dt = parse_iso_date(task.get("notify_date", ""))
         if notify_dt and not done:
-            when = f"{format_loc_short_date(lang, notify_dt, include_year=True)} {task.get('notify_time', '')}"
+            when = f"{nice_date(lang, notify_dt)} {task.get('notify_time', '')}"
             badges.append(date_badge(ft.Icons.NOTIFICATIONS_ACTIVE_OUTLINED, t("todo_badge_notify", when=when), REMINDER_HUE, p, 11))
         note = str(task.get("note", "") or "").strip()
         text_col: List[ft.Control] = [
@@ -1798,20 +1808,7 @@ def main(page: ft.Page):
                         on_click=lambda e, tid=task["id"]: on_toggle_todo(tid),
                     ),
                     ft.Column(text_col, spacing=4, expand=True),
-                    ft.Column(
-                        [
-                            *right,
-                            ft.IconButton(
-                                icon=ft.Icons.DELETE_OUTLINE_ROUNDED,
-                                icon_size=22,
-                                icon_color=icon_color(ft.Icons.DELETE_OUTLINE_ROUNDED),
-                                disabled=vm,
-                                on_click=lambda e, tk=task: confirm_delete_todo(tk),
-                            ),
-                        ],
-                        spacing=0,
-                        horizontal_alignment=ft.CrossAxisAlignment.END,
-                    ),
+                    *([ft.Column(right, spacing=0, horizontal_alignment=ft.CrossAxisAlignment.END)] if right else []),
                 ],
                 # a tall card with child tasks keeps its tick, price and buttons beside the title
                 vertical_alignment=ft.CrossAxisAlignment.START if subtasks else ft.CrossAxisAlignment.CENTER,
@@ -1885,8 +1882,22 @@ def main(page: ft.Page):
             refresh_all()
 
         def delete(e):
-            data_mgr.delete_todo_folder(name)
-            refresh_all()
+            def do_delete(_e):
+                page.pop_dialog()
+                data_mgr.delete_todo_folder(name)
+                refresh_all()
+
+            page.show_dialog(
+                ft.AlertDialog(
+                    bgcolor=p["surface"],
+                    title=heading(ft.Icons.DELETE_OUTLINE_ROUNDED, ft.Text(t("todo_folder_del_title"), color=p["text"])),
+                    content=ft.Text(t("todo_folder_del_msg", name=name), color=p["text"]),
+                    actions=[
+                        ft.TextButton(content=ft.Text(t("todo_btn_cancel")), on_click=lambda _e: page.pop_dialog()),
+                        ft.FilledButton(content=ft.Text(t("btn_delete")), bgcolor=p["danger"], color=contrast_text_for_bg(p["danger"]), on_click=do_delete),
+                    ],
+                )
+            )
 
         emoji = data_mgr.folder_emoji("todo", name) if name else ""
         items: List[ft.Control] = [
@@ -2100,7 +2111,7 @@ def main(page: ft.Page):
         for week, (lanes, hidden) in zip(weeks, week_bars):
             reserve = span_height(lanes, hidden, bar_h)
             cells = ft.Row([cell(d if d.month == month else None, reserve, room) for d in week], spacing=0)
-            bars = span_overlay(lanes, hidden, p, today, top=31, bar_h=bar_h, size=9.5, more=t("todo_cal_more", n=hidden), colors=span_colors, gap=1)
+            bars = span_overlay(lanes, hidden, p, today, top=31, bar_h=bar_h, size=9.5, more=lambda n: t("todo_cal_more", n=n), colors=span_colors, gap=1)
             grid.append(ft.Stack([cells, bars]) if bars else cells)
 
         header = ft.Row(
@@ -2125,7 +2136,7 @@ def main(page: ft.Page):
         return ft.Column(
             [
                 make_card(padding=ft.Padding(8, 6, 8, 10), radius=12, content=ft.Column([header, *grid], spacing=4)),
-                ft.Text(format_loc_short_date(lang, sel_dt, include_year=True), size=14, weight=ft.FontWeight.BOLD, color=p["text"]),
+                ft.Text(nice_date(lang, sel_dt), size=14, weight=ft.FontWeight.BOLD, color=p["text"]),
                 *day_cards,
                 ft.Container(height=80),
             ],
@@ -2914,7 +2925,7 @@ def main(page: ft.Page):
 
         def refresh_period_labels():
             rng = data_mgr.format_period(compact=False)
-            next_pd = format_loc_short_date(data_mgr.language, data_mgr.display_planned_next_payday, include_year=True)
+            next_pd = nice_date(data_mgr.language, data_mgr.display_planned_next_payday)
             active_lbl.value = t("period_active_info", range=rng)
             next_lbl.value = t("period_next_payday_info", date=next_pd)
 
@@ -2978,21 +2989,21 @@ def main(page: ft.Page):
                 msg = t(
                     "dlg_early_confirm_initial_same_day",
                     new_range=info["new_range"],
-                    next_payday=format_loc_short_date(lang, info["new_planned_next"], include_year=True),
+                    next_payday=nice_date(lang, info["new_planned_next"]),
                 )
             else:
                 msg = t(
                     "dlg_early_confirm_msg",
-                    close_end=format_loc_short_date(lang, info["close_end"], include_year=True),
+                    close_end=nice_date(lang, info["close_end"]),
                     old_range=info["old_range"],
                     new_range=info["new_range"],
-                    next_payday=format_loc_short_date(lang, info["new_planned_next"], include_year=True),
+                    next_payday=nice_date(lang, info["new_planned_next"]),
                 )
             if info["moved_count"] > 0:
                 msg += t(
                     "dlg_early_confirm_moved",
                     count=info["moved_count"],
-                    early_date=info["early_date"].isoformat(),
+                    early_date=nice_date(data_mgr.language, info["early_date"]),
                 )
             if info.get("carryover", 0.0) > 0:
                 msg += t(
@@ -3269,7 +3280,7 @@ def main(page: ft.Page):
             spent_that_day = data_mgr.spend_by_day().get(tx_day[0], 0.0)
             day_chip = [ft.Row([ft.Container(
                 content=ft.Row(
-                    [ft.Text(f"{format_short_date(tx_day[0])} · {fmt_money(spent_that_day)}", size=13, weight=ft.FontWeight.W_600, color=p["text"]),
+                    [ft.Text(f"{nice_date(data_mgr.language, tx_day[0])} · {fmt_money(spent_that_day)}", size=13, weight=ft.FontWeight.W_600, color=p["text"]),
                      ft.Icon(ft.Icons.CLOSE_ROUNDED, size=16, color=p["danger_text"])],
                     spacing=8, tight=True,
                 ),
@@ -3392,7 +3403,7 @@ def main(page: ft.Page):
                     content=ft.Column(
                         [
                             ft.TextField(
-                                hint_text=t("ph_search"),
+                                hint_text=t("ph_search_short"),
                                 prefix_icon=ft.Icons.SEARCH,
                                 dense=True,
                                 value=search_query,
@@ -3418,7 +3429,7 @@ def main(page: ft.Page):
                                         label=t("lbl_necessity"),
                                         value=filter_necessity,
                                         options=[
-                                            ft.DropdownOption(key="All Needs/Wants", text=tr_necessity(lang, "All Needs/Wants")),
+                                            ft.DropdownOption(key="All Needs/Wants", text=tr_type(lang, "All")),
                                             ft.DropdownOption(key="Essential", text=tr_necessity(lang, "Essential")),
                                             ft.DropdownOption(key="Unnecessary", text=tr_necessity(lang, "Unnecessary")),
                                         ],
@@ -3430,7 +3441,7 @@ def main(page: ft.Page):
                                         label=t("csv_cat"),
                                         value=filter_category,
                                         options=[
-                                            ft.DropdownOption(key="All Categories", text=t("all_categories")),
+                                            ft.DropdownOption(key="All Categories", text=tr_type(lang, "All")),
                                             *[ft.DropdownOption(key=c, text=tr_category(lang, c)) for c in CATEGORIES],
                                         ],
                                         on_select=on_cat_sel,
@@ -3482,7 +3493,7 @@ def main(page: ft.Page):
                 card_bg = blend_hex_colors(p["surface"], p["primary"], 0.09)
 
             entry_tags: List[ft.Control] = [
-                ft.Text(format_short_date(item.get("date", "")), size=12, color=sub_col),
+                ft.Text(nice_date(data_mgr.language, item.get("date", "")), size=12, color=sub_col),
                 tag(tr_category(lang, item_cat), cat_color, p, 11),
             ]
             if is_want:
@@ -3575,7 +3586,7 @@ def main(page: ft.Page):
             tag_raw = str(inc.get("tag", "Side Income") or "Side Income")
             tag_disp = tr_income_tag(lang, tag_raw)
             comm = str(inc.get("comment", "") or "").strip()
-            dt_str = format_short_date(str(inc.get("date", "") or ""))
+            dt_str = nice_date(data_mgr.language, str(inc.get("date", "") or ""))
             amt_val = float(inc.get("amount", 0.0) or 0.0)
 
             mid_items: List[ft.Control] = [
@@ -3978,7 +3989,7 @@ def main(page: ft.Page):
     def open_link_dialog(entry_id: int):
         link_dialog(
             page, data_mgr, entry_id, p=pal(), t=t, money=fmt_money, amount=entry_amount,
-            when=lambda iso: format_short_date(iso), on_changed=refresh_all,
+            when=lambda iso: nice_date(data_mgr.language, iso), on_changed=refresh_all,
         )
 
     def open_entry_detail_sheet(item: Dict[str, Any]):
@@ -4005,7 +4016,7 @@ def main(page: ft.Page):
                     ft.Column(
                         [
                             ft.Text(item.get("description", ""), size=18, weight=ft.FontWeight.BOLD, color=p["text"]),
-                            ft.Text(f"{item.get('date', '')} • {tr_category(lang, cat)}", size=12, color=p["muted"]),
+                            ft.Text(f"{nice_date(lang, item.get('date', ''))} • {tr_category(lang, cat)}", size=12, color=p["muted"]),
                         ],
                         spacing=2,
                         expand=True,
@@ -4166,7 +4177,7 @@ def main(page: ft.Page):
                 bill, ref_month, lang, p_s, p_e, paid_now=bool((rec_entries.get(bill["id"]) or {}).get("paid"))
             )
             status_text = strip_emoji(status_text)
-            end_disp = (bill.get("end_date") or "").strip() or t("rec_ongoing_word")
+            end_disp = nice_date(data_mgr.language, (bill.get("end_date") or "").strip()) or t("rec_ongoing_word")
             linked = rec_entries.get(bill["id"])
 
             right_col_items: List[ft.Control] = [
@@ -4198,7 +4209,7 @@ def main(page: ft.Page):
                         ft.Column(
                             [
                                 ft.Text(bill.get("description", ""), size=15, weight=ft.FontWeight.W_600, color=p["text"], max_lines=1, overflow=ft.TextOverflow.ELLIPSIS),
-                                ft.Text(f"{tr_category(lang, cat)} • {bill.get('start_date', '')} → {end_disp}", size=11, color=p["muted"]),
+                                ft.Text(f"{tr_category(lang, cat)} • {nice_date(lang, bill.get('start_date', ''))} → {end_disp}", size=11, color=p["muted"]),
                                 ft.Text(status_text, size=11, weight=ft.FontWeight.W_600, color=ink(status_color)),
                             ],
                             expand=True,
@@ -4295,7 +4306,7 @@ def main(page: ft.Page):
             bill, ref_month, lang, data_mgr.period_start, data_mgr.period_end, paid_now=data_mgr.bill_entry_paid(bill["id"])
         )
         status_text = strip_emoji(status_text)
-        end_disp = (bill.get("end_date") or "").strip() or t("rec_ongoing_word")
+        end_disp = nice_date(data_mgr.language, (bill.get("end_date") or "").strip()) or t("rec_ongoing_word")
         bill_group = str(bill.get("group", "") or "").strip()
 
         pills: List[ft.Control] = [
@@ -4310,7 +4321,7 @@ def main(page: ft.Page):
                     ft.Column(
                         [
                             ft.Text(bill.get("description", ""), size=18, weight=ft.FontWeight.BOLD, color=p["text"]),
-                            ft.Text(f"{tr_category(lang, bill.get('category', 'Housing'))} • {bill.get('start_date', '')} → {end_disp}", size=12, color=p["muted"]),
+                            ft.Text(f"{tr_category(lang, bill.get('category', 'Housing'))} • {nice_date(lang, bill.get('start_date', ''))} → {end_disp}", size=12, color=p["muted"]),
                         ],
                         expand=True,
                         spacing=2,
@@ -4560,7 +4571,7 @@ def main(page: ft.Page):
                                 ft.Column(
                                     [
                                         ft.Text(r.get("description", ""), size=14, weight=ft.FontWeight.W_600, color=p["text"]),
-                                        ft.Text(f"{format_short_date(r.get('date', ''))} • {tr_category(lang, r.get('category', 'Other'))}", size=11, color=p["muted"]),
+                                        ft.Text(f"{nice_date(data_mgr.language, r.get('date', ''))} • {tr_category(lang, r.get('category', 'Other'))}", size=11, color=p["muted"]),
                                     ],
                                     expand=True,
                                     spacing=2,
@@ -4986,7 +4997,7 @@ def main(page: ft.Page):
             title=heading(ft.Icons.DELETE_OUTLINE_ROUNDED, ft.Text(t("sav_del_title"), color=p["text"])),
             bgcolor=p["surface"],
             content=ft.Text(
-                t("sav_del_msg", kind=kind_lbl, cur=cur, amount=f"{amt:,.2f}", date=item.get("date", "")),
+                t("sav_del_msg", kind=kind_lbl, cur=cur, amount=f"{amt:,.2f}", date=nice_date(data_mgr.language, item.get("date", ""))),
                 color=p["text"],
                 size=13,
             ),
@@ -5376,7 +5387,7 @@ def main(page: ft.Page):
             badge_txt = t("sav_badge_withdraw") if is_wd else t("sav_badge_deposit")
             src_loc = tr_savings_source(lang, item.get("source", "General"))
             note_txt = str(item.get("note", "") or "").strip()
-            sub_line = f"{format_short_date(item.get('date', ''))} • {src_loc}" + (f" • {note_txt}" if note_txt else "")
+            sub_line = f"{nice_date(data_mgr.language, item.get('date', ''))} • {src_loc}" + (f" • {note_txt}" if note_txt else "")
             row_trail: List[ft.Control] = [
                 ft.Text(f"{sign}{cur}{amt:,.2f}", size=14, weight=ft.FontWeight.BOLD, color=ink(accent)),
             ]
@@ -6969,7 +6980,7 @@ def main(page: ft.Page):
                     ),
                     actions=[
                         ft.TextButton(content=ft.Text(t("mc_btn_cancel")), on_click=lambda e2: finish_delete(False)),
-                        ft.FilledButton(content=ft.Text("✓"), bgcolor=p["danger"], color=contrast_text_for_bg(p["danger"]), on_click=lambda e2: finish_delete(True)),
+                        ft.FilledButton(content=ft.Text(t("btn_delete")), bgcolor=p["danger"], color=contrast_text_for_bg(p["danger"]), on_click=lambda e2: finish_delete(True)),
                     ],
                 )
                 page.show_dialog(dlg2)
@@ -7704,7 +7715,7 @@ def main(page: ft.Page):
             first_end = next_pd - timedelta(days=1)
             days = max(1, (first_end - today).days + 1)
             period_str = format_period_label(today, first_end, lang=state["lang"], compact=True)
-            next_str = format_loc_short_date(state["lang"], next_pd, include_year=True)
+            next_str = nice_date(state["lang"], next_pd)
             try:
                 rem_v = parse_amt(state["rem"])
             except ValueError:
@@ -7843,7 +7854,7 @@ def main(page: ft.Page):
                     language=state["lang"],
                 )
                 mount_main_shell()
-                next_str = format_loc_short_date(data_mgr.language, next_pd, include_year=True)
+                next_str = nice_date(data_mgr.language, next_pd)
                 show_toast(t("toast_onboard_done", next_date=next_str), kind="ok")
                 sync_ui.show_account_tip(page, pal(), t)
 
@@ -8122,9 +8133,9 @@ def main(page: ft.Page):
     # Mount & render
     if data_mgr.damaged:
         mount_main_shell()
-        attach(page, data_mgr, t, show_toast, refresh_all)
+        attach(page, data_mgr, t, show_toast, refresh_all, reminder_actions)
         return
-    attach(page, data_mgr, t, show_toast, refresh_all)
+    attach(page, data_mgr, t, show_toast, refresh_all, reminder_actions)
 
     def after_sync():
         if onboarding_active[0]:

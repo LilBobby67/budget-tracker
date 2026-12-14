@@ -1,5 +1,5 @@
 import tempfile
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 
 import pytest
 
@@ -255,3 +255,45 @@ def test_link_popup_shows_five_newest_and_can_be_searched(dm, monkeypatch):
     search.value = "shop 2"
     search.on_change(ft.ControlEvent(name="change", control=search, data="shop 2"))
     assert names() == ["Shop 2"]
+
+
+def test_snoozing_a_reminder_leaves_the_task_and_its_money_alone(dm):
+    import reminders
+
+    m, _ = dm
+    due = date.today().isoformat()
+    task = m.add_todo({"title": "Pay rent", "amount": 40, "due_date": due})
+    before = (task["amount"], task["pay_mode"], task["due_date"])
+    assert [x["title"] for x in reminders.due_now(m, datetime.now())] == ["Pay rent"]
+    assert m.snooze_todo(task["id"], (date.today() + timedelta(days=1)).isoformat(), "09:00")
+    task = m.todo_tasks[0]
+    assert (task["amount"], task["pay_mode"], task["due_date"]) == before and not task["done"]
+    assert reminders.due_now(m, datetime.now()) == []
+
+
+@pytest.mark.parametrize("label", ["rem_done", "rem_tomorrow", "rem_open"])
+def test_reminder_popup_buttons(dm, label):
+    import flet as ft
+
+    import reminders
+
+    m, _ = dm
+    task = m.add_todo({"title": "Call", "due_date": date.today().isoformat()})
+    shown, closed, called = [], [], []
+    page = type("Page", (), {
+        "show_dialog": lambda self, d: shown.append(d),
+        "pop_dialog": lambda self: closed.append(True),
+        "update": lambda self: None,
+    })()
+    actions = reminders.Actions(done=lambda i: called.append(("done", i)), open=lambda i: called.append(("open", i)),
+                                changed=lambda: called.append(("changed", None)))
+    reminders.show_due(page, m, lambda key, **kw: key, actions)
+    row = shown[0].content.controls[0]
+    button = next(b for b in row.controls[-1].controls if isinstance(b.content, ft.Text) and b.content.value == label)
+    button.on_click(None)
+    assert closed == [True]  # it was the only one, so the popup is gone
+    expected = {"rem_done": "done", "rem_tomorrow": "changed", "rem_open": "open"}[label]
+    assert [name for name, _ in called] == [expected]
+    if label == "rem_tomorrow":
+        assert m.todo_tasks[0]["notify_date"] == (date.today() + timedelta(days=1)).isoformat()
+    assert task["id"] == m.todo_tasks[0]["id"]
