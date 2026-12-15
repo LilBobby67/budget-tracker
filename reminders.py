@@ -1,12 +1,15 @@
 """Reminders for to-do tasks, bills, payday and planned purchases.
 
-Android gets scheduled notifications. Both apps show a popup for a task while they are open. The PC
-app has no notification plugin, so for bills it shows what is due today or tomorrow when it starts.
+Android gets scheduled notifications. Both apps keep what has come due in the bell at the top (see
+``inbox_ui``) until it is dealt with or its dates change. The PC app also shows a popup for a task while it is
+open; the phone leaves that to the system notification. The PC app has no notification plugin, so for bills it
+shows what is due today or tomorrow when it starts.
 """
 
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import os
 import sys
@@ -30,6 +33,7 @@ from ui_kit import TimeField
 LIMIT = 40
 CHECK_EVERY = 20  # seconds between looks for a task that has become due
 SEEN_FILE = "reminders_seen.json"  # popups already closed on this device
+DISMISSED_FILE = "reminders_dismissed.json"  # bell entries cleared by hand on this device, with the day
 
 
 class Reminder(NamedTuple):
@@ -117,6 +121,18 @@ def scheduled(data_mgr: Any, t: Callable[..., str], now: datetime) -> List[Tuple
     return sorted(item for item in found if item[0] > now)[:LIMIT]
 
 
+def notification_id(when: datetime, title: str, body: str, taken: Set[int]) -> int:
+    """A number for one notification that follows what it says, not its place in the list. The phone shows a new
+    notification in place of an older one with the same number, so a shown notification must keep its number
+    while later ones are planned."""
+    digest = hashlib.sha1(f"{when.isoformat()}|{title}|{body}".encode("utf-8")).digest()
+    number = int.from_bytes(digest[:4], "big") & 0x7FFFFFFF
+    while number in taken:  # two the same in one batch
+        number = (number + 1) & 0x7FFFFFFF
+    taken.add(number)
+    return number
+
+
 def _seen(data_mgr: Any) -> Set[str]:
     try:
         with open(os.path.join(data_mgr.base_dir, SEEN_FILE), "r", encoding="utf-8") as f:
@@ -157,12 +173,75 @@ def mark_seen(data_mgr: Any, tasks: List[Dict[str, Any]], food: Tuple[str, ...] 
     write_atomic(os.path.join(data_mgr.base_dir, SEEN_FILE), json.dumps(sorted(keys)))
 
 
+class Item(NamedTuple):
+    """One entry of the bell."""
+
+    key: str
+    kind: str  # "task", "food" (a food or check-in reminder) or "info" (bill, payday, planned purchase)
+    title: str
+    body: str
+    when: datetime
+    task_id: Optional[int] = None
+    food: str = ""  # which food reminder: dinner, weigh, mood, workout or both
+
+
+def _dismissed(data_mgr: Any) -> Set[str]:
+    try:
+        with open(os.path.join(data_mgr.base_dir, DISMISSED_FILE), "r", encoding="utf-8") as f:
+            return set(json.load(f))
+    except (OSError, ValueError, TypeError):
+        return set()
+
+
+def dismiss(data_mgr: Any, key: str) -> None:
+    """Clear a bell entry that has no action of its own. The list keeps only today's keys, which hold the day."""
+    today = date.today().isoformat()
+    keep = {k for k in _dismissed(data_mgr) if k.endswith("|" + today)}
+    write_atomic(os.path.join(data_mgr.base_dir, DISMISSED_FILE), json.dumps(sorted(keep | {f"{key}|{today}"})))
+
+
+def inbox(data_mgr: Any, t: Callable[..., str], now: datetime) -> List[Item]:
+    """What the bell shows: everything that has come due and is not dealt with, newest first. A task stays until
+    it is done or its dates move; the evening check-in until what it asks about is filled in; the rest until
+    cleared by hand (or the day is over)."""
+    found: List[Item] = []
+    for task in data_mgr.todo_tasks:
+        moment = task_moment(task)
+        if moment is None:
+            continue
+        when = datetime.combine(moment[0], moment[1] or time.min)
+        if when <= now:
+            found.append(Item(f"task|{_key(task)}", "task", str(task.get("title", "")), task_body(data_mgr, task), when, task.get("id")))
+    today = now.date().isoformat()
+    gone = {k[: -len(today) - 1] for k in _dismissed(data_mgr) if k.endswith("|" + today)}
+    food = Nutrition(data_mgr.base_dir)
+    for when, kind in food.reminder_times(now, days=1):
+        key = f"food-{kind}|{when.isoformat()}"
+        if when <= now and key not in gone:
+            found.append(Item(key, "food", t(f"food_rem_{kind}"), t(food.reminder_body(kind)), when, None, kind))
+    if data_mgr.reminders_on:
+        at = time.fromisoformat(data_mgr.reminder_time)
+        for r in upcoming(data_mgr, t, now.date()):
+            when = datetime.combine(r.day, at)
+            key = f"info|{r.title}|{r.body}|{r.day.isoformat()}"
+            if r.day == now.date() and when <= now and key not in gone:
+                found.append(Item(key, "info", r.title, r.body, when))
+    return sorted(found, key=lambda item: item.when, reverse=True)
+
+
+def snooze_tomorrow(data_mgr: Any, task: Dict[str, Any]) -> None:
+    """Remind about the task again tomorrow, at the time it had."""
+    clock = str(task.get("notify_time") or "") or data_mgr.reminder_time
+    data_mgr.snooze_todo(task["id"], (date.today() + timedelta(days=1)).isoformat(), clock)
+
+
 class Actions(NamedTuple):
-    """What the app does for the popup's buttons: each takes the task's id."""
+    """What the app does for the buttons of a popup or the bell: each takes the task's id."""
 
     done: Callable[[int], None]
     open: Callable[[int], None]
     changed: Callable[[], None]  # redraw after a reminder was moved
+    open_food: Callable[[str], None] = lambda view: None  # "today" or "body" of the Food section
 
 
 def show_due(page: ft.Page, data_mgr: Any, t: Callable[..., str], actions: Optional[Actions] = None) -> None:
@@ -195,9 +274,7 @@ def show_due(page: ft.Page, data_mgr: Any, t: Callable[..., str], actions: Optio
             actions.done(task_id)
 
         def tomorrow(_e) -> None:
-            task = next(x for x in tasks if x.get("id") == task_id)
-            clock = str(task.get("notify_time") or "") or data_mgr.reminder_time
-            data_mgr.snooze_todo(task_id, (date.today() + timedelta(days=1)).isoformat(), clock)
+            snooze_tomorrow(data_mgr, next(x for x in tasks if x.get("id") == task_id))
             finish()
             actions.changed()
 
@@ -242,12 +319,15 @@ def show_due(page: ft.Page, data_mgr: Any, t: Callable[..., str], actions: Optio
     )
 
 
-async def watch(page: ft.Page, data_mgr: Any, t: Callable[..., str], actions: Optional[Actions] = None) -> None:
+async def watch(page: ft.Page, data_mgr: Any, t: Callable[..., str], actions: Optional[Actions] = None,
+                popup: bool = True) -> None:
     mine = page._budget_watch = object()  # replaced when the app is rebuilt for another user
     await asyncio.sleep(1.5)
     while page._budget_watch is mine:
         try:
-            show_due(page, data_mgr, t, actions)
+            if popup:
+                show_due(page, data_mgr, t, actions)
+            getattr(page, "_budget_bell_refresh", lambda: None)()  # the count on the bell
         except Exception:  # a reminder must never take the app down
             pass
         await asyncio.sleep(CHECK_EVERY)
@@ -262,7 +342,8 @@ def _service(page: ft.Page):
     if existing is None:
         import flet_notifications
 
-        existing = flet_notifications.Notifications()
+        # The small status-bar icon: our logo (android_res/, see tools/make_notification_icon.py), not Flet's.
+        existing = flet_notifications.Notifications(android_default_icon="ic_stat_notify")
         page.services.append(existing)
         page._budget_notifications = existing
     return existing
@@ -292,7 +373,9 @@ def sync(page: ft.Page, data_mgr: Any, t: Callable[..., str]) -> None:
             exact = await service.can_schedule_exact_alarms()
             mode = (fn.AndroidScheduleMode.EXACT_ALLOW_WHILE_IDLE if exact
                     else fn.AndroidScheduleMode.INEXACT_ALLOW_WHILE_IDLE)
-            for number, (when, title, body) in enumerate(wanted, start=1):
+            taken: Set[int] = set()
+            for when, title, body in wanted:
+                number = notification_id(when, title, body, taken)
                 # Big text, so a long note can be read by pulling the notification open.
                 # The phone refuses that style without text, so a bare task goes without it.
                 options = fn.NotificationOptions(
@@ -309,11 +392,11 @@ def sync(page: ft.Page, data_mgr: Any, t: Callable[..., str]) -> None:
 
 
 def startup(page: ft.Page, data_mgr: Any, t: Callable[..., str], toast: Callable,
-            actions: Optional[Actions] = None) -> None:
+            actions: Optional[Actions] = None, popup: bool = True) -> None:
     sync(page, data_mgr, t)
-    page.run_task(watch, page, data_mgr, t, actions)
-    if _can_notify(page) or not data_mgr.reminders_on or data_mgr.damaged:
-        return
+    page.run_task(watch, page, data_mgr, t, actions, popup)
+    if not popup or _can_notify(page) or not data_mgr.reminders_on or data_mgr.damaged:
+        return  # the phone has its notifications and the bell, no popups
     today = date.today()
     soon = [r for r in upcoming(data_mgr, t, today) if r.day <= today + timedelta(days=1)]
     if soon:

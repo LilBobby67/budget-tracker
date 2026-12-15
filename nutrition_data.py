@@ -84,8 +84,9 @@ def default_data() -> Dict[str, Any]:
         "show_protein": False,  # in the simple view, protein beside the calories
         "water_on": True,
         "workouts_on": True,
+        "mood_track": True,  # rate how each day felt (Body tab); off hides it and its reminder
         "workouts": {},  # day -> [WORKOUTS done], only to look back at: no calories follow from it
-        "workouts_closed": "",  # the day the Today tab's activity question was last answered
+        "rest_days": [],  # days marked as a rest day: an answer to "were you active?" that is not activity
         "targets": {"kcal": 0, "protein": 0, "carbs": 0, "fat": 0, "water": 2000},
         "foods": [],
         "recipes": [],
@@ -789,8 +790,17 @@ class Nutrition:
         """The translation key of a reminder's text."""
         return "food_rem_dinner_build_body" if kind == "dinner" and self.building() else f"food_rem_{kind}_body"
 
+    def checkin_kind(self, day: str) -> str:
+        """What the evening check-in still asks about on ``day``: "mood" (how the day felt), "workout"
+        (what activity was done) or "both"; "" when each thing that is tracked is already filled in."""
+        feel = bool(self.data["mood_track"]) and not self.mood(day).get("score")
+        move = bool(self.data["workouts_on"]) and not self.workouts(day) and day not in self.data["rest_days"]
+        return "both" if feel and move else "mood" if feel else "workout" if move else ""
+
     def reminder_times(self, now: datetime, days: int = 7) -> List[Tuple[datetime, str]]:
-        """The coming food reminders as (when, "dinner", "weigh" or "mood"); none for what is already done."""
+        """The coming food reminders as (when, "dinner", "weigh", "mood", "workout" or "both"); none for what is
+        already done. One daily check-in reminder covers the wellbeing and the activity question: it asks about
+        whichever of them is tracked and still open."""
         settings, out = self.data["reminders"], []
         if not self.enabled:
             return out
@@ -800,12 +810,13 @@ class Nutrition:
             for kind, done, due in (
                 ("dinner", iso in self.data["skipped"] or any(e["meal"] == "dinner" for e in self.entries(iso)), True),
                 ("weigh", iso in self.data["weights"], settings["weigh_day"] in ("daily", str(day.weekday()))),
-                ("mood", iso in self.data["mood"], True),
+                (self.checkin_kind(iso) or "mood", not self.checkin_kind(iso), True),
             ):
-                if not settings[f"{kind}_on"] or done or not due:
+                setting = "mood" if kind in ("mood", "workout", "both") else kind  # one switch and time for the check-in
+                if not settings[f"{setting}_on"] or done or not due:
                     continue
                 try:
-                    at = day_time.fromisoformat(settings[f"{kind}_at"])
+                    at = day_time.fromisoformat(settings[f"{setting}_at"])
                 except ValueError:
                     continue
                 out.append((datetime.combine(day, at), kind))
@@ -869,20 +880,28 @@ class Nutrition:
     def workouts(self, day: str) -> List[str]:
         return self.data["workouts"].get(day) or []
 
+    def is_rest(self, day: str) -> bool:
+        return day in self.data["rest_days"]
+
+    def toggle_rest(self, day: str) -> None:
+        """Mark the day as a rest day (or take it back). It answers the activity question and replaces any activity."""
+        if self.is_rest(day):
+            self.data["rest_days"] = [d for d in self.data["rest_days"] if d != day]
+        else:
+            self.data["rest_days"] = sorted({*self.data["rest_days"], day})
+            self.data["workouts"].pop(day, None)
+        self.save()
+
     def toggle_workout(self, day: str, kind: str) -> None:
         if kind not in WORKOUTS:
             return
+        self.data["rest_days"] = [d for d in self.data["rest_days"] if d != day]  # an activity means it was not a rest day
         done = self.workouts(day)
         done = [x for x in done if x != kind] if kind in done else [x for x in WORKOUTS if x in (*done, kind)]
         if done:
             self.data["workouts"][day] = done
         else:
             self.data["workouts"].pop(day, None)
-        self.save()
-
-    def close_workout_question(self, day: str) -> None:
-        """The answer is complete, also when it is "nothing": the Today tab stops asking for that day."""
-        self.data["workouts_closed"] = day
         self.save()
 
     def workout_series(self, span: str, today: Optional[date] = None, back: int = 0) -> List[Tuple[date, date, int]]:
@@ -912,12 +931,6 @@ class Nutrition:
         else:
             self.data["mood"][day] = {**old, "score": score, "tags": old.get("tags", [])}
         self.save()
-
-    def close_mood_question(self, day: str) -> None:
-        """The answer is complete: the Today tab stops asking for that day."""
-        if self.mood(day):
-            self.data["mood"][day] = {**self.mood(day), "answered": True}
-            self.save()
 
     def toggle_mood_tag(self, day: str, tag: str) -> None:
         old = self.mood(day)
@@ -952,7 +965,7 @@ class Nutrition:
         (with the new calorie target), "rest" (sleep or stress look like the cause) or "doctor"
         (low for three weeks). Never suggests eating less."""
         today = today or date.today()
-        if today.isoformat() < self.data["mood_hide_until"]:
+        if not self.data["mood_track"] or today.isoformat() < self.data["mood_hide_until"]:
             return None
         plan, target = self.plan(today), self.data["targets"]["kcal"]
         if plan["status"] != "ok" or not target or target >= plan["maintain"] - 50 or self.goal_kind() != "lose":

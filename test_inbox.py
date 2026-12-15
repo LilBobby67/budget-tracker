@@ -1,0 +1,120 @@
+"""The bell: what has come due and is not dealt with yet."""
+from datetime import date, datetime, timedelta
+
+import flet as ft
+
+import inbox_ui
+import reminders
+from budget_data_manager import BudgetDataManager
+from nutrition_data import Nutrition
+
+
+class _Palette(dict):
+    def __missing__(self, key):
+        return "#808080"
+
+
+def _t(key, **kw):
+    return key
+
+
+class _Page:
+    def __init__(self):
+        self.dialogs = []
+
+    def show_dialog(self, dlg):
+        self.dialogs.append(dlg)
+
+    def pop_dialog(self):
+        return self.dialogs.pop() if self.dialogs else None
+
+    def update(self):
+        pass
+
+
+def _walk(c):
+    yield c
+    for k in getattr(c, "controls", None) or []:
+        yield from _walk(k)
+    inner = getattr(c, "content", None)
+    if inner is not None and not isinstance(inner, str):
+        yield from _walk(inner)
+
+
+def _manager(tmp_path):
+    m = BudgetDataManager(base_dir=str(tmp_path))
+    Nutrition(str(tmp_path)).set_enabled(True)
+    return m
+
+
+def _kinds(m, now=None):
+    return [(i.kind, i.food) for i in reminders.inbox(m, _t, now or datetime.now())]
+
+
+def test_a_due_task_stays_in_the_bell_until_done_or_moved(tmp_path):
+    m = _manager(tmp_path)
+    yesterday = (date.today() - timedelta(days=1)).isoformat()
+    task = m.add_todo({"title": "Pay rent", "notify_date": yesterday, "notify_time": "09:00"})
+    assert ("task", "") in _kinds(m)
+    reminders.mark_seen(m, [task])  # the popup was closed: the entry stays
+    assert ("task", "") in _kinds(m)
+    reminders.snooze_tomorrow(m, m.todo_tasks[0])  # new date: out of the bell until then
+    assert ("task", "") not in _kinds(m)
+    m.snooze_todo(task["id"], yesterday, "09:00")
+    assert ("task", "") in _kinds(m)
+    m.toggle_todo(task["id"])
+    assert ("task", "") not in _kinds(m)
+
+
+def test_the_evening_check_in_waits_until_its_time_and_goes_when_filled_in(tmp_path):
+    m = _manager(tmp_path)
+    food = Nutrition(str(tmp_path))
+    today = date.today()
+    day = datetime.combine(today, datetime.min.time())
+    assert ("food", "both") not in _kinds(m, day.replace(hour=19))  # before 20:00
+    assert ("food", "both") in _kinds(m, day.replace(hour=21))
+    food.set_mood(today.isoformat(), 4)
+    assert ("food", "workout") in _kinds(m, day.replace(hour=21))
+    food.toggle_workout(today.isoformat(), "walk")
+    assert not [k for k in _kinds(m, day.replace(hour=21)) if k[0] == "food"]
+
+
+def test_a_cleared_entry_stays_cleared_today(tmp_path):
+    m = _manager(tmp_path)
+    late = datetime.combine(date.today(), datetime.min.time()).replace(hour=21)
+    (item,) = [i for i in reminders.inbox(m, _t, late) if i.kind == "food"]
+    reminders.dismiss(m, item.key)
+    assert not [i for i in reminders.inbox(m, _t, late) if i.kind == "food"]
+
+
+def test_the_bell_counts_entries_and_the_panel_acts_on_them(tmp_path):
+    m = _manager(tmp_path)
+    yesterday = (date.today() - timedelta(days=1)).isoformat()
+    task = m.add_todo({"title": "Call", "notify_date": yesterday, "notify_time": "09:00"})
+    done, opened, food = [], [], []
+    actions = reminders.Actions(
+        done=lambda i: (done.append(i), m.toggle_todo(i)), open=opened.append, changed=lambda: None, open_food=food.append)
+    page = _Page()
+    stack = inbox_ui.bell(page, m, _t, _Palette(), actions, color="#000000")
+    button, badge = stack.controls
+    assert badge.visible and badge.content.value == "1"
+    button.on_click(None)
+    dialog = page.dialogs[-1]
+    labels = [c.content.value for c in _walk(dialog.content) if isinstance(c, (ft.FilledTonalButton, ft.TextButton))]
+    assert labels == ["rem_done", "rem_tomorrow", "rem_open"]
+    next(c for c in _walk(dialog.content) if isinstance(c, ft.FilledTonalButton)).on_click(None)  # Done
+    assert done == [task["id"]]
+    assert [c.value for c in _walk(dialog.content) if isinstance(c, ft.Text)] == ["inbox_empty"]
+    page._budget_bell_refresh()
+    assert not badge.visible
+
+def test_notification_numbers_follow_what_they_say_so_a_shown_one_is_not_replaced():
+    when = datetime(2026, 12, 20, 9, 0)
+    taken = set()
+    first = reminders.notification_id(when, "Pay rent", "", taken)
+    # later the list is planned again without the first one: the second keeps its own number
+    again = reminders.notification_id(datetime(2026, 12, 20, 9, 30), "Call", "", set())
+    assert again != first
+    assert reminders.notification_id(when, "Pay rent", "", set()) == first  # the same one keeps its number
+    twin = reminders.notification_id(when, "Pay rent", "", taken)  # two identical in one batch
+    assert twin != first and 0 < twin < 2**31

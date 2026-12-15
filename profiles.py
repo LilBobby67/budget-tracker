@@ -17,6 +17,8 @@ REGISTRY = "profiles.json"
 FOLDER = "profiles"
 MAIN = "main"
 NAME_LIMIT = 30
+# What tells people apart on the phone, where the name does not fit. Readable on light and dark backgrounds.
+COLORS = ("#2563EB", "#16A34A", "#EA580C", "#9333EA", "#DB2777", "#0D9488", "#CA8A04", "#DC2626")
 
 
 def storage_root(is_mobile: bool) -> str:
@@ -24,19 +26,34 @@ def storage_root(is_mobile: bool) -> str:
 
 
 def load(root: str) -> Dict:
-    """{"active": id, "users": [{"id", "name"}]}. A missing or unreadable list means one user."""
+    """{"active": id, "users": [{"id", "name", "color"}]}. A missing or unreadable list means one user.
+    A user without a colour gets the first one nobody else has."""
     try:
         with open(os.path.join(root, REGISTRY), "r", encoding="utf-8") as f:
             data = json.load(f)
-        users = [{"id": str(u["id"]), "name": str(u.get("name", ""))} for u in data["users"]]
+        users = [{"id": str(u["id"]), "name": str(u.get("name", "")), "color": _color(u.get("color"))} for u in data["users"]]
         active = str(data.get("active", MAIN))
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
         users, active = [], MAIN
     if not any(u["id"] == MAIN for u in users):
-        users.insert(0, {"id": MAIN, "name": ""})
+        users.insert(0, {"id": MAIN, "name": "", "color": ""})
     if not any(u["id"] == active for u in users):
         active = MAIN
+    for user in users:
+        if not user["color"]:
+            user["color"] = next_color(users)
     return {"active": active, "users": users}
+
+
+def _color(value) -> str:
+    text = str(value or "").upper()
+    return text if text in COLORS else ""
+
+
+def next_color(users: List[Dict[str, str]]) -> str:
+    """The first colour nobody uses yet (the list starts over when all are taken)."""
+    taken = [u.get("color") for u in users]
+    return next((c for c in COLORS if c not in taken), COLORS[len(users) % len(COLORS)])
 
 
 def _save(root: str, data: Dict) -> None:
@@ -62,7 +79,7 @@ def _clean(name: str) -> str:
     return " ".join(str(name or "").split())[:NAME_LIMIT]
 
 
-def add(root: str, name: str, language: str = "en") -> str:
+def add(root: str, name: str, language: str = "en", color: str = "") -> str:
     """Create a user and make them active. They start at the first-start screen."""
     data = load(root)
     user_id = secrets.token_hex(4)
@@ -71,7 +88,7 @@ def add(root: str, name: str, language: str = "en") -> str:
     fresh = bdm.BudgetDataManager(base_dir=folder)
     fresh.language = language  # so their first screen is readable
     fresh.save_config()
-    data["users"].append({"id": user_id, "name": _clean(name)})
+    data["users"].append({"id": user_id, "name": _clean(name), "color": _color(color) or next_color(data["users"])})
     data["active"] = user_id
     _save(root, data)
     return user_id
@@ -84,11 +101,13 @@ def switch(root: str, user_id: str) -> None:
         _save(root, data)
 
 
-def rename(root: str, user_id: str, name: str) -> None:
+def rename(root: str, user_id: str, name: str, color: str = "") -> None:
+    """Change a user's name and, when one is given, their colour."""
     data = load(root)
     for user in data["users"]:
         if user["id"] == user_id:
             user["name"] = _clean(name)
+            user["color"] = _color(color) or user["color"]
     _save(root, data)
 
 

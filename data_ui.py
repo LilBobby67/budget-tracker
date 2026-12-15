@@ -62,7 +62,7 @@ def show_recovery(page: ft.Page, data_mgr: Any, t: Translate, toast: Callable, r
 
 
 def attach(page: ft.Page, data_mgr: Any, t: Translate, toast: Callable, refresh: Callable,
-           reminder_actions: Any = None) -> None:
+           reminder_actions: Any = None, popup: bool = True) -> None:
     """Call once after the first render."""
     _install_error_guard()
 
@@ -77,7 +77,7 @@ def attach(page: ft.Page, data_mgr: Any, t: Translate, toast: Callable, refresh:
 
     data_mgr.error_listener = on_refused
     data_mgr.auto_backup()
-    reminders.startup(page, data_mgr, t, toast, reminder_actions)
+    reminders.startup(page, data_mgr, t, toast, reminder_actions, popup)
     if data_mgr.damaged:
         show_recovery(page, data_mgr, t, toast, refresh)
     elif data_mgr.backup_failed:

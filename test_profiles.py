@@ -59,3 +59,31 @@ def test_periods_are_always_shown_as_dates():
     assert format_period_label(date(year, 12, 1), date(year, 12, 31), compact=True) == "Dec 1 \u2013 Dec 31"
     old = format_period_label(date(year - 2, 12, 1), date(year - 2, 12, 31), compact=True)
     assert old == f"Dec 1 \u2013 Dec 31 {year - 2}"
+
+
+def test_each_user_gets_a_colour_of_their_own_that_can_be_changed(tmp_path):
+    root = str(tmp_path)
+    assert profiles.load(root)["users"][0]["color"] == profiles.COLORS[0]  # the first user, before anyone is added
+    second = profiles.add(root, "Anna")
+    third = profiles.add(root, "Ben", color="#DB2777")
+    colors = {u["id"]: u["color"] for u in profiles.load(root)["users"]}
+    assert len(set(colors.values())) == 3 and colors[third] == "#DB2777" and colors[second] in profiles.COLORS
+    profiles.rename(root, second, "Anna K", "#16A34A")
+    assert {u["id"]: u["color"] for u in profiles.load(root)["users"]}[second] == "#16A34A"
+    profiles.rename(root, second, "Anna", "not a colour")  # only the listed colours are taken
+    assert {u["id"]: u["color"] for u in profiles.load(root)["users"]}[second] == "#16A34A"
+
+
+def test_the_user_button_shows_the_name_on_pc_and_only_the_colour_on_the_phone(tmp_path):
+    import flet as ft
+    import users_ui
+    root = str(tmp_path)
+    profiles.add(root, "Anna", color="#9333EA")
+    page = type("P", (), {"_budget_root": root})()
+    palette = {"text": "#000000", "muted": "#777777", "primary_text": "#000000"}
+    walk = lambda c: [c, *[x for k in getattr(c, "controls", []) or [] for x in walk(k)], *(walk(c.content) if getattr(c, "content", None) is not None and not isinstance(c.content, str) else [])]
+    pc = users_ui.bar_button(page, palette, lambda k, **kw: k, color="#777777")
+    phone = users_ui.bar_button(page, palette, lambda k, **kw: k, color="#000000", show_name=False)
+    assert [c.value for c in walk(pc) if isinstance(c, ft.Text)] == ["Anna"]
+    assert [c for c in walk(phone) if isinstance(c, ft.Text)] == []
+    assert [c.color for c in walk(phone) if isinstance(c, ft.Icon)] == ["#9333EA"]

@@ -1,6 +1,6 @@
 # Continuing work on another PC
 
-State as of 2026-12-15: `main` is the working branch and v2.16.0 is the latest tag. Older `feature/*`,
+State as of 2026-12-15: `main` is the working branch and v2.17.0 is the latest tag. Older `feature/*`,
 `fix/*` and `ui/*` branches are finished work.
 
 ## Where things stand
@@ -37,6 +37,30 @@ To check from earlier versions:
   to-do screen. The Estonian and Russian texts have not been read by a speaker.
 
 v2.15.1 fixes a crash when searching for an ingredient while making a recipe (seen on a real phone).
+
+## v2.17.0: bell, daily check-in, user colours, notification icon
+
+- **Bell** (`inbox_ui.py`, data in `reminders.inbox`) at the top of both apps. Due tasks stay until done or their
+  date moves; the evening check-in until what it asks about is filled in; bills, payday and planned purchases until
+  cleared (today only). The phone has no popup any more (the system notification plus the bell); the PC keeps its
+  popup and closing it leaves the entry in the bell.
+- **Daily check-in**: one reminder (the old "wellbeing reminder" switch, same stored keys `reminders.mood_on` and
+  `mood_at`) that asks about wellbeing, activity or both, whichever is tracked and still open
+  (`Nutrition.checkin_kind`). New switch "Track wellbeing" (`mood_track`) hides the ratings, chart and advice. The
+  once-a-day questions on the Today tab are gone; both live on the Body tab. Text is now "How did you feel today?".
+- **Rest day** chip on the activity card (`rest_days`): answers the activity question without counting as active.
+- **Phone**: no reminder popups or startup toasts (system notification and the bell only); notification numbers
+  follow their content (`reminders.notification_id`) so a new one no longer replaces one still in the shade; the
+  back gesture on a Settings subpage goes back to the list like the arrow (`open_settings_sheet`: the sheet
+  is closed and shown again without animation, and closing Settings has no slide-out). The Settings sheet has one
+  fixed height. Back and a drag arrive as the same "closed": a close within 3 s of a touch on the handle
+  (`on_long_press_down`, which does not block the drag) counts as a drag and leaves Settings. Not tried on a phone.
+- **Users**: each user has a colour (`profiles.COLORS`). The phone shows only a coloured icon; the PC shows the
+  icon in that colour with the name.
+- **Notification icon**: white logo silhouette in `android_res/` (made by `tools/make_notification_icon.py`, wired
+  through `pyproject.toml`). Only visible in a real APK; use the test-apk workflow to look at it first.
+- Only checked in tests: the phone top bar with the extra bell (crowding on a narrow screen), the bell panel on a
+  phone, and the Estonian and Russian texts.
 
 ## Setup
 

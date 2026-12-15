@@ -13,6 +13,7 @@ import threading
 
 import fx
 import past_edit_ui
+import inbox_ui
 import reminders
 from calendar_spans import color_indexes, is_weekend, span_of, week_lanes
 import time
@@ -469,6 +470,9 @@ def _apply_win32_dwm_titlebar(hwnd: int, is_dark: bool, caption_hex: str, text_h
         return False
 
 
+SHEET_DRAG_SECONDS = 3.0  # a sheet closing this soon after its handle was touched was dragged shut
+
+
 def main(page: ft.Page):
     is_mobile = page.platform in (ft.PagePlatform.ANDROID, ft.PagePlatform.IOS)
     root_dir = profiles.storage_root(is_mobile)
@@ -657,14 +661,18 @@ def main(page: ft.Page):
         page.overlay.append(sb)
         page.update()
 
-    def themed_frame(container: ft.Container, body: ft.Control) -> None:
-        """Handle and frame drawn by us: Flutter keeps the colours a sheet opened with, these follow the theme."""
+    def themed_frame(container: ft.Container, body: ft.Control, on_handle_touch=None) -> None:
+        """Handle and frame drawn by us: Flutter keeps the colours a sheet opened with, these follow the theme.
+        ``on_handle_touch``: called the moment a finger lands on the handle, which may start a drag of the sheet.
+        It only listens (a long-press recogniser gives way to the sheet's own drag), so the drag works as usual."""
         p = pal()
         body.expand, body.expand_loose = True, True  # still scrolls under the handle
         handle = ft.Container(
             content=ft.Container(width=36, height=4, border_radius=2, bgcolor=p["muted"]),
             alignment=ft.Alignment.CENTER, padding=ft.Padding(0, 12, 0, 16),
         )
+        if on_handle_touch is not None:
+            handle = ft.GestureDetector(content=handle, on_long_press_down=lambda e: on_handle_touch())
         container.content = ft.Column(
             [handle, body], spacing=0, tight=True, horizontal_alignment=ft.CrossAxisAlignment.STRETCH,
         )
@@ -672,7 +680,8 @@ def main(page: ft.Page):
         container.border = ft.Border.all(1, p["border"])
         container.border_radius = ft.BorderRadius.only(top_left=18, top_right=18)
 
-    def open_sheet(body: ft.Control, max_height: Optional[int] = None, live_theme: bool = False):
+    def open_sheet(body: ft.Control, max_height: Optional[int] = None, live_theme: bool = False, on_dismiss=None,
+                   draggable: Optional[bool] = None, animation_style=None, on_handle_touch=None):
         """Open a clean native mobile BottomSheet with safe area & keyboard avoidance."""
         p = pal()
         container = ft.Container(
@@ -689,13 +698,18 @@ def main(page: ft.Page):
             scrollable=True,
             use_safe_area=True,
             maintain_bottom_view_insets_padding=True,
+            on_dismiss=on_dismiss,
         )
         if live_theme:
             sheet.bgcolor, sheet.elevation = ft.Colors.TRANSPARENT, 0
             sheet.shape = ft.RoundedRectangleBorder(radius=0)
             sheet.show_drag_handle, sheet.draggable = False, True
             container.padding = ft.Padding(18, 0, 18, 22)
-            themed_frame(container, container.content)
+            themed_frame(container, container.content, on_handle_touch)
+        if draggable is not None:
+            sheet.draggable = draggable
+        if animation_style is not None:
+            sheet.animation_style = animation_style
         page.show_dialog(sheet)
         return sheet, container
 
@@ -1118,9 +1132,10 @@ def main(page: ft.Page):
         scale_control_tree(month_selector, bar_scale)
         width = page.width or 400
         sync_btn = sync_ui.bar_button(page, p, t, color=p["text"])
-        # little room next to the period: a long name is cut short
-        users_btn = users_ui.bar_button(page, p, t, color=p["text"], size=22, font=12, name_width=64)
-        extra_buttons = [b for b in (sync_btn, users_btn) if b]
+        # little room next to the period: only the person's colour, not the name
+        users_btn = users_ui.bar_button(page, p, t, color=p["text"], size=26, show_name=False)
+        bell_btn = inbox_ui.bell(page, data_mgr, t, p, reminder_actions, color=p["text"], size=22)
+        extra_buttons = [b for b in (sync_btn, users_btn, bell_btn) if b]
         if sync_btn:  # narrower than usual, so the logo keeps its place
             sync_btn.width, sync_btn.padding = 36, 0
         money = selected_section == "finance"  # the period and Payday mean nothing to the other sections
@@ -1158,6 +1173,7 @@ def main(page: ft.Page):
             center_title=False,
             title_spacing=10,
             actions=[
+                bell_btn,
                 *([sync_btn] if sync_btn else []),
                 *([users_btn] if users_btn else []),
                 ft.IconButton(
@@ -1513,7 +1529,17 @@ def main(page: ft.Page):
         if task is not None:
             open_todo_sheet(task)
 
-    reminder_actions = reminders.Actions(done=reminder_done, open=reminder_open, changed=lambda: refresh_all())
+    def reminder_food(view: str):
+        nonlocal selected_section, selected_food_tab
+        if not food.enabled:
+            return
+        reset_week()
+        selected_section, selected_food_tab = "food", view
+        update_chrome()
+        render_active_tab(force=True)
+        page.update()
+
+    reminder_actions = reminders.Actions(done=reminder_done, open=reminder_open, changed=lambda: refresh_all(), open_food=reminder_food)
 
     def confirm_delete_todo(task: Dict[str, Any]):
         p = pal()
@@ -7317,7 +7343,7 @@ def main(page: ft.Page):
         sheet_ref: List[Any] = [None, None]
         # "" is the list of settings, otherwise the open subpage. direct: opened straight on a page by a shortcut
         # elsewhere in the app, so finishing there closes the panel instead of going back to the list
-        at = {"page": start, "direct": bool(start)}
+        at = {"page": start, "direct": bool(start), "closing": False, "touched": -1e9}
 
         def refresh_settings_in_place():
             cancel_search_debounce()
@@ -7327,16 +7353,20 @@ def main(page: ft.Page):
             render_active_tab(force=True)
             cont = sheet_ref[1]
             if cont is not None:
-                themed_frame(cont, scale_control_tree(build_settings_body()))
+                themed_frame(cont, scale_control_tree(build_settings_body()), touched)
             page.update()
 
         def go(name: str) -> None:
             at["page"], at["direct"] = name, False
-            themed_frame(sheet_ref[1], scale_control_tree(build_settings_body()))
+            themed_frame(sheet_ref[1], scale_control_tree(build_settings_body()), touched)
             page.update()
+
+        def touched() -> None:
+            at["touched"] = time.monotonic()
 
         def finish(back_to: str) -> None:
             if at["direct"]:
+                at["closing"] = True
                 page.pop_dialog()
             else:
                 go(back_to)
@@ -7622,7 +7652,25 @@ def main(page: ft.Page):
                 ]),
             ])
 
-        sh, cont = open_sheet(build_settings_body(), live_theme=True)
+        def dismissed(_e=None) -> None:
+            # On a subpage the phone's back gesture or button (or a tap beside the sheet) should go back one step,
+            # like the arrow; dragging the sheet down by its handle closes Settings. Both arrive here as the same
+            # "closed", so a close that follows a touch on the handle counts as the drag. The step back brings the
+            # list straight back with no sliding, so it reads as the page changing, not the panel closing and
+            # opening again.
+            dragged = time.monotonic() - at["touched"] < SHEET_DRAG_SECONDS
+            if at["page"] and not at["direct"] and not at["closing"] and not dragged:
+                go("")
+                sheet_ref[0].animation_style = ft.AnimationStyle.no_animation()
+                page.show_dialog(sheet_ref[0])
+
+        # A tap or the back gesture closes without sliding out (the step back above would show as a down-and-up
+        # slide); opening slides in, and a drag follows the finger as always.
+        # One fixed height for the list and every subpage, so changing page does not make the sheet jump.
+        sh, cont = open_sheet(
+            build_settings_body(), max_height=int((page.height or 800) * 0.88), live_theme=True,
+            on_dismiss=dismissed, on_handle_touch=touched,
+            animation_style=ft.AnimationStyle(reverse_duration=ft.Duration()))
         sheet_ref[0], sheet_ref[1] = sh, cont
 
     # --- Month Archive Bottom Sheet ---
@@ -8133,9 +8181,9 @@ def main(page: ft.Page):
     # Mount & render
     if data_mgr.damaged:
         mount_main_shell()
-        attach(page, data_mgr, t, show_toast, refresh_all, reminder_actions)
+        attach(page, data_mgr, t, show_toast, refresh_all, reminder_actions, popup=False)
         return
-    attach(page, data_mgr, t, show_toast, refresh_all, reminder_actions)
+    attach(page, data_mgr, t, show_toast, refresh_all, reminder_actions, popup=False)
 
     def after_sync():
         if onboarding_active[0]:

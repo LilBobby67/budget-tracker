@@ -295,3 +295,34 @@ def test_phone_spending_calendar_filters_the_list_to_a_day_and_back(storage_dir,
     chip = next(c for c in walk([page.controls]) if isinstance(c, ft.Container) and c.on_click and c.border_radius == 16)
     chip.on_click(None)
     assert "Coffee today" in shown() and "Another day" in shown()
+
+
+def test_phone_settings_back_steps_to_the_list_but_dragging_the_handle_closes(storage_dir):
+    page = fake_page()
+    flet_app.main(page)
+    gear = next(c for c in walk([page.controls, page.appbar])
+                if "open_settings_sheet" in getattr(getattr(getattr(c, "on_click", None), "__code__", None), "co_names", ())
+                + getattr(getattr(getattr(c, "on_click", None), "__code__", None), "co_freevars", ()))
+    gear.on_click(None)
+    panel = page.dialogs[-1]
+    assert panel.draggable  # the sheet follows the finger
+
+    def open_sub():
+        hits = [c for c in walk(panel) if getattr(c, "on_click", None) and "Budget Period (Payday)" in texts(c)]
+        hits[-1].on_click(None)
+        assert "Language & currency" not in texts(panel)
+
+    def closed_by_the_phone():  # the back gesture, or a drag: the phone closes the sheet and says so
+        page.dialogs.remove(panel)
+        panel.on_dismiss(None)
+
+    open_sub()
+    closed_by_the_phone()  # back gesture: the list comes back, without sliding
+    assert page.dialogs == [panel] and "Language & currency" in texts(panel)
+    assert panel.animation_style.duration is not None
+
+    open_sub()
+    grip = next(c for c in walk(panel) if isinstance(c, ft.GestureDetector) and c.on_long_press_down)
+    grip.on_long_press_down(None)  # a finger on the handle, then the sheet is dragged shut
+    closed_by_the_phone()
+    assert page.dialogs == []

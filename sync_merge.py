@@ -180,7 +180,7 @@ def merge_food(base: Optional[Dict], local: Optional[Dict], remote: Optional[Dic
         return copy.deepcopy(local)
     first = base is None
     base = base or nutrition_data.default_data()  # so an untouched setting never beats a real one
-    handled = {*FOOD_RECORDS, *FOOD_MAPS, "pinned", "skipped", "log", "water", "reminders"}
+    handled = {*FOOD_RECORDS, *FOOD_MAPS, "pinned", "skipped", "rest_days", "log", "water", "reminders"}
     out = _merge_fields(
         base, {k: v for k, v in local.items() if k not in handled},
         {k: v for k, v in remote.items() if k not in handled}, prefer_local)
@@ -190,6 +190,7 @@ def merge_food(base: Optional[Dict], local: Optional[Dict], remote: Optional[Dic
         out[name] = _merge_fields(base.get(name) or {}, local.get(name) or {}, remote.get(name) or {}, prefer_local)
     out["pinned"] = _merge_set(base.get("pinned"), local.get("pinned"), remote.get("pinned"))
     out["skipped"] = _merge_set(base.get("skipped"), local.get("skipped"), remote.get("skipped"))
+    out["rest_days"] = _merge_set(base.get("rest_days"), local.get("rest_days"), remote.get("rest_days"))
     logs = [side.get("log") or {} for side in (base, local, remote)]
     out["log"] = {}
     for day in sorted(set(logs[1]) | set(logs[2])):

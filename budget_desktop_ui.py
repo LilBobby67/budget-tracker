@@ -82,6 +82,7 @@ from data_ui import attach, build_backup_section, build_exchange_section, conver
 from nutrition_data import Nutrition
 from nutrition_ui import build_food_settings, build_food_view
 from category_ui import build_category_legend
+import inbox_ui
 import reminders
 from calendar_spans import color_indexes, is_weekend, span_of, week_lanes
 from storage import parse_amount
@@ -1305,6 +1306,7 @@ def main(page: ft.Page):
         )
 
         users_btn = users_ui.bar_button(page, p, t, color=p["muted"], size=ic_sc(17), font=fsc(12.5))
+        bell_btn = inbox_ui.bell(page, data_mgr, t, p, reminder_actions, color=p["muted"], size=ic_sc(20))
 
         return ft.Container(
             bgcolor=p["surface"],
@@ -1321,6 +1323,7 @@ def main(page: ft.Page):
                     ),
                     ft.Row(
                         [
+                            bell_btn,
                             *([sync_btn] if sync_btn else []),
                             *([users_btn] if users_btn else []),
                             ghost(ft.Icons.FOLDER_OPEN_OUTLINED, t("btn_view_file"), on_view_file_click),
@@ -6329,7 +6332,11 @@ def main(page: ft.Page):
         else:
             load_todo_for_edit(task)
 
-    reminder_actions = reminders.Actions(done=reminder_done, open=reminder_open, changed=lambda: render_all())
+    def reminder_food(view: str):
+        if food.enabled:
+            switch_tab(IDX_FOOD_BODY if view == "body" else IDX_FOOD)
+
+    reminder_actions = reminders.Actions(done=reminder_done, open=reminder_open, changed=lambda: render_all(), open_food=reminder_food)
 
     def ask_delete(title: str, message: str, on_yes, on_no=None):
         p = pal()

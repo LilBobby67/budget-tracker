@@ -406,9 +406,9 @@ def test_food_settings_choose_what_today_shows(tmp_path):
     seen = lambda kind: [c for c in walk([screen.today()]) if isinstance(c, kind)]
     has = lambda key: any(getattr(c, "value", "") == key for c in seen(ft.Text))
 
-    assert [s.disabled for s in switches()] == [False, True, True, True, True, True]  # the section is off
+    assert [s.disabled for s in switches()] == [False, True, True, True, True, True, True]  # the section is off
     turn(0, True)
-    assert [s.disabled for s in switches()] == [False, False, True, False, False, False]  # protein is a part of the simple view
+    assert [s.disabled for s in switches()] == [False, False, True, False, False, False, False]  # protein is a part of the simple view
     assert seen(ft.ProgressRing) == [] and has("food_water")
 
     turn(1, True)
@@ -626,10 +626,9 @@ def test_wellbeing_ratings_are_averaged_cleared_and_merged(tmp_path):
     together = date.today().weekday() > 0 and date.today().day > 1  # yesterday is in the same bar
     assert now == (3 if together else 4)
     assert food.mood_calories(date.today() - timedelta(days=6), date.today()) == (1500, 2000)
-    food.close_mood_question(TODAY)
     food.toggle_mood_tag(TODAY, "tired")
-    food.set_mood(TODAY, 5)  # changed later: the Today tab does not ask again
-    assert food.mood(TODAY) == {"score": 5, "tags": ["tired"], "answered": True}
+    food.set_mood(TODAY, 5)
+    assert food.mood(TODAY) == {"score": 5, "tags": ["tired"]}
     food.set_mood(TODAY, 4)
     food.set_mood(TODAY, 4)  # the same face again takes the rating away
     assert food.mood(TODAY) == {}
@@ -664,16 +663,36 @@ def test_ending_a_break_early_or_choosing_new_targets(tmp_path):
     assert food.break_days_left() == 0 and food.data["targets"]["kcal"] == 1900
 
 
-def test_the_wellbeing_reminder_is_on_by_default_and_quiet_once_the_day_is_rated(tmp_path):
+def test_the_daily_check_in_asks_only_about_what_is_tracked_and_still_open(tmp_path):
     food = Nutrition(str(tmp_path))
     food.set_enabled(True)
     now = datetime.combine(date.today(), datetime.min.time())
-    due = [w for w, k in food.reminder_times(now, days=1) if k == "mood"]
-    assert [(w.hour, w.minute) for w in due] == [(20, 0)]
-    food.set_mood(TODAY, 4)
-    assert not [k for _, k in food.reminder_times(now, days=1) if k == "mood"]
-    food.set_reminders(mood_on=False)
-    assert not [k for _, k in food.reminder_times(now) if k == "mood"]
+
+    def kinds():
+        return [k for _, k in food.reminder_times(now, days=1) if k in ("mood", "workout", "both")]
+
+    assert kinds() == ["both"] and [(w.hour, w.minute) for w, k in food.reminder_times(now, days=1) if k == "both"] == [(20, 0)]
+    food.set_mood(TODAY, 4)  # felt rated: only the activity is left
+    assert kinds() == ["workout"]
+    food.toggle_workout(TODAY, "walk")
+    assert kinds() == []
+    food.toggle_workout(TODAY, "walk")
+    food.set_option("workouts_on", False)  # activity not tracked at all
+    assert kinds() == []
+    food.set_mood(TODAY, 4)  # the same face again takes the rating away
+    assert kinds() == ["mood"]
+    food.set_option("mood_track", False)  # nothing tracked: nothing to ask
+    assert kinds() == [] and food.checkin_kind(TODAY) == ""
+    food.set_option("mood_track", True)
+    food.set_reminders(mood_on=False)  # the one switch turns the check-in off
+    assert kinds() == []
+
+
+def test_turning_wellbeing_off_stops_the_advice_built_on_it(tmp_path):
+    food = Nutrition(str(tmp_path))
+    assert food.data["mood_track"] is True
+    food.set_option("mood_track", False)
+    assert food.mood_advice() is None
 
 
 def test_days_of_a_break_are_judged_by_the_breaks_target(tmp_path):
@@ -790,15 +809,13 @@ def test_activity_is_marked_and_counted_without_touching_calories(tmp_path):
     assert food.data["targets"]["kcal"] == 0
 
 
-def test_the_activity_question_leaves_today_once_answered(tmp_path):
+def test_today_no_longer_asks_about_today_but_an_earlier_day_keeps_its_activity_card(tmp_path):
     manager, food = BudgetDataManager(base_dir=str(tmp_path)), Nutrition(str(tmp_path))
     colours = dict.fromkeys(("primary_text", "danger_text", "primary", "text", "muted", "surface", "border"), "#000000")
     screen = nutrition_ui._Screen(fake_page(), manager, food, colours, lambda key, **kw: key, True, lambda x: x, lambda: None)
-    assert screen.activity_question()
-    food.close_workout_question(TODAY)  # nothing done is an answer too
-    assert not screen.activity_question() and screen.activity_card() and not food.data["workouts"]
+    assert screen.past_activity() == [] and screen.activity_card()  # today's card lives on the Body tab
     food.day = (date.today() - timedelta(days=1)).isoformat()
-    assert screen.activity_question()  # an earlier day can still be filled in
+    assert screen.past_activity()  # an earlier day can still be filled in
 
 
 def test_history_charts_cover_the_current_week_month_and_year():
@@ -869,3 +886,20 @@ def test_searching_for_an_ingredient_updates_only_what_is_on_screen(tmp_path, mo
         search.value = "egg"
         search.on_change(None)
         assert updated and all(any(c is seen for seen in shown) for c in updated)
+
+
+def test_a_rest_day_answers_the_activity_question_without_counting_as_active(tmp_path):
+    food = Nutrition(str(tmp_path))
+    food.set_enabled(True)
+    food.set_option("mood_track", False)
+    assert food.checkin_kind(TODAY) == "workout"
+    food.toggle_rest(TODAY)
+    assert food.checkin_kind(TODAY) == "" and food.is_rest(TODAY) and not food.workouts(TODAY)
+    assert food.workout_series("week")[-1][2] == 0  # not an active day
+    food.toggle_workout(TODAY, "walk")  # an activity replaces the rest day
+    assert not food.is_rest(TODAY) and food.workouts(TODAY) == ["walk"]
+    food.toggle_rest(TODAY)  # and a rest day replaces the activity
+    assert food.is_rest(TODAY) and not food.workouts(TODAY)
+    food.toggle_rest(TODAY)
+    assert not food.is_rest(TODAY) and food.checkin_kind(TODAY) == "workout"
+    assert Nutrition(str(tmp_path)).data["rest_days"] == []

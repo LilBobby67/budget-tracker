@@ -1,0 +1,3 @@
+[tool.flet.android]
+# Small status-bar icon for notifications: white-on-transparent logo from tools/make_notification_icon.py
+res_dir = "android_res"

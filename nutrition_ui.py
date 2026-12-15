@@ -1261,7 +1261,7 @@ class _Screen:
             ),
         ])
 
-    def mood_card(self, stacked: bool = False, asking: bool = False) -> ft.Control:
+    def mood_card(self, stacked: bool = False) -> ft.Control:
         """How today felt: five faces, then what was behind it. ``stacked`` for a narrow column."""
         stacked = stacked or self.mobile
         day = date.today().isoformat()
@@ -1304,23 +1304,10 @@ class _Screen:
                     border_radius=14, padding=ft.Padding(12, 5, 12, 5), ink=True, on_click=tag(name),
                 ))
             parts.append(ft.Row(chips, wrap=stacked, tight=not stacked, spacing=8, run_spacing=8))
-        if score and asking:
-            def done(e):  # the card leaves the Today tab: say where it went
-                self.store.close_mood_question(day)
-                self.page.show_dialog(ft.SnackBar(content=ft.Text(self.t("mood_saved"))))
-                self.on_changed()
-
-            button = self.button(self.t("mood_done"), done, filled=True, icon=ft.Icons.CHECK)
-            parts.append(ft.Row([button], alignment=ft.MainAxisAlignment.END, tight=not stacked))
         if stacked:
             return self.card([title, *parts])
         return self.card([ft.Row([title, *parts], spacing=20, wrap=True, run_spacing=8,
                                  vertical_alignment=ft.CrossAxisAlignment.CENTER)])
-
-    def mood_question(self) -> List[ft.Control]:
-        """The Today tab asks once a day; once answered and closed, the rating lives on the Body tab."""
-        today = date.today().isoformat()
-        return [] if self.store.day != today or self.store.mood(today).get("answered") else [self.mood_card(asking=True)]
 
     def advice_card(self) -> Optional[ft.Control]:
         """The suggestion from the last week's ratings, shown on today only; it can always be skipped."""
@@ -1513,7 +1500,7 @@ class _Screen:
             controls.append(self.muted(self.t("mood_calories", low=_num(round(low)), good=_num(round(good)))))
         return self.card(controls)
 
-    def activity_card(self, day: str = "", stacked: bool = False, asking: bool = False) -> List[ft.Control]:
+    def activity_card(self, day: str = "", stacked: bool = False) -> List[ft.Control]:
         """Tap what was done that day; tapping again takes it back. ``stacked`` for a narrow column."""
         if not self.store.data["workouts_on"]:
             return []
@@ -1538,29 +1525,35 @@ class _Screen:
                 border_radius=14, padding=ft.Padding(11, 6, 12, 6), ink=True, on_click=tap,
             )
 
-        title = self.text(self.t("workout_title"), 14, bold=True)
-        chips = ft.Row([chip(k) for k in WORKOUTS], wrap=True, spacing=8, run_spacing=8)
-        parts: List[ft.Control] = [chips]
-        if asking:
-            def close(e):  # the card leaves the Today tab: say where it went
-                self.store.close_workout_question(day)
-                self.page.show_dialog(ft.SnackBar(content=ft.Text(self.t("workout_saved"))))
+        def rest_chip() -> ft.Control:
+            def tap(e):
+                self.store.toggle_rest(day)
                 self.on_changed()
 
-            button = self.button(self.t("mood_done"), close, filled=True, icon=ft.Icons.CHECK)
-            parts.append(ft.Row([button], alignment=ft.MainAxisAlignment.END, tight=not stacked))
+            on = self.store.is_rest(day)
+            return ft.Container(
+                content=ft.Row(
+                    [ft.Icon(ft.Icons.BEDTIME_OUTLINED, size=self.size(16), color=self.p["primary_text"] if on else self.p["muted"]),
+                     self.text(self.t("workout_rest"), 12, bold=on)],
+                    spacing=5, tight=True,
+                ),
+                bgcolor=with_alpha(self.p["primary"], 0.18) if on else None,
+                border=ft.Border.all(1, self.p["primary"] if on else self.p["border"]),
+                border_radius=14, padding=ft.Padding(11, 6, 12, 6), ink=True, on_click=tap, tooltip=self.t("workout_rest_help"),
+            )
+
+        title = self.text(self.t("workout_title"), 14, bold=True)
+        chips = ft.Row([*[chip(k) for k in WORKOUTS], rest_chip()], wrap=True, spacing=8, run_spacing=8)
+        parts: List[ft.Control] = [chips]
         if stacked:
             return [self.card([title, *parts])]
         chips.expand = True
         return [self.card([ft.Row([title, *parts], spacing=20, vertical_alignment=ft.CrossAxisAlignment.CENTER)])]
 
-    def activity_question(self) -> List[ft.Control]:
-        """The Today tab asks once a day, then the card lives on the Body tab. An earlier day keeps it,
-        to fill in what was missed."""
-        today = date.today().isoformat()
-        if self.store.day != today:
-            return self.activity_card(self.store.day)
-        return [] if self.store.data["workouts_closed"] == today else self.activity_card(today, asking=True)
+    def past_activity(self) -> List[ft.Control]:
+        """An earlier day keeps its activity card on the Today tab, to fill in what was missed. Today's lives on the
+        Body tab; the evening reminder points there."""
+        return self.activity_card(self.store.day) if self.store.day != date.today().isoformat() else []
 
     def activity_history(self) -> List[ft.Control]:
         """Body tab: how often there was activity over a week (days), a month (weeks) or a year (months)."""
@@ -1663,7 +1656,7 @@ class _Screen:
             spacing=12, vertical_alignment=ft.CrossAxisAlignment.CENTER,
         )
         if self.store.is_skipped(self.store.day) and not self.store.entries(self.store.day):
-            body = [header, *self.mood_question(), *self.activity_question(), self.skipped_card(), *([planned] if planned else [])]
+            body = [header, *self.past_activity(), self.skipped_card(), *([planned] if planned else [])]
             return self.scroller(body)
         simple = self.store.simple() and self.store.data["targets"]["kcal"]
         dash: List[ft.Control] = [ft.Container(self.summary_wide(), expand=not simple)]
@@ -1680,8 +1673,7 @@ class _Screen:
         )
         return self.scroller([
             header,
-            *self.mood_question(),
-            *self.activity_question(),
+            *self.past_activity(),
             *([running] if running else []),
             *([advice] if advice else []),
             ft.Row(dash, spacing=12, vertical_alignment=ft.CrossAxisAlignment.STRETCH, intrinsic_height=True),
@@ -1699,13 +1691,13 @@ class _Screen:
         if not self.mobile:
             return self.today_wide(planned)
         if self.store.is_skipped(self.store.day) and not self.store.entries(self.store.day):
-            return self.scroller([self.day_bar(), *self.mood_question(), *self.activity_question(), self.skipped_card(),
+            return self.scroller([self.day_bar(), *self.past_activity(), self.skipped_card(),
                                   *([planned] if planned else []), ft.Container(height=80)])
         top = [self.summary(), *([planned] if planned else []), self.actions(), *([self.skip_button()] if self.can_skip() else [])]
         meals = [self.meal_card(m) for m in MEALS]
         water = [self.water_card()] if self.store.data["water_on"] else []
         advice, running = self.weight_advice_card() or self.target_advice_card() or self.advice_card(), self.break_status()
-        return self.scroller([self.day_bar(), *self.mood_question(), *self.activity_question(), *([running] if running else []),
+        return self.scroller([self.day_bar(), *self.past_activity(), *([running] if running else []),
                               *([advice] if advice else []), *top, *meals, *water,
                               ft.Container(height=80)])
 
@@ -2284,13 +2276,16 @@ class _Screen:
     def body(self) -> ft.Control:
         weights, plan, bmi_box = self.weight_card(), self.plan_card(), self.bmi_card()
         pause = [card for card in [self.break_card()] if card]
+        tracked = bool(self.store.data["mood_track"])
+        feel = [self.mood_card(stacked=not self.mobile)] if tracked else []
+        feel_history = [self.mood_history()] if tracked else []
         if self.mobile:
-            return self.scroller([self.mood_card(), *self.activity_card(), self.mood_history(), *self.activity_history(), self.period_picker(), weights, plan, *pause,
+            return self.scroller([*feel, *self.activity_card(), *feel_history, *self.activity_history(), self.period_picker(), weights, plan, *pause,
                                   bmi_box, ft.Container(height=80)])
         # PC: weight, the body figures and the plan side by side, so nothing is further down than it needs to be
         columns = ft.Row(
             [ft.Container(self.scroller(c), expand=True)
-             for c in ([self.mood_card(stacked=True), *self.activity_card(stacked=True), weights], [self.mood_history(), bmi_box], [*self.activity_history(), *pause, plan])],
+             for c in ([*feel, *self.activity_card(stacked=True), weights], [*feel_history, bmi_box], [*self.activity_history(), *pause, plan])],
             spacing=12, expand=True, vertical_alignment=ft.CrossAxisAlignment.STRETCH,
         )
         return ft.Column([self.period_picker(), columns], spacing=10, expand=True, horizontal_alignment=ft.CrossAxisAlignment.STRETCH)
@@ -2548,12 +2543,13 @@ def build_food_settings(
         return lambda on: store.set_option(key, on)
 
     on, data = store.enabled, store.data
+    asked = on and bool(data["mood_track"] or data["workouts_on"])  # the check-in needs something to ask about
 
     def reminder_time() -> List[ft.Control]:
-        """When the wellbeing reminder comes; greyed out while there is none."""
+        """When the daily check-in comes; greyed out while there is none."""
         if page is None:
             return []
-        usable = on and data["reminders"]["mood_on"]
+        usable = asked and data["reminders"]["mood_on"]
 
         def chosen(value: str) -> None:  # the settings screen stays as it is, only the reminder is planned anew
             store.set_reminders(mood_at=value)
@@ -2577,8 +2573,10 @@ def build_food_settings(
             ft.Divider(height=1, color=p["border"]),
             switch(t("workout_track"), t("workout_track_help"), data["workouts_on"], option("workouts_on"), on),
             ft.Divider(height=1, color=p["border"]),
+            switch(t("mood_track"), t("mood_track_help"), data["mood_track"], option("mood_track"), on),
+            ft.Divider(height=1, color=p["border"]),
             switch(t("food_mood_reminder"), t("food_mood_reminder_help"),
-                   data["reminders"]["mood_on"], lambda value: store.set_reminders(mood_on=value), on),
+                   data["reminders"]["mood_on"], lambda value: store.set_reminders(mood_on=value), asked),
             *reminder_time(),
         ],
         spacing=12, tight=True, horizontal_alignment=ft.CrossAxisAlignment.STRETCH,
