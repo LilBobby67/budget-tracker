@@ -70,6 +70,7 @@ from ui_kit import (
     build_scaled_text_theme,
     field_border,
     popup_themes,
+    KEEP_FOCUS,
     style_popups,
     heading,
     months_picker,
@@ -589,7 +590,7 @@ def main(page: ft.Page):
 
             threading.Thread(target=_retry_worker, daemon=True).start()
 
-    style_popups(page, lambda: pal())
+    style_popups(page, lambda: pal(), keyboard=False)  # the keyboard comes up only when a field is tapped
 
     def apply_page_theme():
         p = pal()
@@ -1573,23 +1574,25 @@ def main(page: ft.Page):
         due_locked = bool(locked and task and task.get("pay_mode") == TODO_PAY_SCHEDULED)
         init_amt = float(task.get("amount", 0.0) or 0.0) if task else 0.0
 
-        title_in = ft.TextField(label=t("todo_lbl_title"), hint_text=t("todo_ph_title"), value=task.get("title", "") if task else "", autofocus=True, capitalization=ft.TextCapitalization.SENTENCES)
+        # A new task opens with the keyboard on the title, the one thing every task needs.
+        title_in = ft.TextField(label=t("todo_lbl_title"), hint_text=t("todo_ph_title"), value=task.get("title", "") if task else "",
+                                autofocus=not is_edit, data=KEEP_FOCUS, capitalization=ft.TextCapitalization.SENTENCES)
         amount_in = ft.TextField(
-            label=t("todo_lbl_amount", cur=cur),
+            label=t("todo_chip_price", cur=cur),
             value=f"{init_amt:.2f}" if init_amt > 0 else "",
             keyboard_type=ft.KeyboardType.NUMBER,
             disabled=locked,
         )
         start_in = make_date_field(
-            label=t("todo_lbl_start_opt"),
+            label=t("todo_ph_start"),
             value=task.get("start_date", "") if task else start,
-            placeholder=t("todo_lbl_start_opt"),
+            placeholder=t("todo_ph_start"),
             allow_clear=not due_locked,
         )
         due_in = make_date_field(
-            label=t("todo_lbl_due_opt"),
+            label=t("todo_ph_due"),
             value=(task.get("due_date") if task and task.get("due_date") else due),
-            placeholder=t("todo_lbl_due_opt"),
+            placeholder=t("todo_ph_due"),
             allow_clear=not due_locked,
         )
         hint = ft.Text(t("todo_hint_money"), size=12, color=p["muted"], visible=init_amt > 0)
@@ -1597,30 +1600,35 @@ def main(page: ft.Page):
         notify_date_in = make_date_field(
             label=t("todo_lbl_notify_date"),
             value=task.get("notify_date", "") if task else "",
-            placeholder=t("cal_pick_date"),
+            placeholder=t("todo_lbl_notify_date"),
         )
         notify_time_in = TimeField(
             page, p, label=t("todo_lbl_notify_time"), lang=data_mgr.language,
             value=(task.get("notify_time") if has_notify else data_mgr.reminder_time),
             cancel=t("cal_cancel"), confirm=t("cal_confirm"),
         )
-        notify_box = ft.Column(
-            [notify_date_in.control, notify_time_in.control], spacing=10, tight=True, visible=has_notify,
-            horizontal_alignment=ft.CrossAxisAlignment.STRETCH,
-        )
-
-        def toggle_notify(_e=None):
-            notify_box.visible = bool(notify_sw.value)
-            page.update()
-
-        notify_sw = ft.Checkbox(label=t("todo_notify_at"), value=has_notify, on_change=toggle_notify)
+        # The boxes say what they are: no second label above them.
+        for field_col in (start_in.control, due_in.control, notify_date_in.control, notify_time_in.control):
+            field_col.controls[0].visible = False
+        notify_date_in.control.expand = notify_time_in.control.expand = True
+        notify_box = ft.Row([notify_date_in.control, notify_time_in.control], spacing=8,
+                            vertical_alignment=ft.CrossAxisAlignment.START)
+        has_folder = bool(task and task.get("folder") in data_mgr.todo_folders)
         folder_dd = ft.Dropdown(
             label=t("todo_lbl_folder"),
-            value=(task.get("folder") if task and task.get("folder") in data_mgr.todo_folders else "-"),
-            options=[ft.DropdownOption(key="-", text=t("todo_no_folder"))] + [ft.DropdownOption(key=f, text=f) for f in data_mgr.todo_folders],
+            value=(task.get("folder") if has_folder else "-"),
+            options=[ft.DropdownOption(key="-", text=t("todo_no_folder"))] + [ft.DropdownOption(key=f, text=f) for f in data_mgr.todo_folders]
+            + [ft.DropdownOption(key="+", text=t("todo_new_folder_opt"))],
         )
-        new_folder_in = ft.TextField(label=t("todo_ph_new_folder"))
-        note_in = ft.TextField(label=t("todo_lbl_note"), value=task.get("note", "") if task else "", multiline=True, min_lines=1, max_lines=3)
+        new_folder_in = ft.TextField(label=t("todo_ph_folder_name"), visible=False, capitalization=ft.TextCapitalization.SENTENCES)
+
+        def folder_chosen(_e=None):
+            new_folder_in.visible = folder_dd.value == "+"
+            page.update()
+
+        folder_dd.on_select = folder_chosen
+        note_in = ft.TextField(label=t("todo_lbl_note"), value=task.get("note", "") if task else "", multiline=True,
+                               min_lines=1, max_lines=3, dense=True)
         subs = SubtaskEditor(
             p, {"items": [dict(x) for x in (task or {}).get("subtasks", [])], "new": ""}, add_label=t("todo_add_subtask"),
             field=lambda **kw: ft.TextField(dense=True, capitalization=ft.TextCapitalization.SENTENCES, **kw),
@@ -1669,7 +1677,7 @@ def main(page: ft.Page):
                 return
             title_in.error = None
             try:
-                amount = amount_value()
+                amount = amount_value() if shown["price"] else 0.0
                 if amount < 0:
                     raise ValueError
             except ValueError:
@@ -1677,27 +1685,31 @@ def main(page: ft.Page):
                 page.update()
                 return
             amount_in.error = None
-            due_v = (due_in.value or "").strip()
+            due_v = (due_in.value or "").strip() if shown["due"] else ""
             if due_v and not validate_iso_date(due_v):
                 due_in.error = t("todo_err_due")
                 page.update()
                 return
             due_in.error = None
-            start_v = (start_in.value or "").strip()
+            start_v = (start_in.value or "").strip() if shown["due"] and start_in.control.visible else ""
             if start_v and (not due_v or start_v > due_v):
                 start_in.error = t("todo_err_span_end" if not due_v else "todo_err_span_order")
                 page.update()
                 return
             start_in.error = None
-            chosen = "" if folder_dd.value in (None, "-") else folder_dd.value
-            folder = (new_folder_in.value or "").strip() or chosen
+            folder = ""
+            if shown["folder"]:
+                if folder_dd.value == "+":
+                    folder = (new_folder_in.value or "").strip()
+                elif folder_dd.value not in (None, "-"):
+                    folder = folder_dd.value
             payload = {"title": title, "note": note_in.value or "", "amount": amount, "due_date": due_v, "start_date": start_v,
-                       "folder": folder, "subtasks": subs.values()}
-            notify_d = (notify_date_in.value or "") if notify_sw.value else ""
-            notify_t = (notify_time_in.value or "") if notify_sw.value else ""
+                       "folder": folder, "subtasks": subs.values() if shown["subtasks"] else []}
+            notify_d = (notify_date_in.value or "") if shown["remind"] else ""
+            notify_t = (notify_time_in.value or "") if shown["remind"] else ""
             try:
                 notify_d, notify_t = clean_notify({"notify_date": notify_d, "notify_time": notify_t})
-                if notify_sw.value and not notify_d:
+                if shown["remind"] and not notify_d:
                     raise ValueError
             except ValueError:
                 notify_date_in.error = t("todo_err_notify")
@@ -1717,23 +1729,85 @@ def main(page: ft.Page):
             show_toast(t("todo_toast_added"), kind="ok")
             refresh_all()
 
+        # Everything past the title and note waits behind a chip; a chip that is on shows its fields, and switching it
+        # off again leaves that part out of the task.
+        start_add = ft.TextButton(content=ft.Text(t("todo_add_start"), size=13), visible=not start_in.value and not due_locked)
+
+        def add_start(_e=None):
+            start_add.visible = False
+            start_in.control.visible = True
+            page.update()
+            start_in.open_picker()
+
+        start_add.on_click = add_start
+        start_in.control.visible = bool(start_in.value)
+        due_box = ft.Column([due_in.control, start_in.control, ft.Row([start_add], spacing=0)], spacing=6, tight=True,
+                            horizontal_alignment=ft.CrossAxisAlignment.STRETCH)
+        folder_box = ft.Column([folder_dd, new_folder_in], spacing=8, tight=True, horizontal_alignment=ft.CrossAxisAlignment.STRETCH)
+        price_box = ft.Column([amount_in, hint], spacing=6, tight=True, horizontal_alignment=ft.CrossAxisAlignment.STRETCH)
+
+        def due_first():
+            if not due_in.value:
+                due_in.open_picker()
+
+        def remind_first():
+            if not notify_date_in.value and due_in.value and shown["due"]:
+                notify_date_in.set_date(due_in.value, update_ui=False)
+
+        extras = [  # key, icon, chip text, fields, what happens when the chip is switched on
+            ("due", ft.Icons.EVENT_ROUNDED, t("todo_chip_due"), due_box, due_first),
+            ("remind", ft.Icons.NOTIFICATIONS_OUTLINED, t("todo_chip_remind"), notify_box, remind_first),
+            ("folder", ft.Icons.FOLDER_OUTLINED, t("todo_lbl_folder"), folder_box, None),
+            ("price", ft.Icons.PAYMENTS_OUTLINED, t("todo_chip_price", cur=cur), price_box, None),
+            ("subtasks", ft.Icons.CHECKLIST_ROUNDED, t("todo_subtasks"), subs.control, None),
+        ]
+        shown = {
+            "due": bool(due_in.value or start_in.value),
+            "remind": has_notify,
+            "folder": has_folder,
+            "price": init_amt > 0,
+            "subtasks": bool((task or {}).get("subtasks")),
+        }
+        fixed = {"due": due_locked, "price": locked}  # a completed task keeps its money settings
+        chip_row = ft.Row(spacing=8, run_spacing=8, wrap=True)
+
+        def paint_chips():
+            chip_row.controls = []
+            for key, icon, label, section, _first in extras:
+                on = shown[key]
+                section.visible = on
+                tint = p["primary_text"] if on else p["muted"]
+                chip_row.controls.append(ft.Container(
+                    content=ft.Row([ft.Icon(icon, size=16, color=tint),
+                                    ft.Text(label, size=13, weight=ft.FontWeight.W_600 if on else ft.FontWeight.W_500,
+                                            color=p["text"] if on else p["muted"])],
+                                   spacing=5, tight=True),
+                    bgcolor=ft.Colors.with_opacity(0.14, p["primary"]) if on else p["surface_alt"],
+                    border=ft.Border.all(1, p["primary"] if on else p["border"]),
+                    border_radius=999, padding=ft.Padding(11, 7, 13, 7),
+                    ink=not fixed.get(key), opacity=0.55 if fixed.get(key) else 1.0,
+                    on_click=None if fixed.get(key) else (lambda e, k=key: flip(k)),
+                ))
+
+        def flip(key: str):
+            shown[key] = not shown[key]
+            first = next(f for k, _i, _l, _s, f in extras if k == key)
+            if shown[key] and first:
+                first()
+            paint_chips()
+            page.update()
+
+        paint_chips()
+
         open_sheet(
             ft.Column(
                 [
                     heading(ft.Icons.CHECKLIST_ROUNDED, ft.Text(t("todo_edit_header") if is_edit else t("todo_add_header"), size=18, weight=ft.FontWeight.BOLD, color=p["text"])),
                     *([overdue_note] if overdue_note else []),
                     title_in,
-                    ft.Text(t("todo_subtasks"), size=13, weight=ft.FontWeight.W_600, color=p["text"]),
-                    subs.control,
-                    amount_in,
-                    start_in.control,
-                    due_in.control,
-                    hint,
-                    notify_sw,
-                    notify_box,
-                    folder_dd,
-                    new_folder_in,
                     note_in,
+                    chip_row,
+                    *[section for _key, _icon, _label, section, _first in extras],
                     ft.FilledButton(
                         content=ft.Text(t("todo_btn_save") if is_edit else t("todo_btn_add"), size=14, weight=ft.FontWeight.W_600),
                         bgcolor=p["primary"],
@@ -6352,6 +6426,8 @@ def main(page: ft.Page):
         ])
         open_sheet(ft.Column(lines, spacing=10, tight=True, horizontal_alignment=ft.CrossAxisAlignment.STRETCH))
 
+    ENTRY_ROW_H = 52  # price, currency, category and date boxes share one height
+
     def open_transaction_sheet(prefill: Optional[Dict[str, Any]] = None, edit_item: Optional[Dict[str, Any]] = None):
         """Fast 3-second mobile Add/Edit Expense bottom sheet."""
         if data_mgr.entries_locked:
@@ -6363,32 +6439,53 @@ def main(page: ft.Page):
         initial = edit_item or prefill or {}
 
         init_price = entry_amount(initial) if "price" in initial else 0.0
+        # Every box carries its name on the top edge (a native label only moves there once the box has a value).
+        def edge_label(field: ft.Control, text: str) -> ft.Control:
+            tag = ft.Container(
+                ft.Text(text, size=12, color=p["muted"], no_wrap=True),
+                padding=ft.Padding(4, 0, 4, 0), left=13, top=-8,
+                # sheet colour above the box's edge, the box's fill below it, as a native label looks
+                gradient=ft.LinearGradient(begin=ft.Alignment.TOP_CENTER, end=ft.Alignment.BOTTOM_CENTER,
+                                           colors=[p["surface"], p["surface"], p["surface_alt"], p["surface_alt"]],
+                                           stops=[0.0, 0.5, 0.5, 1.0]),
+            )
+            if getattr(field, "expand", None):
+                return ft.Stack([field, tag], clip_behavior=ft.ClipBehavior.NONE, expand=True)
+            field.expand = True  # a box on its own row spans the whole row
+            return ft.Row([ft.Stack([field, tag], clip_behavior=ft.ClipBehavior.NONE, expand=True)])
+
         price_in = ft.TextField(
-            label=t("ph_price_plain"),
+            hint_text="0.00",
             value=f"{init_price:.2f}" if init_price > 0 else "",
             keyboard_type=ft.KeyboardType.NUMBER,
-            text_style=ft.TextStyle(size=22, weight=ft.FontWeight.BOLD),
+            text_style=ft.TextStyle(size=20, weight=ft.FontWeight.BOLD),
             autofocus=not is_edit,
             expand=True,
+            height=ENTRY_ROW_H,
+            content_padding=ft.Padding.symmetric(horizontal=12, vertical=8),
         )
         cur_dd = ft.Dropdown(
             label=t("fx_lbl"),
             value=fx.iso_code(cur),
             width=110,
+            height=ENTRY_ROW_H,
             options=[ft.DropdownOption(key=c, text=c) for c in fx.ENTRY_CURRENCIES],
             visible=not is_edit,
         )
         if not is_edit:
             threading.Thread(target=lambda: data_mgr.prefetch_rates(), daemon=True).start()
         desc_in = ft.TextField(
-            label=t("csv_desc"),
-            hint_text=t("ph_desc"),
+            hint_text=t("entry_hint_desc"),
             value=initial.get("description", ""),
+            height=ENTRY_ROW_H,
+            capitalization=ft.TextCapitalization.SENTENCES,
         )
         cat_dd = ft.Dropdown(
             label=t("csv_cat"),
             value=initial.get("category", "Food") if initial.get("category") in CATEGORIES else "Other",
             options=[ft.DropdownOption(key=c, text=tr_category(lang, c)) for c in CATEGORIES],
+            expand=True,
+            height=ENTRY_ROW_H,
         )
         nec_seg = ft.SegmentedButton(
             segments=[
@@ -6402,7 +6499,11 @@ def main(page: ft.Page):
             placeholder=t("ph_date"),
             value=initial.get("date", data_mgr.default_entry_date()),
         )
-        comment_in = ft.TextField(label=t("csv_comment"), hint_text=t("ph_comment"), value=initial.get("comment", ""), dense=True)
+        # Beside the category: the calendar icon and the date say enough, and the box matches the category's height.
+        date_in.control.controls[0].visible = False
+        date_in.control.controls[1].height = ENTRY_ROW_H - 4  # a text box or dropdown draws its outline 4 px inside its height
+        date_in.control.expand = True
+        comment_in = ft.TextField(hint_text=t("entry_hint_optional"), value=initial.get("comment", ""), height=ENTRY_ROW_H)
         # A new purchase starts with the project that is switched on; an edited one keeps its own
         project_sel: List[Optional[int]] = [initial.get("project") if (is_edit or "project" in initial) else data_mgr.default_project_id()]
         project_row = build_project_chips(page, data_mgr, t, p, project_sel[0], lambda pid: project_sel.__setitem__(0, pid))
@@ -6541,12 +6642,13 @@ def main(page: ft.Page):
 
         preset_row = ft.Row(
             [
-                ft.Dropdown(
-                    label=t("hdr_quick_presets"),
+                edge_label(ft.Dropdown(
+                    hint_text=t("entry_pick_preset"),
                     options=[ft.DropdownOption(key=k, text=preset_text(pr)) for k, pr in preset_by_key.items()],
                     on_select=apply_preset,
                     expand=True,
-                ),
+                    height=ENTRY_ROW_H,
+                ), t("hdr_quick_presets")),
                 ft.IconButton(
                     icon=ft.Icons.SETTINGS_OUTLINED,
                     icon_color=p["muted"],
@@ -6565,12 +6667,11 @@ def main(page: ft.Page):
                 color=p["text"],
             )),
             preset_row,
-            ft.Row([price_in, cur_dd], spacing=8),
-            desc_in,
-            cat_dd,
+            ft.Row([edge_label(price_in, t("ph_price_plain")), cur_dd], spacing=8),
+            edge_label(desc_in, t("csv_desc")),
+            ft.Row([cat_dd, edge_label(date_in.control, t("csv_date"))], spacing=8, vertical_alignment=ft.CrossAxisAlignment.START),
             nec_seg,
-            date_in.control,
-            comment_in,
+            edge_label(comment_in, t("csv_comment")),
             project_row,
             ft.FilledButton(
                 content=ft.Text(t("btn_save_changes") if is_edit else t("btn_add_entry"), size=14, weight=ft.FontWeight.W_600),

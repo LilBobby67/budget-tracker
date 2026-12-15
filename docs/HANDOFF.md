@@ -1,6 +1,6 @@
 # Continuing work on another PC
 
-State as of 2026-12-15: `main` is the working branch and v2.17.1 is the latest tag. Older `feature/*`,
+State as of 2026-12-15: `main` is the working branch and v2.18.0 is the latest tag. Older `feature/*`,
 `fix/*` and `ui/*` branches are finished work.
 
 ## Where things stand
@@ -70,6 +70,20 @@ v2.15.1 fixes a crash when searching for an ingredient while making a recipe (se
 - **Popup field colours**: `ui_kit.style_popups` hooks `page.show_dialog` only once and uses the newest palette.
   Before, every restart for another user added a hook, and the oldest one painted the fields in the previous
   user's theme (pale fields with light text in the first-time setup).
+
+## v2.18.0: tidier phone forms, no keyboard jumping up
+
+- **Keyboard**: on the phone no popup field takes the focus by itself (`ui_kit.no_autofocus`, run by the
+  `style_popups` hook with `keyboard=False`). The one exception is a new task's title, marked with `data=KEEP_FOCUS`.
+- **Add task (phone)**: title and note, then chips (Due date, Remind, Folder, Price, Subtasks) that open their fields;
+  a chip switched off leaves that part out of the task. "+ Start date" under the due date, reminder date and time
+  on one row, "+ New folder…" in the folder list. The PC form is unchanged.
+- **Add entry (phone)**: Category and Date share a row; every box is one height (`ENTRY_ROW_H`) and carries its name
+  on the top edge. Flet has no setting to keep a label there, so `edge_label` draws it over the box. Text boxes and
+  dropdowns draw their outline 4 px inside their height, so the date box is 4 px lower.
+- **Food quick add (both apps)**: Meal and Price share a row, the per-100 g total sits in a tinted box, and the
+  ready-made and price notes only show once a ready-made food is picked or a price typed.
+- Not yet seen on a real phone.
 
 ## Setup
 

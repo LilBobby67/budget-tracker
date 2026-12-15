@@ -407,7 +407,7 @@ class _Screen:
         carbs = self.field(self.t("food_carbs_g"), "", number=True)
         fat = self.field(self.t("food_fat_g"), "", number=True)
         meal_dd = self.meal_dropdown(meal)
-        price = self.field(f"{self.t('food_price')} ({self.data_mgr.currency})", "", number=True)
+        price = self.field(f"{self.t('ph_price_plain')} ({self.data_mgr.currency})", "", number=True)  # half a row: short
         show_price = self.log_day() == date.today().isoformat() and not self.data_mgr.view_mode
         shown = self.store.shown_macros()
         macros = {"protein": protein, "carbs": carbs, "fat": fat}
@@ -415,14 +415,19 @@ class _Screen:
         kcal100 = self.field("kcal / 100 g", "", number=True, expand=True)
         weight = self.field(self.t("food_grams"), "", number=True, expand=True)
         macros100 = {k: self.field(f"{self.t(f'food_{k}_g')} / 100 g", "", number=True) for k in macros}
-        total = self.text("", 14, bold=True)
+        total = self.text("", 13.5, self.p["text"], True)
+        total_pill = ft.Container(  # the running total in its own tinted box, clear of the fields around it
+            content=total, bgcolor=with_alpha(self.p["primary"], 0.10), border_radius=10,
+            padding=ft.Padding(12, 9, 12, 9), alignment=ft.Alignment(0, 0),
+            margin=ft.Margin(0, 2, 0, 6),
+        )
         per100 = bool(self.store.data["quick_per100"])
 
         def stack(controls) -> ft.Column:
             return ft.Column(controls, spacing=10, tight=True, horizontal_alignment=ft.CrossAxisAlignment.STRETCH)
 
         by_total = stack([kcal, *(macros[k] for k in shown)])
-        by_weight = stack([ft.Row([kcal100, weight], spacing=8), *(macros100[k] for k in shown), total])
+        by_weight = stack([ft.Row([kcal100, weight], spacing=8), *(macros100[k] for k in shown), total_pill])
         modes = ft.Row([], spacing=4)
 
         def number(box: ft.TextField) -> float:
@@ -435,8 +440,13 @@ class _Screen:
             food = {"kcal": number(kcal100), **{k: number(box) for k, box in macros100.items()}}
             return scaled(food, number(weight))
 
+        def total_line(values: Dict[str, float]) -> str:
+            parts = [f"{_num(values.get('kcal', 0))} kcal"]
+            parts += [f"{_num(values.get(k, 0))} g {self.t(f'food_{k}').lower()}" for k in shown]
+            return " · ".join(parts)
+
         def refresh(e=None) -> None:
-            total.value = self.macro_line(weighed())
+            total.value = total_line(weighed())
             if e is not None:
                 total.update()
 
@@ -464,8 +474,10 @@ class _Screen:
             name.value, kcal.value, kcal.error = item["name"], str(item["kcal"]), None
             for key, box in macros.items():  # the hidden ones too, so the entry is complete
                 box.value = str(item[key])
+            preset_help.visible = True  # the note on how rough these are, only once one is used
             self.page.update()
 
+        preset_help = self.muted(self.t("food_presets_help"), 10.5)
         preset = ft.Dropdown(
             label=self.t("food_presets"), expand=True, menu_height=320, on_select=fill,
             options=[ft.DropdownOption(key=str(i), text=f"{item['emoji']} {item['name']}") for i, item in enumerate(presets)],
@@ -490,10 +502,22 @@ class _Screen:
             self.add_expense(label, cost)
             self.close()
 
-        controls = [ft.Row([preset]), self.muted(self.t("food_presets_help"), 10.5),
-                    name, modes, by_total, by_weight, meal_dd]
+        preset_help.visible = False
+        controls = [ft.Row([preset]), preset_help, name, modes, by_total, by_weight]
         if show_price:
-            controls += [price, self.muted(self.t("food_price_help"), 10.5)]
+            # Meal and price share a row; the note on what a price does shows once one is typed.
+            price_help = self.muted(self.t("food_price_help"), 10.5, visible=False)
+
+            def priced(e) -> None:
+                if price_help.visible != bool((price.value or "").strip()):
+                    price_help.visible = not price_help.visible
+                    price_help.update()
+
+            price.on_change = priced
+            meal_dd.expand = price.expand = True
+            controls += [ft.Row([meal_dd, price], spacing=8, vertical_alignment=ft.CrossAxisAlignment.START), price_help]
+        else:
+            controls.append(meal_dd)
         self.dialog(ft.Icons.BOLT, self.t("food_quick_add"), controls, self.t("food_log"), save)
 
     def edit_entry(self, entry: Dict[str, Any]) -> None:

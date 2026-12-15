@@ -346,3 +346,56 @@ def test_popup_fields_use_the_current_users_colours_after_a_user_switch():
     page.show_dialog(ft.AlertDialog(content=ft.Column([field])))
     assert field.fill_color == "#162032"
     assert len(page.shown) == 1
+
+
+def test_phone_popups_do_not_open_the_keyboard_but_pc_popups_keep_the_cursor(storage_dir):
+    def popup_field(page):
+        field = ft.TextField(autofocus=True)
+        page.show_dialog(ft.BottomSheet(content=ft.Container(content=ft.Column([ft.Row([field])]))))
+        return field
+
+    phone = fake_page()
+    flet_app.main(phone)
+    assert popup_field(phone).autofocus is False
+    pc = fake_page()
+    budget_desktop_ui.main(pc)
+    assert popup_field(pc).autofocus is True
+
+
+def test_phone_task_popup_keeps_extras_behind_chips(storage_dir, monkeypatch):
+    monkeypatch.setattr(ft.BaseControl, "update", lambda self: None)  # no real page behind the controls
+    page = fake_page()
+    flet_app.main(page)
+    roots = [page.controls, page.appbar, page.drawer, page.navigation_bar]
+    switch = next(c.on_click for c in walk(roots) if getattr(getattr(c, "on_click", None), "__code__", None)
+                  and "switch_section" in c.on_click.__code__.co_freevars + c.on_click.__code__.co_names
+                  and "todo" in repr(getattr(c.on_click, "__defaults__", None)) + " ".join(
+                      str(x.value) for x in walk(c) if isinstance(x, ft.Text)).lower())
+    switch(None)
+    page.floating_action_button.on_click(None)
+    sheet = page.dialogs[-1]
+    title = next(c for c in walk(sheet) if isinstance(c, ft.TextField) and c.autofocus)
+    assert title.autofocus is True  # a new task opens with the keyboard on its title
+    chips = {x.value: c for c in walk(sheet) if isinstance(c, ft.Container) and callable(c.on_click)
+             for x in walk(c) if isinstance(x, ft.Text)}
+    assert {"Due date", "Remind", "Folder", "Price (€)", "Subtasks"} <= set(chips)
+    shown = [c for c in walk(sheet) if c.visible is not False]
+    hidden_inside = {id(x) for c in walk(sheet) if c.visible is False for x in walk(c)}
+    visible_fields = [c for c in shown if isinstance(c, ft.TextField) and id(c) not in hidden_inside]
+    assert len(visible_fields) == 2  # title and note
+    chips["Price (€)"].on_click(None)
+    chips["Folder"].on_click(None)
+    sheet = page.dialogs[-1]
+    price = next(c for c in walk(sheet) if isinstance(c, ft.TextField) and c.label == "Price (€)")
+    folder = next(c for c in walk(sheet) if isinstance(c, ft.Dropdown))
+    assert "+" in [o.key for o in folder.options]
+    folder.value = "+"
+    folder.on_select(None)
+    name = next(c for c in walk(sheet) if isinstance(c, ft.TextField) and c.label == "New folder name")
+    assert name.visible
+    title.value, price.value, name.value = "Buy paint", "12", "Home"
+    save = next(c for c in walk(sheet) if isinstance(c, ft.FilledButton))
+    save.on_click(None)
+    saved = bdm.BudgetDataManager(base_dir=str(storage_dir)).todo_tasks[-1]
+    assert (saved["title"], saved["amount"], saved["folder"]) == ("Buy paint", 12.0, "Home")
+
