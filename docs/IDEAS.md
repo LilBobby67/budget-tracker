@@ -2,6 +2,12 @@
 
 Collected on 2026-12-10 from the conversations so far. Nothing here is approved work: ask before building.
 
+## Redesign concept (2026-12-15, not approved)
+- A new look and layout with the same functionality ("calm ledger": a Today home screen, one + for expense,
+  task and food, chips instead of boxes). Full write-up and mockups: **`docs/REDESIGN.md`** and
+  `docs/redesign/` (PNG pictures and HTML pages). The owner will look at it on another PC; build nothing
+  until asked.
+
 ## Wanted later (the owner said so)
 - **CSV import of bank statements as a statistics setup** (discussed 2026-12-14, nothing built). Needs the banks
   used and an anonymised sample export from each. Decided direction:

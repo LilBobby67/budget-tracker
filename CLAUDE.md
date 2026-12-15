@@ -6,6 +6,7 @@ Python / Flet app: budget, to-do and calorie tracking. PC UI `budget_desktop_ui.
 Read these before starting work:
 - `docs/HANDOFF.md`: current state, setup on a new PC, known problems.
 - `docs/IDEAS.md`: ideas and features discussed with the owner but not built.
+- `docs/REDESIGN.md`: the redesign concept with mockups in `docs/redesign/` (not approved yet).
 
 ## How the owner likes to work
 - Show changes in the demos before anything goes out: `python tools/demo.py` and `python tools/demo.py mobile`.

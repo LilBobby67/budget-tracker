@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Daylo — Add expense</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Space+Grotesk:wght@500;600;700&display=swap" rel="stylesheet">
+<style>
+html{background:#D9D6CE}
+body{margin:0}
+a{color:#2F5D50}a:hover{color:#1F4238}
+button,input{font-family:inherit}
+</style>
+</head>
+<body>
+<div style="width: 390px; height: 844px; box-sizing: border-box; background: #5E5C57; font-family: Inter, system-ui, sans-serif; color: #1C1B19; display: flex; flex-direction: column; justify-content: flex-end; overflow: hidden">
+
+<div style="background: #F6F5F1; border-radius: 28px 28px 0 0; padding: 10px 18px 26px; display: flex; flex-direction: column; gap: 14px">
+<div style="width: 40px; height: 5px; border-radius: 3px; background: #CFCBC2; align-self: center"></div>
+
+<div role="tablist" aria-label="What to add" style="display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 4px; background: #ECEAE4; border-radius: 14px; padding: 4px">
+<button role="tab" aria-selected="true" style="height: 38px; border-radius: 11px; border: none; background: #FFFFFF; font-size: 13.5px; font-weight: 700; color: #1C1B19; box-shadow: 0 1px 2px rgba(28,27,25,0.08)">Expense</button>
+<button role="tab" aria-selected="false" style="height: 38px; border-radius: 11px; border: none; background: transparent; font-size: 13.5px; font-weight: 500; color: #4A4740">Task</button>
+<button role="tab" aria-selected="false" style="height: 38px; border-radius: 11px; border: none; background: transparent; font-size: 13.5px; font-weight: 500; color: #4A4740">Food</button>
+</div>
+
+<div style="display: flex; flex-direction: column; gap: 8px">
+<div style="font-size: 12px; font-weight: 600; color: #6B6860">Presets</div>
+<div style="display: flex; gap: 6px; overflow: hidden">
+<button style="height: 34px; padding: 0 12px; border-radius: 17px; border: 1px solid #DDD9D0; background: #FFFFFF; font-size: 13px; font-weight: 500; color: #1C1B19; flex: none">Coffee · €3.20</button>
+<button style="height: 34px; padding: 0 12px; border-radius: 17px; border: 1px solid #DDD9D0; background: #FFFFFF; font-size: 13px; font-weight: 500; color: #1C1B19; flex: none">Lunch · €8.90</button>
+<button style="height: 34px; padding: 0 12px; border-radius: 17px; border: 1px solid #DDD9D0; background: #FFFFFF; font-size: 13px; font-weight: 500; color: #1C1B19; flex: none">Groceries</button>
+<button style="height: 34px; padding: 0 12px; border-radius: 17px; border: 1px solid #DDD9D0; background: #FFFFFF; font-size: 13px; font-weight: 500; color: #1C1B19; flex: none">Fuel</button>
+</div>
+</div>
+
+<div style="background: #FFFFFF; border-radius: 22px; padding: 18px 18px 16px; display: flex; flex-direction: column; align-items: center; gap: 6px">
+<label for="amount" style="font-size: 12.5px; font-weight: 600; color: #6B6860">Price</label>
+<div style="display: flex; align-items: baseline; gap: 10px">
+<input id="amount" value="12.50" inputmode="decimal" style="width: 170px; border: none; outline: none; background: transparent; text-align: right; font-family: 'Space Grotesk', Inter, sans-serif; font-size: 48px; font-weight: 700; letter-spacing: -1.5px; color: #1C1B19; padding: 0">
+<button style="height: 32px; padding: 0 10px; border-radius: 10px; border: none; background: #ECEAE4; font-size: 13px; font-weight: 700; color: #1C1B19">EUR</button>
+</div>
+<div style="font-size: 12px; color: #6B6860">€30.80 left today after this</div>
+</div>
+
+<div style="display: flex; flex-direction: column; gap: 6px">
+<label for="desc" style="font-size: 12px; font-weight: 600; color: #6B6860; padding-left: 4px">Description</label>
+<input id="desc" value="Groceries" style="height: 48px; box-sizing: border-box; border-radius: 14px; border: 1px solid #DDD9D0; background: #FFFFFF; padding: 0 14px; font-size: 15px; color: #1C1B19">
+</div>
+
+<div style="display: flex; flex-wrap: wrap; gap: 8px">
+<button style="height: 40px; padding: 0 14px; border-radius: 20px; border: 1px solid #2F5D50; background: #E3ECE8; font-size: 13.5px; font-weight: 600; color: #1F3B34; display: flex; align-items: center; gap: 6px">
+<svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 4h2l2.4 11h11l2-8H6.2"></path></svg>Food</button>
+<button style="height: 40px; padding: 0 14px; border-radius: 20px; border: 1px solid #2F5D50; background: #E3ECE8; font-size: 13.5px; font-weight: 600; color: #1F3B34; display: flex; align-items: center; gap: 6px">
+<svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="5" width="16" height="15" rx="2"></rect><path d="M4 10h16M9 3v4M15 3v4"></path></svg>Today</button>
+<div role="radiogroup" aria-label="Need or want" style="display: flex; height: 40px; border-radius: 20px; border: 1px solid #DDD9D0; overflow: hidden; background: #FFFFFF">
+<button role="radio" aria-checked="true" style="padding: 0 14px; border: none; background: #1C1B19; color: #F6F5F1; font-size: 13.5px; font-weight: 600">Need</button>
+<button role="radio" aria-checked="false" style="padding: 0 14px; border: none; background: transparent; color: #4A4740; font-size: 13.5px; font-weight: 500">Want</button>
+</div>
+<button style="height: 40px; padding: 0 14px; border-radius: 20px; border: 1px dashed #C9C5BB; background: transparent; font-size: 13.5px; font-weight: 500; color: #4A4740">+ Comment</button>
+<button style="height: 40px; padding: 0 14px; border-radius: 20px; border: 1px dashed #C9C5BB; background: transparent; font-size: 13.5px; font-weight: 500; color: #4A4740">+ Project</button>
+</div>
+
+<button style="height: 54px; border-radius: 16px; border: none; background: #2F5D50; color: #FFFFFF; font-size: 16px; font-weight: 700; margin-top: 4px">Add €12.50</button>
+<div style="display: flex; justify-content: center; gap: 28px">
+<button style="height: 40px; border: none; background: transparent; font-size: 13.5px; font-weight: 600; color: #2F5D50">Wait 48h</button>
+<button style="height: 40px; border: none; background: transparent; font-size: 13.5px; font-weight: 600; color: #2F5D50">Save as preset</button>
+</div>
+</div>
+</div>
+</body>
+</html>
