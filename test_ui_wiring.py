@@ -326,3 +326,23 @@ def test_phone_settings_back_steps_to_the_list_but_dragging_the_handle_closes(st
     grip.on_long_press_down(None)  # a finger on the handle, then the sheet is dragged shut
     closed_by_the_phone()
     assert page.dialogs == []
+
+
+def test_popup_fields_use_the_current_users_colours_after_a_user_switch():
+    """Restarting the app for another user must not leave the previous user's field colours behind."""
+    from ui_kit import style_popups
+
+    class Page:
+        def __init__(self):
+            self.shown = []
+
+        def show_dialog(self, dialog):
+            self.shown.append(dialog)
+
+    page = Page()
+    style_popups(page, lambda: {"surface_alt": "#E1EBE6", "border": "#000000", "primary": "#111111"})
+    style_popups(page, lambda: {"surface_alt": "#162032", "border": "#000000", "primary": "#111111"})
+    field = ft.TextField()
+    page.show_dialog(ft.AlertDialog(content=ft.Column([field])))
+    assert field.fill_color == "#162032"
+    assert len(page.shown) == 1

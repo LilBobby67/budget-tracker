@@ -436,14 +436,22 @@ def style_fields(root, p: Dict[str, str]) -> None:
 
 
 def style_popups(page, palette: Callable[[], Dict[str, str]]) -> None:
-    """Run `style_fields` on every dialog and sheet the page opens."""
+    """Run `style_fields` on every dialog and sheet the page opens.
+
+    Called again when the app restarts for another user: the page keeps one hook, which then uses the
+    newest palette (a second hook would restyle every dialog in the previous user's colours).
+    """
+    object.__setattr__(page, "_budget_popup_palette", palette)
+    if getattr(page, "_budget_popups_styled", False):
+        return
     show = page.show_dialog
 
     def show_styled(dialog):
-        style_fields(dialog, palette())
+        style_fields(dialog, page._budget_popup_palette())
         return show(dialog)
 
     object.__setattr__(page, "show_dialog", show_styled)
+    object.__setattr__(page, "_budget_popups_styled", True)
 
 
 _WARNING_TEXT: set = set()

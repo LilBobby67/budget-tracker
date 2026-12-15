@@ -33,6 +33,7 @@ from ui_kit import TimeField
 LIMIT = 40
 CHECK_EVERY = 20  # seconds between looks for a task that has become due
 SEEN_FILE = "reminders_seen.json"  # popups already closed on this device
+CHANNEL_ID = "daylo_reminders"  # with sound and vibration; a channel's alerting is fixed once it exists
 DISMISSED_FILE = "reminders_dismissed.json"  # bell entries cleared by hand on this device, with the day
 
 
@@ -370,6 +371,11 @@ def sync(page: ft.Page, data_mgr: Any, t: Callable[..., str]) -> None:
             if not getattr(page, "_budget_asked_notify", False):
                 page._budget_asked_notify = True
                 await service.request_permissions()
+            # Our own channel: the extension's default one arrives without sound or vibration.
+            channel = fn.NotificationChannel(
+                id=CHANNEL_ID, name=t("rem_channel"), description=t("rem_channel_help"),
+                importance=fn.AndroidImportance.HIGH, play_sound=True, enable_vibration=True,
+            )
             exact = await service.can_schedule_exact_alarms()
             mode = (fn.AndroidScheduleMode.EXACT_ALLOW_WHILE_IDLE if exact
                     else fn.AndroidScheduleMode.INEXACT_ALLOW_WHILE_IDLE)
@@ -378,8 +384,8 @@ def sync(page: ft.Page, data_mgr: Any, t: Callable[..., str]) -> None:
                 number = notification_id(when, title, body, taken)
                 # Big text, so a long note can be read by pulling the notification open.
                 # The phone refuses that style without text, so a bare task goes without it.
-                options = fn.NotificationOptions(
-                    android=fn.AndroidOptions(style=fn.AndroidBigTextStyle(text=body))) if body else None
+                options = fn.NotificationOptions(android=fn.AndroidOptions(
+                    channel=channel, style=fn.AndroidBigTextStyle(text=body) if body else None))
                 try:
                     await service.schedule(
                         number, when=when, title=title, body=body or None, options=options, schedule_mode=mode)

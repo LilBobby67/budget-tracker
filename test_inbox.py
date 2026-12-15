@@ -118,3 +118,40 @@ def test_notification_numbers_follow_what_they_say_so_a_shown_one_is_not_replace
     assert reminders.notification_id(when, "Pay rent", "", set()) == first  # the same one keeps its number
     twin = reminders.notification_id(when, "Pay rent", "", taken)  # two identical in one batch
     assert twin != first and 0 < twin < 2**31
+
+
+def test_phone_notifications_go_to_a_channel_with_sound_and_vibration(tmp_path, monkeypatch):
+    import asyncio
+    import flet_notifications as fn
+    m = _manager(tmp_path)
+    tomorrow = (date.today() + timedelta(days=1)).isoformat()
+    m.add_todo({"title": "Bare task", "notify_date": tomorrow, "notify_time": "09:00"})
+    m.add_todo({"title": "With a note", "note": "Bring the papers", "notify_date": tomorrow, "notify_time": "09:00"})
+    planned = []
+
+    class Service:
+        async def cancel_all_pending(self):
+            pass
+
+        async def request_permissions(self):
+            return True
+
+        async def can_schedule_exact_alarms(self):
+            return True
+
+        async def schedule(self, number, **kw):
+            planned.append((number, kw))
+
+    page = _Page()
+    page.run_task = lambda fn_: asyncio.run(fn_())
+    monkeypatch.setattr(reminders, "_can_notify", lambda p: True)
+    monkeypatch.setattr(reminders, "_service", lambda p: Service())
+    reminders.sync(page, m, _t)
+    tasks = [kw for _, kw in planned if kw["title"] in ("Bare task", "With a note")]
+    assert len(tasks) == 2 and len({n for n, _ in planned}) == len(planned)
+    for kw in tasks:
+        channel = kw["options"].android.channel
+        assert channel.id == reminders.CHANNEL_ID and channel.importance == fn.AndroidImportance.HIGH
+        assert channel.play_sound and channel.enable_vibration
+    styles = {kw["title"]: kw["options"].android.style for kw in tasks}
+    assert styles["Bare task"] is None and styles["With a note"] is not None

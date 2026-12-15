@@ -1,6 +1,6 @@
 # Continuing work on another PC
 
-State as of 2026-12-15: `main` is the working branch and v2.17.0 is the latest tag. Older `feature/*`,
+State as of 2026-12-15: `main` is the working branch and v2.17.1 is the latest tag. Older `feature/*`,
 `fix/*` and `ui/*` branches are finished work.
 
 ## Where things stand
@@ -61,6 +61,15 @@ v2.15.1 fixes a crash when searching for an ingredient while making a recipe (se
   through `pyproject.toml`). Only visible in a real APK; use the test-apk workflow to look at it first.
 - Only checked in tests: the phone top bar with the extra bell (crowding on a narrow screen), the bell panel on a
   phone, and the Estonian and Russian texts.
+
+## v2.17.1: notification sound, popup field colours
+
+- **Phone notifications** go to our own channel `daylo_reminders` ("Reminders", high importance, sound and
+  vibration; `reminders.CHANNEL_ID`). Android fixes a channel's sound when it is first made: a different setup needs
+  a new id. Not yet heard on a phone.
+- **Popup field colours**: `ui_kit.style_popups` hooks `page.show_dialog` only once and uses the newest palette.
+  Before, every restart for another user added a hook, and the oldest one painted the fields in the previous
+  user's theme (pale fields with light text in the first-time setup).
 
 ## Setup
 
