@@ -25,6 +25,20 @@ def apply(dark: bool, accent: str) -> None:
         C["mint"] = _mix(light, "#FFFFFF", 0.7)
 
 
+def classic_palette(dark: bool) -> dict:
+    """The colour names the main app's shared screens (Food, backups, reminders, the bell) ask for, filled from the
+    new look, so those screens sit in Daylo New without a second colour scheme."""
+    from budget_data_manager import resolve_theme_palette
+    from ui_kit import refine_palette
+    p = dict(refine_palette(resolve_theme_palette("default", dark)))
+    p.update(bg=C["ground"], surface=C["card"], surface_alt=C["ground"], surface_hover=C["soft"], text=C["ink"], muted=C["muted"],
+             border=C["line"], border_strong=C["line"], primary=C["green"], primary_hover=C["hero"], primary_text=C["green"],
+             progress_track=C["track"], seg_bg=C["track"], seg_unselected=C["track"], entry_bg=C["card"], entry_border=C["line"],
+             option_bg=C["track"], secondary=C["card"], secondary_text=C["ink"], rec_bg=C["card"], rec_border=C["line"],
+             rec_paid_bg=C["card"], rec_paid_border=C["line"], warning=C["amber"], warning_text=C["orange"])
+    return p
+
+
 def _mix(a: str, b: str, t: float) -> str:
     x = [int(a[i:i + 2], 16) for i in (1, 3, 5)]
     y = [int(b[i:i + 2], 16) for i in (1, 3, 5)]

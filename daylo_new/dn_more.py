@@ -1,6 +1,9 @@
 """The rest of the main app's features on the new screens: recurring bills, planned purchases, projects, task folders,
-recipes, income and currency, category limits, presets, yearly statistics and users. Sync is left out on purpose."""
+income and currency, category limits, presets, yearly statistics and users. Sync is left out on purpose."""
 import os
+
+import data_ui
+import dn_money
 from datetime import date, datetime, time
 
 import flet as ft
@@ -11,7 +14,6 @@ from budget_data_manager import CATEGORIES, CURRENCIES, INCOME_TAGS
 from dn_screens import CAT_ICON, CAT_TONE, iso, parse, scroll_page, when
 from dn_sheets import attempt, confirm, link, mounted, num, title
 from dn_theme import C, W, bar, card, chip, field, icon_tile, list_card, money, money0, muted, outline_btn, primary, segmented, txt
-from nutrition_data import recipe_per100, recipe_totals
 
 MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
 
@@ -66,8 +68,41 @@ def bills_page(x):
     total = sum(float(b["price"]) for b in m.recurring_bills if not b.get("months"))
     return scroll_page(x, "Recurring bills", [
         card(ft.Column(spacing=2, controls=[muted("Every-month bills together", 13), txt(money(total), 26, weight=W.W_800)])),
-        add_button("New recurring bill", lambda e: x.bill_sheet(None)),
+        ft.Row(spacing=10, controls=[ft.Container(expand=True, content=add_button("New bill", lambda e: x.bill_sheet(None))),
+                                     ft.Container(expand=True, content=outline_btn("Groups", lambda e: x.go_page("bill_groups"), ft.Icons.FOLDER_OUTLINED))]),
         *(blocks or [empty("No recurring bills yet. Rent, subscriptions and the like go here, and they appear in Money > Bills each period.")])])
+
+
+def bill_groups_page(x):
+    """Groups put recurring bills together (home, car, subscriptions). Deleting one keeps its bills."""
+    m = x.m
+    rows = [row_btn(ft.Icons.FOLDER_OUTLINED, "blue", g, f"{m.count_bills_in_group(g)} bills", "", lambda e, g=g: x.bill_group_sheet(g)) for g in m.recurring_groups]
+    return scroll_page(x, "Bill groups", [muted("Groups sort the bills in Money > Bills. Deleting a group keeps its bills.", 13),
+                                          add_button("New group", lambda e: x.bill_group_sheet(None)), list_card(rows) if rows else empty("No groups yet.")])
+
+
+def bill_group(x, name=None):
+    m = x.m
+    new = name is None
+    f = field("Group name", name or "", autofocus=True)
+
+    def save(ev):
+        v = (f.value or "").strip()
+        if not v:
+            return
+        def go():
+            if not (m.add_recurring_group(v) if new else m.rename_recurring_group(name, v)):
+                raise ValueError("A group with that name already exists.")
+        if attempt(x, go, "Saved"):
+            x.close()
+            x.refresh()
+
+    def gone():
+        if attempt(x, lambda: m.delete_recurring_group(name), "Group deleted"):
+            x.refresh()
+
+    x.sheet([title("New group" if new else "Group"), f, primary("Add" if new else "Save", save)] + (
+        [] if new else [link("Delete", lambda ev: (x.close(), confirm(x, f"Delete the group {name}?", "Delete", gone, "Its bills are kept.")))]))
 
 
 def row_btn(icon, tone, name, sub, right, tap):
@@ -318,99 +353,6 @@ def folder(x, name=None):
     x.sheet([title("New folder" if new else "Folder"), f, primary("Add" if new else "Save", save)] + ([] if new else [link("Delete", lambda ev: (x.close(), confirm(x, f"Delete the folder {name}?", "Delete", gone, "Its tasks are kept.")))]))
 
 
-# ================================================================================================ recipes
-def recipes_page(x):
-    n = x.n
-
-    def line(r):
-        per = recipe_per100(r)
-        tot = recipe_totals(r)
-        return row_btn(ft.Icons.MENU_BOOK_OUTLINED, "green", r["name"], f"{len(r.get('ingredients', []))} ingredients · {round(per['kcal'])} kcal per 100 g", f"{round(tot['kcal'])} kcal", lambda e, r=r: x.recipe_sheet(r))
-
-    recipes = n.data["recipes"]
-    return scroll_page(x, "Recipes", [
-        muted("Build a dish from ingredients. Once saved, you can log it from the Add food search like any other food.", 13), add_button("New recipe", lambda e: x.recipe_sheet(None)),
-        list_card([line(r) for r in recipes]) if recipes else empty("No recipes yet.")])
-
-
-def recipe(x, r=None):
-    n, m = x.n, x.m
-    new = r is None
-    parts = [dict(i) for i in (r or {}).get("ingredients", [])]
-    name = field("Recipe name", r["name"] if r else "", autofocus=new)
-    cooked = field("Cooked weight in grams (optional)", f"{r.get('cooked_g', 0):g}" if r and r.get("cooked_g") else "", keyboard_type=ft.KeyboardType.NUMBER)
-    q = field("Add an ingredient: search")
-    found = ft.Column(spacing=0, tight=True)
-    listing = ft.Column(spacing=4, tight=True)
-    summary = muted("", 12)
-
-    def redo(ev=None):
-        now = dict(ingredients=parts, cooked_g=num(cooked))
-        summary.value = f"Whole dish {round(recipe_totals(now)['kcal'])} kcal · per 100 g {round(recipe_per100(now)['kcal'])} kcal" if parts else ""
-        if mounted(summary):
-            summary.update()
-
-    def draw():
-        rows = []
-        for i, part in enumerate(parts):
-            g = ft.TextField(value=f"{float(part['grams']):g}", width=90, dense=True, keyboard_type=ft.KeyboardType.NUMBER, suffix=ft.Text("g"), border_radius=12, bgcolor=C["card"], color=C["ink"])
-
-            def chg(ev, part=part):
-                part["grams"] = num(ev.control)
-                redo()
-            g.on_change = chg
-            rows.append(ft.Row(spacing=8, controls=[ft.Container(expand=True, content=txt(part["name"], 14)), g, ft.IconButton(ft.Icons.CLOSE, icon_size=16, icon_color=C["muted"], on_click=lambda ev, i=i: (parts.pop(i), draw()))]))
-        listing.controls = rows
-        host(listing)
-        redo()
-
-    def search(ev=None):
-        hits = [f for f in n.search(q.value or "", "en", 12) if not f["key"].startswith("r:")][:6] if (q.value or "").strip() else []
-
-        def add(f):
-            parts.append(dict(key=f["key"], name=f["name"], grams=round(n.usual_grams(f), 1), **{k: f.get(k, 0) for k in ("kcal", "protein", "carbs", "fat")}))
-            q.value = ""
-            found.controls = []
-            host(found)
-            host(q)
-            draw()
-        found.controls = [ft.Container(padding=ft.Padding(0, 8, 0, 8), on_click=lambda e, f=f: add(f), content=ft.Row(alignment=ft.MainAxisAlignment.SPACE_BETWEEN, controls=[
-            txt(f["name"], 14), muted(f"{round(f['kcal'])} kcal/100 g", 12)])) for f in hits]
-        host(found)
-
-    q.on_change = search
-    cooked.on_change = redo
-
-    def save(ev):
-        if not (name.value or "").strip() or not parts:
-            x.snack("A recipe needs a name and ingredients.")
-            return
-        if attempt(x, lambda: n.save_recipe(name.value, parts, num(cooked), r["id"] if r else None), "Recipe saved"):
-            x.close()
-            x.refresh()
-
-    def shop(ev):
-        subs = [dict(title=f"{p['name']} ({p['grams']:g} g)", name=p["name"], grams=p["grams"]) for p in r["ingredients"]]
-
-        def make():
-            t = m.add_todo(dict(title=f"Buy for {r['name']}", subtasks=subs))
-            n.data["shopped"].setdefault(str(r["id"]), []).append(t["id"])
-            n.save()
-        if attempt(x, make, "Shopping task added"):
-            x.close()
-            x.refresh()
-
-    def gone():
-        if attempt(x, lambda: n.delete_food(f"r:{r['id']}"), "Recipe deleted"):
-            x.refresh()
-
-    draw()
-    ctrls = [title("New recipe" if new else "Recipe"), name, listing, q, found, cooked, summary, primary("Save recipe", save)]
-    if not new:
-        ctrls += [outline_btn("Add ingredients to my tasks", shop, ft.Icons.SHOPPING_CART_OUTLINED), link("Delete", lambda ev: (x.close(), confirm(x, f"Delete {r['name']}?", "Delete", gone, "Meals you already logged keep their numbers.")))]
-    x.sheet(ctrls)
-
-
 # ================================================================================================ income, payday, currency
 def budget_page(x):
     m = x.m
@@ -442,31 +384,46 @@ def budget_page(x):
         card(ft.Column(spacing=10, controls=[txt("Income", 16, weight=W.W_700), cur, now, day, primary("Save", save), outline_btn("Add extra income this period", lambda e: x.income_sheet(), ft.Icons.ADD)])),
         card(ft.Column(spacing=10, controls=[txt("Currency", 16, weight=W.W_700), ft.Row(wrap=True, spacing=8, run_spacing=8, controls=[chip(c, c == m.currency, set_cur(c)) for c in CURRENCIES]),
                                              muted("Only the symbol changes: amounts are not converted.", 12)])),
+        card(data_ui.build_exchange_section(x.page, m, x.t, x.cp(), mobile=True)),
+        dn_money.work_card(x),
+        outline_btn(f"Payday: day {m.salary_day}", lambda e: x.go_page("payday"), ft.Icons.EVENT_REPEAT),
         card(ft.Row(spacing=12, controls=[ft.Column(expand=True, spacing=1, controls=[txt("Mindful pause", 15, weight=W.W_600), muted("Ask for a moment before a spend you chose as a want", 12)]),
                                           ft.Switch(value=m.mindful_check, active_color=C["green"], on_change=mindful)])),
         outline_btn("Planned purchases and savings goal", lambda e: x.go_page("purchases"), ft.Icons.SAVINGS_OUTLINED)])
 
 
-def income(x):
+def income(x, item=None):
+    """Extra income of this period: a new one, or one to change or delete."""
     m = x.m
-    amt = field("Amount", keyboard_type=ft.KeyboardType.NUMBER, autofocus=True)
-    note = field("Comment")
-    stt = dict(tag=INCOME_TAGS[0] if INCOME_TAGS else "Side Income")
+    new = item is None
+    amt = field("Amount", f"{float(item['amount']):g}" if item else "", keyboard_type=ft.KeyboardType.NUMBER, autofocus=new)
+    note = field("Comment", (item or {}).get("comment", ""))
+    stt = dict(tag=(item or {}).get("tag") or (INCOME_TAGS[0] if INCOME_TAGS else "Side Income"), on=parse((item or {}).get("date")) or parse(m.default_entry_date()))
     holder = ft.Column(spacing=10, tight=True)
 
     def build():
-        holder.controls = [ft.Row(scroll=ft.ScrollMode.AUTO, spacing=8, controls=[chip(t, stt["tag"] == t, lambda ev, t=t: (stt.update(tag=t), build())) for t in INCOME_TAGS])]
+        holder.controls = [ft.Row(scroll=ft.ScrollMode.AUTO, spacing=8, controls=[chip(t, stt["tag"] == t, lambda ev, t=t: (stt.update(tag=t), build())) for t in INCOME_TAGS]),
+                           ft.Row(controls=[chip("Received " + when(stt["on"]), True, pick_date(x, stt["on"], lambda d: (stt.update(on=d), build())))])]
         host(holder)
 
     def save(ev):
         if num(amt) <= 0:
             return
-        if attempt(x, lambda: m.add_extra_income(num(amt), stt["tag"], note.value or ""), "Income added"):
+        if new:
+            ok = attempt(x, lambda: m.add_extra_income(num(amt), stt["tag"], note.value or "", iso(stt["on"])), "Income added")
+        else:
+            ok = attempt(x, lambda: m.update_extra_income(item["id"], num(amt), stt["tag"], note.value or "", iso(stt["on"])), "Saved")
+        if ok:
             x.close()
             x.refresh()
 
+    def gone():
+        if attempt(x, lambda: m.delete_extra_income(item["id"]), "Deleted"):
+            x.refresh()
+
     build()
-    x.sheet([title("Extra income", "Counts towards this period only."), amt, holder, note, primary("Add", save)])
+    x.sheet([title("Extra income" if new else "Extra income", "Counts towards this period only."), amt, holder, note, primary("Add" if new else "Save", save)] + (
+        [] if new else [link("Delete", lambda ev: (x.close(), confirm(x, "Delete this income?", "Delete", gone)))]))
 
 
 # ================================================================================================ category limits
@@ -583,16 +540,24 @@ def users_page(x):
 def user(x, u=None):
     new = u is None
     name = field("Name", u["name"] if u else "", autofocus=True)
+    stt = dict(color=(u or {}).get("color") or profiles.next_color(profiles.users(x.root)))
+    swatches = ft.Row(wrap=True, spacing=10, run_spacing=10)
+
+    def paint():
+        swatches.controls = [ft.Container(width=38, height=38, border_radius=19, bgcolor=c, on_click=lambda e, c=c: (stt.update(color=c), paint()),
+                                          border=ft.Border.all(3, C["ink"]) if c == stt["color"] else None, alignment=ft.Alignment.CENTER,
+                                          content=ft.Icon(ft.Icons.CHECK, color="white", size=18) if c == stt["color"] else None) for c in profiles.COLORS]
+        host(swatches)
 
     def save(ev):
         if not (name.value or "").strip() and new:
             return
         if new:
-            profiles.add(x.root, name.value)
+            profiles.add(x.root, name.value, x.m.language, stt["color"])
             x.close()
             x.reload_user()
         else:
-            profiles.rename(x.root, u["id"], name.value)
+            profiles.rename(x.root, u["id"], name.value, stt["color"])
             x.close()
             x.refresh()
 
@@ -600,7 +565,9 @@ def user(x, u=None):
         x.snack("User removed" if profiles.remove(x.root, u["id"]) else "The active user can't be removed.")
         x.refresh()
 
-    ctrls = [title("Add a user" if new else "User", "A new user starts with their own set-up." if new else None), name, primary("Add and switch" if new else "Save", save)]
+    paint()
+    ctrls = [title("Add a user" if new else "User", "A new user starts with their own set-up." if new else None), name, muted("Colour", 13, weight=W.W_600), swatches,
+             primary("Add and switch" if new else "Save", save)]
     if not new and u["id"] != profiles.MAIN:
         ctrls.append(link("Remove", lambda ev: (x.close(), confirm(x, f"Remove {u['name'] or 'this user'}?", "Remove", gone, "Their data is kept in a folder, not deleted."))))
     x.sheet(ctrls)
@@ -618,71 +585,6 @@ def export_csv(x):
         x.snack(f"Could not export: {err}")
 
 
-# ================================================================================================ food: targets and own foods
-def targets(x):
-    n = x.n
-    t = n.data["targets"]
-    fs = {k: field(lab, f"{t.get(k, 0):g}" if t.get(k) else "", keyboard_type=ft.KeyboardType.NUMBER) for k, lab in
-          (("kcal", "Calories a day"), ("protein", "Protein g"), ("carbs", "Carbs g"), ("fat", "Fat g"), ("water", "Water ml"))}
-    simple = ft.Switch(value=bool(n.data.get("protein_first")), active_color=C["green"])
-
-    def save(ev):
-        if attempt(x, lambda: n.set_settings({k: num(f) for k, f in fs.items()}, simple.value), "Targets saved"):
-            x.close()
-            x.refresh()
-
-    x.sheet([title("Daily targets"), *fs.values(), ft.Row(spacing=10, controls=[simple, txt("Calories only (simple view)", 14)]), primary("Save", save)])
-
-
-def own_food(x, f=None):
-    n = x.n
-    new = f is None
-    name = field("Food name", f["name"] if f else "", autofocus=new)
-    fs = {k: field(lab, f"{f.get(k, 0):g}" if f else "", keyboard_type=ft.KeyboardType.NUMBER) for k, lab in
-          (("kcal", "kcal per 100 g"), ("protein", "Protein g per 100 g"), ("carbs", "Carbs g per 100 g"), ("fat", "Fat g per 100 g"))}
-    port = field("A portion in grams (optional)", f"{f['portions'][0][1]:g}" if f and f.get("portions") else "", keyboard_type=ft.KeyboardType.NUMBER)
-
-    def save(ev):
-        if not (name.value or "").strip():
-            return
-        data = dict(name=name.value, portions=[["1 portion", num(port)]] if num(port) > 0 else [], **{k: num(v) for k, v in fs.items()})
-        ident = int(f["key"].split(":")[1]) if f else None
-        if attempt(x, lambda: n.save_food(data, ident), "Food saved"):
-            x.close()
-            x.refresh()
-
-    def gone():
-        if attempt(x, lambda: n.delete_food(f["key"]), "Deleted"):
-            x.refresh()
-
-    x.sheet([title("New food" if new else "Food", "Values per 100 g, as on the package."), name, *fs.values(), port, primary("Save", save)] + (
-        [] if new else [link("Delete", lambda ev: (x.close(), confirm(x, f"Delete {f['name']}?", "Delete", gone, "Meals you already logged keep their numbers.")))]))
-
-
-def foods_page(x):
-    n = x.n
-    mine = n.own_foods()
-    return scroll_page(x, "My foods", [
-        muted("Foods you add yourself show up in the Add food search.", 13), add_button("New food", lambda e: x.own_food_sheet(None)),
-        list_card([row_btn(ft.Icons.RESTAURANT, "green", f["name"], f"{round(f['kcal'])} kcal · {f['protein']:g} g protein per 100 g", "", lambda e, f=f: x.own_food_sheet(f)) for f in mine]) if mine else empty("No foods of your own yet.")])
-
-
-def food_week(x):
-    n = x.n
-    from datetime import timedelta
-    days = [date.today() - timedelta(days=k) for k in range(6, -1, -1)]
-    vals = [n.totals(iso(d))["kcal"] for d in days]
-    goal = n.data["targets"].get("kcal", 0)
-    top = max(vals + [goal, 1])
-    chart = ft.Row(alignment=ft.MainAxisAlignment.SPACE_BETWEEN, vertical_alignment=ft.CrossAxisAlignment.END, height=150, controls=[
-        ft.Column(spacing=4, horizontal_alignment=ft.CrossAxisAlignment.CENTER, alignment=ft.MainAxisAlignment.END, controls=[
-            muted(f"{round(v)}" if v else "", 10), ft.Container(width=26, height=max(4, 100 * v / top), border_radius=8, bgcolor=C["orange"] if goal and v > goal else (C["green"] if i == 6 else C["mint"])),
-            muted(days[i].strftime("%a")[0], 12)]) for i, v in enumerate(vals)])
-    logged = [v for v in vals if v]
-    return card(ft.Column(spacing=10, controls=[txt("Last 7 days", 16, weight=W.W_700), chart,
-                                                 muted(f"Average {round(sum(logged) / len(logged))} kcal on logged days" + (f" · target {goal}" if goal else "") if logged else "No meals logged this week.", 12)]))
-
-
-PAGES = dict(bills_manage=bills_page, purchases=purchases_page, projects=projects_page, folders=folders_page, recipes=recipes_page, foods=foods_page, budget=budget_page,
+PAGES = dict(bill_groups=bill_groups_page, bills_manage=bills_page, purchases=purchases_page, projects=projects_page, folders=folders_page, budget=budget_page,
              limits=limits_page, presets=presets_page, year=year_page, users=users_page)
-SHEETS = dict(bill=bill, purchase=purchase, project=project, folder=folder, recipe=recipe, income=income, preset=preset, user=user, targets=targets, own_food=own_food)
+SHEETS = dict(bill_group=bill_group, bill=bill, purchase=purchase, project=project, folder=folder, income=income, preset=preset, user=user)

@@ -5,20 +5,27 @@ from datetime import date, datetime
 
 import flet as ft
 
+import data_ui
+import dn_money
 import dn_more
 import dn_screens
 import dn_sheets
+import nutrition_ui
 import profiles
+import reminders
 import dn_theme as theme
 from budget_data_manager import BudgetDataManager
 from dn_theme import C, W, txt
 from nutrition_data import Nutrition
+from translations import tr
 
 PREFS_FILE = "daylo_new_prefs.json"
-SHEETS = dict(entry=dn_sheets.entry, add=dn_sheets.add, task=dn_sheets.task, food=dn_sheets.food, meal=dn_sheets.meal, weight=dn_sheets.weight,
+SHEETS = dict(entry=dn_sheets.entry, add=dn_sheets.add, task=dn_sheets.task, food=dn_sheets.food,
               savings=dn_sheets.savings, wish_add=dn_sheets.wish_add, wish=dn_sheets.wish)
-SHEETS.update({k + "": v for k, v in dn_more.SHEETS.items()})
+SHEETS.update(dn_more.SHEETS)
+SHEETS.update(dn_money.SHEETS)
 dn_screens.PAGES.update(dn_more.PAGES)
+dn_screens.PAGES.update(dn_money.PAGES)
 
 
 class X:
@@ -43,6 +50,50 @@ class X:
             setattr(self, name + "_sheet", (lambda f: lambda *a, **k: f(self, *a, **k))(fn))
         self.open_add = self.add_sheet
         theme.CURRENCY.update(symbol=self.m.currency)
+        page._budget_root = root  # the shared users screens look for it
+        self.actions = reminders.Actions(done=self.reminder_done, open=self.reminder_open, changed=lambda: self.refresh(),
+                                         open_food=self.reminder_food)
+
+    # ---- what the main app's shared screens need: words in the chosen language, its colour names, reminder buttons
+    def t(self, key, **kw) -> str:
+        return tr(self.m.language, key, **kw)
+
+    def cp(self) -> dict:
+        return theme.classic_palette(self.prefs["dark"])
+
+    def toast(self, msg, kind="info"):
+        self.snack(msg)
+
+    def toggle_task(self, task_id):
+        """Done or open again; a task with a payment says what it did to the money."""
+        try:
+            res = self.m.toggle_todo(task_id)
+        except Exception as err:  # noqa: BLE001 - a locked period, for one
+            self.snack(str(err))
+            return
+        if res:
+            name = res["task"].get("title", "")
+            if res["charged"] > 0:
+                self.snack(f"{name}: {theme.money(res['charged'])} spent")
+            elif res["refunded"] > 0:
+                self.snack(f"{name}: {theme.money(res['refunded'])} back in the budget")
+            elif res["entry_kept"]:
+                self.snack("The payment was in an earlier period, so it stays there.")
+        self.refresh()
+
+    def reminder_done(self, task_id):
+        self.toggle_task(task_id)
+
+    def reminder_open(self, task_id):
+        task = next((t for t in self.m.todo_tasks if t.get("id") == task_id), None)
+        self.go(2)
+        if task is not None:
+            self.task_sheet(task)
+
+    def reminder_food(self, view):
+        if self.n.enabled:
+            self.prefs["food_tab"] = {"today": "Today", "body": "Body"}.get(view, "Today")
+            self.go(3)
 
     # ---- saved look
     def load_saved(self) -> dict:
@@ -64,9 +115,16 @@ class X:
     def snack(self, msg):
         self.page.show_dialog(ft.SnackBar(ft.Text(msg), duration=1800))
 
+    def scaled(self, control):
+        """Text, icons and room around them at the size chosen in Appearance (the main app's own setting and code)."""
+        if abs(self.m.ui_scale - 1.0) > 1e-3 and control is not None:
+            from flet_app import _scale_control_tree
+            _scale_control_tree(control, self.m.ui_scale)
+        return control
+
     def sheet(self, controls, pad_top=4):
         self.page.show_dialog(ft.BottomSheet(
-            content=ft.Container(padding=ft.Padding(18, pad_top, 18, 22), bgcolor=C["ground"], content=ft.Column(tight=True, spacing=14, controls=controls)),
+            content=self.scaled(ft.Container(padding=ft.Padding(18, pad_top, 18, 22), bgcolor=C["ground"], content=ft.Column(tight=True, spacing=14, controls=controls))),
             bgcolor=C["ground"], show_drag_handle=True, scrollable=True, use_safe_area=True, maintain_bottom_view_insets_padding=True))
 
     def close(self):
@@ -97,12 +155,50 @@ class X:
             self.stack.pop()
         self.refresh()
 
+    def can_leave(self) -> bool:
+        """The phone's back button closes the app only from the Today screen; elsewhere it steps back."""
+        return not self.stack and self.tab == 0
+
+    def hold_back(self):
+        view = self.page.views[0] if self.page.views else None
+        if view is not None:
+            view.can_pop = self.can_leave() or self.stack == ["onboarding"]
+            view.on_confirm_pop = None if view.can_pop else self.back_pressed
+
+    async def back_pressed(self, e):
+        await e.control.confirm_pop(False)
+        if self.stack:
+            self.back()
+        else:
+            self.go(0)
+
+    def key(self, e):
+        """Escape stands in for the phone's back button on PC."""
+        if e.key == "Escape" and not self.can_leave():
+            if self.stack:
+                self.back()
+            else:
+                self.go(0)
+
     def restyle(self):
         theme.apply(self.prefs["dark"], self.prefs["accent"])
         self.save_prefs()
+        self.paint_page()
+        self.refresh()
+
+    def reloaded(self):
+        """After a restore or anything else that rewrote the files: read the food file again, then redraw."""
+        self.n.reload()
+        nutrition_ui.tell_set_aside(self.page, self.n, self.t)
+        theme.CURRENCY.update(symbol=self.m.currency)
+        self.refresh()
+
+    def paint_page(self):
+        """Ground colour, light or dark, and the accent for Flet's own parts (buttons, date and time pickers)."""
         self.page.bgcolor = C["ground"]
         self.page.theme_mode = ft.ThemeMode.DARK if self.prefs["dark"] else ft.ThemeMode.LIGHT
-        self.refresh()
+        self.page.theme = ft.Theme(color_scheme_seed=theme.ACCENTS[self.prefs["accent"]][0])
+        self.page.dark_theme = ft.Theme(color_scheme_seed=theme.ACCENTS[self.prefs["accent"]][1])
 
     def refresh_list(self):
         """Redraw only the entries list, so typing in the search box keeps its focus."""
@@ -113,15 +209,17 @@ class X:
         if not self.m.onboarding_completed and "onboarding" not in self.stack:
             self.stack = ["onboarding"]
         if self.stack:
-            self.body.content = dn_screens.PAGES[self.stack[-1]](self)
+            self.body.content = self.scaled(dn_screens.PAGES[self.stack[-1]](self))
             self.nav.visible = False
         else:
             if self.tab == 3 and not self.n.enabled:
                 self.tab = 0
-            self.body.content = [dn_screens.today, dn_screens.money_view, dn_screens.tasks_view, dn_screens.food_view][self.tab](self)
+            self.body.content = self.scaled([dn_screens.today, dn_screens.money_view, dn_screens.tasks_view, dn_screens.food_view][self.tab](self))
             self.nav.visible = True
             self.nav.border = ft.Border(top=ft.BorderSide(1, C["line"]))
-            self.nav.content = self.nav_row()
+            self.nav.content = self.scaled(self.nav_row())
+        self.hold_back()
+        reminders.sync(self.page, self.m, self.t)
         self.page.update()
 
     def nav_row(self):
@@ -151,8 +249,7 @@ class X:
         self.prefs.update(self.load_saved())
         theme.CURRENCY.update(symbol=self.m.currency)
         theme.apply(self.prefs["dark"], self.prefs["accent"])
-        self.page.bgcolor = C["ground"]
-        self.page.theme_mode = ft.ThemeMode.DARK if self.prefs["dark"] else ft.ThemeMode.LIGHT
+        self.paint_page()
         self.ob, self.stack, self.tab = {}, [], 0
         self.refresh()
 
@@ -162,19 +259,6 @@ class X:
 
     def export_csv(self):
         dn_more.export_csv(self)
-
-    # ---- backup
-    def backup(self):
-        try:
-            payload = self.m.export_backup(include_food=True)
-            folder = os.path.join(self.folder, "exports")
-            os.makedirs(folder, exist_ok=True)
-            path = os.path.join(folder, f"daylo_new_backup_{datetime.now():%Y%m%d_%H%M}.json")
-            with open(path, "wb") as f:
-                f.write(payload)
-            self.snack("Backup saved: " + path)
-        except Exception as err:  # noqa: BLE001
-            self.snack(f"Could not save the backup: {err}")
 
     # ---- the full classic app
     def is_mobile(self) -> bool:
@@ -217,13 +301,9 @@ class X:
 
     def start(self):
         theme.apply(self.prefs["dark"], self.prefs["accent"])
-        self.page.bgcolor = C["ground"]
-        self.page.theme_mode = ft.ThemeMode.DARK if self.prefs["dark"] else ft.ThemeMode.LIGHT
+        self.paint_page()
         self.page.add(ft.SafeArea(expand=True, content=ft.Column(expand=True, spacing=0, controls=[self.body, self.nav])))
-        try:
-            self.m.auto_backup()
-        except Exception:  # noqa: BLE001 - a missing daily copy must never stop the app
-            pass
+        self.page.on_keyboard_event = self.key
         rolled = self.m.check_month_rollover() or self.m.rollover_notice
         self.m.rollover_notice = None
         start = os.environ.get("DAYLO_NEW_START", "").split(":")  # for trying a screen straight away: money:Stats, tasks:Calendar, food, settings
@@ -234,10 +314,13 @@ class X:
         elif start[0] in dn_screens.PAGES and start[0] != "onboarding":
             self.stack = [start[0]]
         self.refresh()
+        # the daily backup, a damaged file's rescue, reminders that came due while closed: as in the main app
+        data_ui.attach(self.page, self.m, self.t, self.toast, self.reloaded, self.actions, popup=False)
+        nutrition_ui.tell_set_aside(self.page, self.n, self.t)
         if start[0] == "add":
             self.add_sheet()
         if rolled:
-            self.snack(f"A new period has started: {rolled[1]}")
+            dn_money.after_rollover(self, rolled)
 
 
 def run(page: ft.Page, folder: str) -> None:

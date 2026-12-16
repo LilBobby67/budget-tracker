@@ -1,7 +1,11 @@
 """Bottom sheets. Every change goes through the real data manager, so the classic app sees it too."""
+import threading
 from datetime import date, datetime, time, timedelta
 
 import flet as ft
+
+import data_ui
+import fx
 
 from budget_data_manager import CATEGORIES
 from dn_screens import MEALS, iso, parse, when
@@ -55,7 +59,7 @@ def attempt(x, fn, done_msg=None) -> bool:
     try:
         fn()
     except Exception as err:  # noqa: BLE001 - the data manager raises its own error types
-        x.snack(str(err) if str(err) and not str(err).startswith("period_") else "This period is locked. Open the classic app to unlock it.")
+        x.snack(str(err) if str(err) and not str(err).startswith("period_") else "This period is locked. Unlock it at the top of Money > Spending first.")
         return False
     if done_msg:
         x.snack(done_msg)
@@ -99,14 +103,68 @@ def entry(x, e):
     d = parse(e.get("date"))
     build()
     x.sheet([title("Entry", when(d) + (f" · {e['orig_amount']:g} {e['orig_currency']}" if e.get("orig_currency") else "")), name, amt, note, holder, primary("Save changes", save),
-             link("Delete", lambda ev: (x.close(), confirm(x, f"Delete {e.get('description', 'this entry')}?", "Delete", gone)))])
+             *links(x, e), link("Delete", lambda ev: (x.close(), confirm(x, f"Delete {e.get('description', 'this entry')}?", "Delete", gone)))])
+
+
+def links(x, e):
+    """A purchase counted inside a bigger one (a coffee on a trip): its own price comes back, the big one holds it."""
+    m = x.m
+    if m.view_mode:
+        return []
+    parent, kids = m.linked_parent(e), m.linked_children(e)
+    if parent is not None:
+        def unlink(ev):
+            if attempt(x, lambda: m.unlink_entry(e["id"]), "Counted on its own again"):
+                x.close()
+                x.refresh()
+        return [card(ft.Column(spacing=6, controls=[muted(f"Part of {parent.get('description', '')} ({money(float(parent.get('price', 0)))})", 13),
+                                                     outline_btn("Count it on its own", unlink, ft.Icons.LINK_OFF)]), pad=14, radius=18)]
+    out = []
+    if kids:
+        out.append(card(muted("Holds " + ", ".join(f"{k.get('description', '')} {money(float(k.get('linked_price', 0)))}" for k in kids), 13), pad=14, radius=18))
+    bigger = m.link_candidates(e["id"])[1]
+    if bigger:
+        def pick(ev):
+            def into(big):
+                def f(e2):
+                    x.close()
+                    if attempt(x, lambda: m.link_entry(e["id"], big["id"]), f"Counted inside {big.get('description', '')}"):
+                        x.refresh()
+                return f
+            x.close()
+            x.sheet([title("Part of which purchase?", "Its price then comes back to your balance."), ft.Column(spacing=0, controls=[
+                ft.Container(on_click=into(b), padding=ft.Padding(0, 10, 0, 10), content=ft.Row(alignment=ft.MainAxisAlignment.SPACE_BETWEEN, controls=[
+                    ft.Column(expand=True, spacing=0, controls=[txt(b.get("description", ""), 15, weight=W.W_600), muted(when(b.get("date")), 12)]),
+                    txt(money(float(b.get("price", 0))), 15, weight=W.W_600)])) for b in bigger[:12]])])
+        out.append(outline_btn("Part of a bigger purchase", pick, ft.Icons.LINK))
+    return out
+
+
+def day_chips(x, stt, rebuild):
+    """Today, yesterday or any day from the picker, for when the money was spent."""
+    td = date.today()
+    picked = stt["on"] not in (td, td - timedelta(days=1))
+
+    def got(e2):
+        if e2.control.value:
+            stt["on"] = e2.control.value.date()
+            rebuild()
+
+    def pick(ev):
+        x.page.show_dialog(ft.DatePicker(value=datetime.combine(stt["on"], time(12)), on_change=got))
+    return [chip("Today", stt["on"] == td, lambda ev: (stt.update(on=td), rebuild())),
+            chip("Yesterday", stt["on"] == td - timedelta(days=1), lambda ev: (stt.update(on=td - timedelta(days=1)), rebuild())),
+            chip(when(stt["on"]) if picked else "Pick a day", picked, pick)]
 
 
 def add(x, kind=0, day=None):
     m = x.m
     day = day or date.today()
-    stt = dict(kind=kind, want=False, cat="Food", back=0, comment=False, due=day if kind == 1 else None, project=m.default_project_id(), folder="")
-    price = ft.TextField(value="", hint_text="0.00", text_align=ft.TextAlign.CENTER, border=ft.InputBorder.NONE, text_size=44, keyboard_type=ft.KeyboardType.NUMBER, autofocus=True,
+    spent_on = parse(m.default_entry_date()) or date.today()  # an old period's own days
+    stt = dict(kind=kind, want=False, cat="Food", on=spent_on, comment=False, due=day if kind == 1 else None, project=m.default_project_id(), folder="",
+               cur=fx.iso_code(m.currency))
+    threading.Thread(target=m.prefetch_rates, daemon=True).start()  # a foreign price converts without waiting
+    price = ft.TextField(value="", hint_text="0.00", text_align=ft.TextAlign.CENTER, border=ft.NoInputBorder(), text_size=44, keyboard_type=ft.KeyboardType.NUMBER, autofocus=True,
                          color=C["ink"], content_padding=0, width=190, text_style=ft.TextStyle(weight=W.W_800, color=C["ink"]), hint_style=ft.TextStyle(color=C["line"]))
     desc, note, task_title = field("What was it?"), field("Comment"), field("What needs doing?", autofocus=True)
     after = txt("", 13, C["muted"], text_align=ft.TextAlign.CENTER)
@@ -119,10 +177,12 @@ def add(x, kind=0, day=None):
 
     def refresh(e=None):
         if stt["kind"] == 0:
+            foreign = stt["cur"] != fx.iso_code(m.currency)
             rest = left_now() - num(price)
-            after.value = f"{money(rest)} left today after this" if m.compute_summary()["effective_income"] > 0 else ""
+            after.value = ("Converted when you add it" if foreign else f"{money(rest)} left today after this") if m.compute_summary()["effective_income"] > 0 else ""
             after.color = C["muted"] if rest >= 0 else C["orange"]
-            btn.content.value, btn.opacity = (f"Add {money(num(price))}" if num(price) else "Add"), 1 if num(price) else 0.45
+            shown = f"{num(price):g} {stt['cur']}" if foreign else money(num(price))
+            btn.content.value, btn.opacity = (f"Add {shown}" if num(price) else "Add"), 1 if num(price) else 0.45
         else:
             btn.content.value, btn.opacity = "Add task", 1 if (task_title.value or "").strip() else 0.45
         if mounted(inner):
@@ -140,18 +200,30 @@ def add(x, kind=0, day=None):
             build()
         return f
 
-    def commit(ev):
+    async def commit(ev):
         if stt["kind"] == 0:
             a = num(price)
-            if not a:
+            if a <= 0:
                 return
             data = dict(description=desc.value or stt["cat"], price=a, category=stt["cat"], necessity="Unnecessary" if stt["want"] else "Essential",
-                        date=iso(date.today() - timedelta(days=stt["back"])), comment=note.value or "")
+                        date=iso(stt["on"]), comment=note.value or "")
             if stt["project"] is not None:
                 data["project"] = stt["project"]
-            if attempt(x, lambda: m.add_entry(data), f"Added {money(a)}"):
-                x.close()
-                x.refresh()
+            if stt["cur"] != fx.iso_code(m.currency):
+                converted = await data_ui.convert_foreign(x.page, m, x.t, x.toast, a, stt["cur"])
+                if converted is None:
+                    return
+                data.update(converted)
+            x.close()
+
+            def go():
+                if attempt(x, lambda: m.add_entry(data), f"Added {money(data['price'])}"):
+                    x.refresh()
+            import dn_money  # it imports this module
+            if stt["want"] and m.mindful_check and not m.view_mode:
+                dn_money.mindful_sheet(x, data, go)
+            else:
+                dn_money.budget_check(x, data["description"], data["price"], go)
         else:
             t = (task_title.value or "").strip()
             if not t:
@@ -162,6 +234,16 @@ def add(x, kind=0, day=None):
                 x.refresh()
 
     btn.on_click = commit
+
+    def pick_currency(ev):
+        def choose(code):
+            def f(e):
+                stt["cur"] = code
+                x.page.pop_dialog()
+                build()
+            return f
+        x.page.show_dialog(ft.AlertDialog(title=txt("Paid in", 18, weight=W.W_700), bgcolor=C["card"], content=ft.Container(width=320, content=ft.Row(
+            wrap=True, spacing=8, run_spacing=8, controls=[chip(c, c == stt["cur"], choose(c)) for c in fx.ENTRY_CURRENCIES]))))
 
     def build():
         if stt["kind"] == 0:
@@ -175,13 +257,16 @@ def add(x, kind=0, day=None):
                 ft.Row(scroll=ft.ScrollMode.AUTO, spacing=8, controls=[chip(f"{p.get('description', '')} · {money(float(p.get('price', 0)))}", tap=fill(p)) for p in m.presets]),
                 card(ft.Column(spacing=0, horizontal_alignment=ft.CrossAxisAlignment.CENTER, controls=[
                     muted("Price", 14), ft.Row(alignment=ft.MainAxisAlignment.CENTER, spacing=6, controls=[
-                        price, ft.Container(bgcolor=C["track"], border_radius=12, padding=ft.Padding(10, 6, 10, 6), content=txt(m.currency, 14, weight=W.W_700))]), after]), pad=14, radius=24),
+                        price, ft.Container(bgcolor=C["track"], border_radius=12, padding=ft.Padding(10, 6, 10, 6), on_click=pick_currency,
+                                            content=ft.Row(spacing=2, tight=True, controls=[txt(m.currency if stt["cur"] == fx.iso_code(m.currency) else stt["cur"], 14, weight=W.W_700),
+                                                                                            ft.Icon(ft.Icons.ARROW_DROP_DOWN, size=18, color=C["muted"])]))]),
+                    after]), pad=14, radius=24),
                 desc,
                 ft.Row(scroll=ft.ScrollMode.AUTO, spacing=8, controls=[chip(c, stt["cat"] == c, lambda ev, c=c: (stt.update(cat=c), build())) for c in CATEGORIES]),
                 ft.Row(wrap=True, spacing=8, run_spacing=8, controls=[
                     ft.Container(border_radius=22, border=ft.Border.all(1.3, C["line"]), clip_behavior=ft.ClipBehavior.HARD_EDGE,
                                  content=ft.Row(spacing=0, controls=[half("Need", not stt["want"]), half("Want", stt["want"])])),
-                    chip("Today" if stt["back"] == 0 else "Yesterday", True, lambda ev: (stt.update(back=1 - stt["back"]), build())),
+                    *day_chips(x, stt, build),
                     chip("+ Comment" if not stt["comment"] else "Comment", stt["comment"], lambda ev: (stt.update(comment=not stt["comment"]), build()))]),
                 project_row(m, stt, build), note if stt["comment"] else ft.Container(), btn]
         else:
@@ -217,6 +302,7 @@ def task(x, t=None, day=None, title_=""):
     m = x.m
     new = t is None
     stt = dict(due=parse(t.get("due_date")) if t else day, start=parse(t.get("start_date")) if t else None, time=(t or {}).get("notify_time", ""),
+               ndate=parse((t or {}).get("notify_date")),
                subs=[dict(s_) for s_ in (t or {}).get("subtasks", [])], folder=(t or {}).get("folder", ""))
     pay = field("Payment (optional, spent when done or due)", f"{float(t.get('amount') or 0):g}" if t and float(t.get("amount") or 0) else "", keyboard_type=ft.KeyboardType.NUMBER)
     name = field("What needs doing?", t["title"] if t else title_, autofocus=new)
@@ -274,8 +360,9 @@ def task(x, t=None, day=None, title_=""):
             muted("Start date (optional)", 13, weight=W.W_600),
             ft.Row(scroll=ft.ScrollMode.AUTO, spacing=8, controls=[chip("No start date", stt["start"] is None, lambda ev: (stt.update(start=None), build())),
                                                                    chip("Starts " + when(stt["start"]) if stt["start"] else "Pick a start date", stt["start"] is not None, pick_date("start"))]),
-            ft.Row(spacing=8, controls=[chip(f"Reminder {stt['time']}" if stt["time"] else "+ Reminder", bool(stt["time"]), pick_time)] + (
-                [chip("Clear reminder", False, lambda ev: (stt.update(time=""), build()))] if stt["time"] else [])),
+            ft.Row(wrap=True, spacing=8, run_spacing=8, controls=[chip(f"Reminder {stt['time']}" if stt["time"] else "+ Reminder", bool(stt["time"]), pick_time)] + (
+                [chip("on " + when(stt["ndate"] or stt["due"] or date.today()), True, pick_date("ndate")),
+                 chip("Clear reminder", False, lambda ev: (stt.update(time="", ndate=None), build()))] if stt["time"] else [])),
             muted("Steps", 13, weight=W.W_600), *steps, ft.Row(spacing=8, controls=[ft.Container(expand=True, content=sub_in), ft.IconButton(ft.Icons.ADD_CIRCLE, icon_color=C["green"], on_click=add_sub)])]
         if mounted(holder):
             holder.update()
@@ -286,7 +373,7 @@ def task(x, t=None, day=None, title_=""):
         data = dict(title=name.value.strip(), note=note.value or "", due_date=iso(stt["due"]) if stt["due"] else "", start_date=iso(stt["start"]) if stt["start"] else "",
                     subtasks=stt["subs"], amount=num(pay), folder=stt["folder"])
         if stt["time"]:
-            data["notify_date"], data["notify_time"] = iso(stt["due"] or date.today()), stt["time"]
+            data["notify_date"], data["notify_time"] = iso(stt["ndate"] or stt["due"] or date.today()), stt["time"]
         elif t is not None:
             data["notify_date"], data["notify_time"] = "", ""
         if attempt(x, (lambda: m.add_todo(data)) if new else (lambda: m.update_todo(t["id"], data)), "Task added" if new else "Task saved"):
@@ -299,8 +386,10 @@ def task(x, t=None, day=None, title_=""):
 
     build()
     ctrls = [title("New task" if new else "Task", (f"{money(float(t['amount']))} payment" if t and float(t.get("amount") or 0) else None)), name, note, holder, primary("Add task" if new else "Save", save)]
+    if not new and not t.get("done") and m.is_todo_overdue(t):
+        ctrls.append(outline_btn("Move to today", lambda ev: (attempt(x, lambda: m.move_todo_to_today(t["id"]), "Moved to today"), x.close(), x.refresh()), ft.Icons.TODAY))
     if not new:
-        ctrls += [outline_btn("Mark done" if not t.get("done") else "Mark open", lambda ev: (attempt(x, lambda: m.toggle_todo(t["id"])), x.close(), x.refresh())),
+        ctrls += [outline_btn("Mark done" if not t.get("done") else "Mark open", lambda ev: (x.close(), x.toggle_task(t["id"]))),
                   link("Delete", lambda ev: (x.close(), confirm(x, f"Delete {t['title']}?", "Delete", gone)))]
     x.sheet(ctrls)
 
@@ -360,29 +449,6 @@ def food(x, meal="snack"):
     found()
     x.sheet([title("Add food"), meals, q, results, two(grams, primary("Add", add_found)),
              ft.Container(on_click=lambda ev: (setattr(quick, "visible", not quick.visible), quick.update()), padding=6, content=txt("Quick add by calories", 14, C["green"], W.W_700)), quick])
-
-
-def meal(x, day, e):
-    n = x.n
-
-    def gone(ev):
-        if attempt(x, lambda: n.delete_entry(day, e["id"]), "Removed"):
-            x.close()
-            x.refresh()
-
-    x.sheet([title(e.get("name", ""), f"{e.get('meal', '').capitalize()} · {round(e.get('kcal', 0))} kcal · {round(e.get('grams') or 0)} g"), link("Remove", gone)])
-
-
-def weight(x):
-    n = x.n
-    w = field("Weight, kg", f"{n.latest_weight() or ''}", keyboard_type=ft.KeyboardType.NUMBER, autofocus=True)
-
-    def save(ev):
-        if num(w) and attempt(x, lambda: n.set_weight(iso(date.today()), num(w)), "Weight saved"):
-            x.close()
-            x.refresh()
-
-    x.sheet([title("Log weight"), w, primary("Save", save)])
 
 
 # ------------------------------------------------------------------------------------------------ savings and wishes

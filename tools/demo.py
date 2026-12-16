@@ -2,6 +2,7 @@
 
     python tools/demo.py            PC app
     python tools/demo.py mobile     Android layout in a narrow window
+    python tools/demo.py new        Daylo New (branch daylo-new) on the same kind of sample data, to compare
     add "calendar" to open the to-do calendar straight away
     add "periods" for separate sample data whose current period starts on the 5th of this month
     add "payday" for sample data whose payday is today: a new period starts as the demo opens
@@ -27,11 +28,12 @@ import budget_data_manager as bdm  # noqa: E402
 from nutrition_data import Nutrition  # noqa: E402
 import updater  # noqa: E402
 
-mobile = "mobile" in sys.argv[1:]
+new_design = "new" in sys.argv[1:]
+mobile = "mobile" in sys.argv[1:] or new_design
 open_calendar = "calendar" in sys.argv[1:]
 periods = "periods" in sys.argv[1:]
 payday = "payday" in sys.argv[1:]
-data = os.path.join(tempfile.gettempdir(), "budget-demo4-" + ("mobile" if mobile else "pc")
+data = os.path.join(tempfile.gettempdir(), "budget-demo4-" + ("new" if new_design else "mobile" if mobile else "pc")
                     + ("-periods" if periods else "") + ("-payday" if payday else ""))
 if payday:
     shutil.rmtree(data, ignore_errors=True)
@@ -225,7 +227,17 @@ del _m
 
 bdm.date = date  # back to the real date before the app starts
 
-if mobile:
+if new_design:
+    sys.path.insert(0, os.path.join(REPO, "daylo_new"))
+    import dn_main
+    dn_main.isolate(data)
+
+    class ui:  # noqa: N801 - stands in for the app module below
+        @staticmethod
+        def main(page):
+            import dn_app
+            dn_app.run(page, data)
+elif mobile:
     import flet_app as ui
 else:
     import budget_desktop_ui as ui

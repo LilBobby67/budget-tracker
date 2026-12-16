@@ -47,11 +47,8 @@ def flutter():
 project, args = os.path.dirname(os.path.dirname(os.path.abspath(__file__))), sys.argv[1:]
 editors = [h for h, title, _ in windows() if "Visual Studio Code" in title]
 before = flutter()
-own = args in (["sandbox"], ["new"])  # these start their own app, not tools/demo.py
-if args == ["new"]:  # Daylo New on throw-away data of its own (set DAYLO_NEW_DATA to use a folder of your choice)
-    import tempfile
-    os.environ.setdefault("DAYLO_NEW_DATA", os.path.join(tempfile.gettempdir(), "daylo-new-demo"))
-script = {"sandbox": os.path.join(project, "redesign_sandbox", "phone_app.py"), "new": os.path.join(project, "daylo_new", "dn_main.py")}.get(args[0] if args else "", os.path.join(project, "tools", "demo.py"))
+own = args == ["sandbox"]  # starts its own app, not tools/demo.py ("new" is Daylo New on tools/demo.py's sample data)
+script = {"sandbox": os.path.join(project, "redesign_sandbox", "phone_app.py")}.get(args[0] if args else "", os.path.join(project, "tools", "demo.py"))
 demo = subprocess.Popen([sys.executable, script, *([] if own else args)], cwd=project)
 for _ in range(120):
     time.sleep(0.5)

@@ -11,7 +11,7 @@ Branch `daylo-new`. Not part of `main`; nothing here ships with a normal `v*` re
 
 ## Run it
     python daylo_new/dn_main.py                 # your own DayloNewData folder
-    python tools/demo_here.py new               # throw-away sample data, window on the VS Code monitor
+    python tools/demo_here.py new               # the main demo's sample data (compare with `demo_here.py mobile`), window on the VS Code monitor
     python tools/demo_here.py sandbox           # the fake-data sandbox
 
 `DAYLO_NEW_START` jumps to a screen for trying it: `money:Stats`, `tasks:Calendar`, `food`, `settings`, `add`, or a page name from `dn_screens.PAGES`.
@@ -29,10 +29,34 @@ Branch `daylo-new`. Not part of `main`; nothing here ships with a normal `v*` re
   That round trip is **not tested in a real window**.
 
 ## State
-- English only. No sync. Reminders, inbox bell, adjustments and languages are only in the classic app.
-- Tested headless (every form and page against a temp folder) and the EXE starts. Not tested: real mouse clicks, the classic round trip, the Android build.
+- **Parked (December 2026).** The owner decided not to switch to this design; it serves as inspiration for the main app
+  (main's calm colour themes in v2.20.x came from it). Keep it on this branch: never merge it into `main`, never tag or publish it.
+  It is merged with `main` up to v2.19.0 only; `main` has moved on since.
+- No sync (on purpose: its own data folder must never merge into the real account). Updates come from `new-v*` prereleases only.
+- Tested headless (`test_daylo_new.py`: every screen, page and form, the back button). Not tested: real clicks, the classic round trip, the Android build.
 - `storage.py` got one line: the lock file's folder is created if missing (this was an "[Errno 2] ... .budget.lock" crash on a fresh data folder). It is safe for the main app too.
 - Build (not needed yet): `tools/build_daylo_new_exe.ps1` and `.github/workflows/daylo-new.yml` (runs on `new-v*` tags or by hand, publishes a prerelease; never touches `v*`).
+
+## Parity with the main app (goal: everything the main app does, so the two designs can be compared)
+Shared screens reused in the new colours (`dn_theme.classic_palette`): the whole Food section (Today, Library, Progress, Body),
+food settings, reminders settings, backups and restore, exchange rates, the bell; phone reminders, the daily backup and damaged-file
+rescue (`data_ui.attach`). They follow the main app's layout; a redraw in the new style can come later.
+
+Done natively: daily budget, spending list and search, entry edit, bills (mark paid, recurring bills with months and groups,
+group rename and delete), wishlist (48 h wait, buy or skip, "I resisted", resisted list), savings (deposit, withdraw, goal, planned
+purchases, monthly figures and chart, growth forecast, delete an entry), stats (month insights, balance through the period,
+7 days, categories), yearly statistics, projects, category limits, presets, periods (choose any, old ones read-only, unlock,
+save or cancel via `past_edit_ui`), payday and early payday, salary question after a new period (`salary_check`), work hours and
+want limit, "your numbers" sheet (tap the spending figure), extra income list (add, edit, delete), expenses on any day, in a
+foreign currency (`data_ui.convert_foreign`), mindful pause before a want, the over-today's-budget warning, a purchase inside a
+bigger one (links), task list and calendar (folders, steps, start/end dates, reminder time and day, payment with spent/refund
+notes, move overdue to today), users with colours, CSV export, appearance (light/dark, accent, size), onboarding, the Android
+back button (Escape on PC). `python tools/demo_here.py new` shows it on the same sample data as the main demo.
+
+Still missing:
+- [ ] Languages: Daylo New's own screens are English only (the shared ones follow the language setting); no language picker.
+- [ ] Sync: off on purpose, see above.
+- [ ] Food is the main app's layout in the new colours, not redrawn.
 
 ## Flet notes learned
 Flet 1.1.4. A `Container` without a fill only hit-tests on its children (give day cells a `bgcolor`). `Control.page` raises when the control is not mounted

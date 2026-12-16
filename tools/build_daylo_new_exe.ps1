@@ -16,7 +16,7 @@ New-Item -ItemType Directory -Force $staging | Out-Null
 $shared = "budget_data_manager","translations","app_version","updater","update_ui","charts","win32_titlebar","fx","budget_desktop_ui","flet_app","storage","data_ui","ed25519","ui_kit","purchases_ui","projects_ui","past_edit_ui","category_ui","reminders","inbox_ui","calendar_spans","salary_check","nutrition_data","nutrition_foods","nutrition_ui","sync_merge","sync_crypto","sync_cloud","sync_engine","sync_ui","profiles","users_ui"
 foreach ($f in $shared) { Copy-Item (Join-Path $src "$f.py") $staging }
 # ... and the new screens.
-$new = "dn_main","dn_app","dn_screens","dn_sheets","dn_more","dn_theme"
+$new = "dn_main","dn_app","dn_screens","dn_sheets","dn_more","dn_money","dn_theme"
 foreach ($f in $new) { Copy-Item (Join-Path $src "daylo_new\$f.py") $staging }
 Copy-Item (Join-Path $src "assets") (Join-Path $staging "assets") -Recurse
 

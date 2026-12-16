@@ -5,6 +5,7 @@ from datetime import date, timedelta
 import flet as ft
 
 import dn_theme as theme
+import inbox_ui
 import profiles
 from dn_theme import C, W, bar, card, check, hero, icon_tile, label, list_card, money, money0, muted, outline_btn, pills, \
     primary, row_item, screen_header, segmented, txt
@@ -101,9 +102,12 @@ def today(x):
             on_click=lambda e: x.go(3)))
     head = ft.Row(alignment=ft.MainAxisAlignment.SPACE_BETWEEN, controls=[
         ft.Column(spacing=0, controls=[muted(date.today().strftime("%A, %b %d").replace(" 0", " "), 14), txt("Today", 30, weight=W.W_800)]),
-        ft.Container(width=44, height=44, border_radius=22, bgcolor=C["green"], alignment=ft.Alignment.CENTER, on_click=lambda e: x.go_page("settings"),
-                     content=ft.Icon(ft.Icons.SETTINGS_OUTLINED, size=22, color=C["onaccent"]))])
-    return ft.Column(expand=True, spacing=12, controls=[head, ft.Column(expand=True, scroll=ft.ScrollMode.AUTO, spacing=12, controls=blocks)])
+        ft.Row(spacing=8, controls=[
+            ft.Container(width=44, height=44, border_radius=22, bgcolor=C["card"], border=ft.Border.all(1, C["line"]), alignment=ft.Alignment.CENTER,
+                         content=inbox_ui.bell(x.page, m, x.t, x.cp(), x.actions, color=C["ink"], size=22)),
+            ft.Container(width=44, height=44, border_radius=22, bgcolor=C["green"], alignment=ft.Alignment.CENTER, on_click=lambda e: x.go_page("settings"),
+                         content=ft.Icon(ft.Icons.SETTINGS_OUTLINED, size=22, color=C["onaccent"]))])])
+    return ft.Column(expand=True, spacing=12, controls=[head, ft.Column(expand=True, scroll=ft.ScrollMode.AUTO, spacing=12, horizontal_alignment=ft.CrossAxisAlignment.STRETCH, controls=blocks)])
 
 
 # ------------------------------------------------------------------------------------------------ Money
@@ -113,7 +117,7 @@ TABS = ["Spending", "Bills", "Wishlist", "Savings", "Stats"]
 def money_view(x):
     p = x.prefs
     head = screen_header("Money", right=ft.Container(
-        on_click=lambda e: x.open_classic(), padding=ft.Padding(14, 8, 14, 8), border_radius=20, bgcolor=C["card"], border=ft.Border.all(1, C["line"]),
+        on_click=lambda e: x.period_sheet(), padding=ft.Padding(14, 8, 14, 8), border_radius=20, bgcolor=C["card"], border=ft.Border.all(1, C["line"]),
         content=ft.Row(spacing=6, controls=[ft.Icon(ft.Icons.CALENDAR_MONTH_OUTLINED, size=16, color=C["green"]),
                                             txt(x.m.format_period(compact=True), 13, weight=W.W_600)])))
 
@@ -123,7 +127,7 @@ def money_view(x):
 
     body = {"Spending": spending, "Bills": bills, "Wishlist": wishlist, "Savings": savings, "Stats": stats}[p["money_tab"]](x)
     return ft.Column(expand=True, spacing=12, controls=[head, pills(TABS, p["money_tab"], pick),
-                                                        ft.Column(expand=True, scroll=ft.ScrollMode.AUTO, spacing=12, controls=body)])
+                                                        ft.Column(expand=True, scroll=ft.ScrollMode.AUTO, spacing=12, horizontal_alignment=ft.CrossAxisAlignment.STRETCH, controls=body)])
 
 
 def spending(x):
@@ -131,8 +135,9 @@ def spending(x):
     s = m.compute_summary()
     spent, inc = s["total_spent"], s["effective_income"]
     over = inc > 0 and spent > inc
-    top = hero("Spent this period", money(spent), "Over income" if over else "On track", spent / inc if inc else 0,
-               f"of {money0(inc)} income", f"{money0(inc - spent)} left" if not over else f"{money0(spent - inc)} over", tag_warn=over)
+    top = ft.Container(on_click=lambda e: x.numbers_sheet(), content=hero(
+        "Spent this period", money(spent), "Over income" if over else "On track", spent / inc if inc else 0,
+        f"of {money0(inc)} income · tap for details", f"{money0(inc - spent)} left" if not over else f"{money0(spent - inc)} over", tag_warn=over))
     query = ft.TextField(value=p["query"], hint_text="Search entries", prefix_icon=ft.Icons.SEARCH, border_radius=16, bgcolor=C["card"],
                          border_color=C["line"], color=C["ink"], hint_style=ft.TextStyle(color=C["muted"]), content_padding=ft.Padding(10, 10, 10, 10),
                          on_change=lambda e: (p.update(query=e.control.value), x.refresh_list()))
@@ -142,11 +147,15 @@ def spending(x):
         x.refresh()
 
     x.list_box = ft.Column(spacing=12, controls=entries(x))
-    lock = [ft.Container(padding=10, border_radius=14, bgcolor=C["warnbg"], content=txt("You are looking at an old period. Open the classic app to edit it.", 12, C["orange"]))] if m.view_mode else []
-    return [top, ft.Row(spacing=10, controls=[
+    import dn_money  # it imports this module
+    lock = dn_money.old_period_banner(x)
+    extra = [row_item(ft.Icons.PAYMENTS_OUTLINED, "green", i.get("tag") or "Extra income", " · ".join(b for b in (when(i.get("date")), i.get("comment", "")) if b),
+                      money(float(i.get("amount", 0)), True), on_tap=lambda e, i=i: x.income_sheet(i), right_color=C["green"]) for i in m.extra_incomes]
+    extra_box = [label("Extra income", "Add", lambda e: x.income_sheet()), list_card(extra)] if extra else []
+    return [*lock, top, ft.Row(spacing=10, controls=[
         card(ft.Column(spacing=2, controls=[muted("Needs"), txt(money(s["needs_spent"]), 18, weight=W.W_700)]), pad=14, radius=20, expand=True),
         card(ft.Column(spacing=2, controls=[muted("Wants"), txt(money(s["wants_spent"]), 18, weight=W.W_700)]), pad=14, radius=20, expand=True)]),
-        *lock, query, pills(["All", "Need", "Want"], p["filter"], pick), x.list_box]
+        *extra_box, query, pills(["All", "Need", "Want"], p["filter"], pick), x.list_box]
 
 
 def visible_entries(x):
@@ -212,6 +221,7 @@ def bills(x):
 
 
 def wishlist(x):
+    import dn_money  # it imports this module
     m = x.m
     saved = sum(float(r.get("price", 0)) for r in m.resisted)
 
@@ -227,11 +237,14 @@ def wishlist(x):
     return [card(ft.Column(spacing=6, controls=[
         ft.Row(alignment=ft.MainAxisAlignment.SPACE_BETWEEN, controls=[muted("Kept in your pocket by waiting"), txt(f"{len(m.resisted)} skipped", 12, C["green"], W.W_700)]),
         txt(money(saved), 38, C["green"], W.W_800), muted("Things you wanted, waited on, and decided against.", 12)]), pad=20, radius=26),
-        outline_btn("I want something: pause first", lambda e: x.wish_add_sheet(), ft.Icons.SHIELD_OUTLINED),
-        label("Waiting", f"{len(m.wishlist)} items"), list_card([line(w) for w in m.wishlist]) if m.wishlist else muted("Nothing waiting.")]
+        ft.Row(spacing=10, controls=[ft.Container(expand=True, content=outline_btn("Pause first", lambda e: x.wish_add_sheet(), ft.Icons.HOURGLASS_EMPTY)),
+                                     ft.Container(expand=True, content=outline_btn("I resisted", lambda e: x.resist_sheet(), ft.Icons.SHIELD_OUTLINED))]),
+        label("Waiting", f"{len(m.wishlist)} items"), list_card([line(w) for w in m.wishlist]) if m.wishlist else muted("Nothing waiting."),
+        *dn_money.resisted_list(x)]
 
 
 def savings(x):
+    import dn_money  # it imports this module
     m = x.m
     bal = m.get_savings_balance()
     goal = float(getattr(m, "savings_goal", 0) or 0)
@@ -239,13 +252,15 @@ def savings(x):
                f"Goal: {money0(goal)}" if goal else "No goal set", f"{round(bal / goal * 100)}%" if goal else "")
     log = [row_item(ft.Icons.SAVINGS_OUTLINED, "green" if e.get("type") == "deposit" else "orange",
                     "Deposit" if e.get("type") == "deposit" else "Withdrawal", (str(e.get("note") or "") or when(e.get("date"))),
-                    money(float(e.get("amount", 0)) * (1 if e.get("type") == "deposit" else -1), True))
+                    money(float(e.get("amount", 0)) * (1 if e.get("type") == "deposit" else -1), True), on_tap=lambda ev, e=e: x.saving_sheet(e))
            for e in sorted(m.savings_entries, key=lambda e: str(e.get("date", "")), reverse=True)[:12]]
     return [top, ft.Row(spacing=10, controls=[
         ft.Container(expand=True, content=outline_btn("Deposit", lambda e: x.savings_sheet("deposit"), ft.Icons.ADD)),
         ft.Container(expand=True, content=outline_btn("Withdraw", lambda e: x.savings_sheet("withdraw"), ft.Icons.REMOVE))]),
+        *dn_money.savings_figures(x),
         label("History"), list_card(log) if log else muted("No savings yet."),
-        outline_btn("Goal and planned purchases", lambda e: x.go_page("purchases"), ft.Icons.FLAG_OUTLINED)]
+        outline_btn("Goal and planned purchases", lambda e: x.go_page("purchases"), ft.Icons.FLAG_OUTLINED),
+        *dn_money.savings_forecast(x)]
 
 
 def stats(x):
@@ -267,7 +282,8 @@ def stats(x):
     split = ft.Row(spacing=2, controls=[
         ft.Container(expand=max(1, round(needs)), height=14, bgcolor=C["green"], border_radius=ft.BorderRadius.only(top_left=8, bottom_left=8)),
         ft.Container(expand=max(1, round(wants)), height=14, bgcolor=C["amber"], border_radius=ft.BorderRadius.only(top_right=8, bottom_right=8))])
-    return [card(ft.Column(spacing=10, controls=[txt("Last 7 days", 16, weight=W.W_700), bars])),
+    import dn_money  # it imports this module
+    return [*dn_money.insights(x), *dn_money.balance_card(x), card(ft.Column(spacing=10, controls=[txt("Last 7 days", 16, weight=W.W_700), bars])),
             card(ft.Column(spacing=12, controls=[txt("Where it goes", 16, weight=W.W_700), *(rows or [muted("No spending yet.")])])),
             card(ft.Column(spacing=10, controls=[txt("Needs and wants", 16, weight=W.W_700), split, ft.Row(alignment=ft.MainAxisAlignment.SPACE_BETWEEN, controls=[
                 txt(f"Needs {money(needs)}", 13, C["green"], W.W_600), txt(f"Wants {money(wants)}", 13, C["amber"], W.W_600)])])),
@@ -284,7 +300,6 @@ def span(t):
 
 
 def task_row(x, t):
-    m = x.m
     done = bool(t.get("done"))
     a, b = span(t)
     if done:
@@ -302,8 +317,7 @@ def task_row(x, t):
         sub = [txt(note, 12, C["orange"] if (late or paying) else C["muted"], W.W_500 if (late or paying) else None)] if note else []
 
     def flip(e):
-        m.toggle_todo(t["id"])
-        x.refresh()
+        x.toggle_task(t["id"])
 
     return ft.Container(padding=ft.Padding(0, 8, 0, 8), on_click=lambda e: x.task_sheet(t), content=ft.Row(spacing=14, controls=[
         check(done, flip), ft.Column(expand=True, spacing=1, controls=[title, *sub])]))
@@ -319,7 +333,7 @@ def tasks_view(x):
     open_, _ = x.m.todo_sections()
     body = list_view(x) if p["tasks_tab"] == "List" else calendar_view(x)
     return ft.Column(expand=True, spacing=12, controls=[screen_header("Tasks", f"{len(open_)} open"), segmented(["List", "Calendar"], p["tasks_tab"], pick),
-                                                        ft.Column(expand=True, scroll=ft.ScrollMode.AUTO, spacing=12, controls=body)])
+                                                        ft.Column(expand=True, scroll=ft.ScrollMode.AUTO, spacing=12, horizontal_alignment=ft.CrossAxisAlignment.STRETCH, controls=body)])
 
 
 def list_view(x):
@@ -465,80 +479,28 @@ def calendar_view(x):
 
 
 # ------------------------------------------------------------------------------------------------ Food
+FOOD_TABS = {"Today": "today", "Library": "library", "Progress": "progress", "Body": "body"}
+
+
 def food_view(x):
+    """The main app's own Food screens (every feature: meals, batches, recipes, body, wellbeing), in the new colours."""
     n = x.n
     p = x.prefs
     if not n.enabled:
         return ft.Column(expand=True, spacing=12, controls=[screen_header("Food", "Switched off"), card(ft.Column(spacing=10, controls=[
             txt("Log what you eat", 18, weight=W.W_700), muted("Calories, protein, water, recipes and weight, if you want them."),
             primary("Turn on the Food section", lambda e: (n.set_enabled(True), x.refresh()))]))])
+    if p["food_tab"] not in FOOD_TABS:
+        p["food_tab"] = "Today"
 
     def pick(v):
         p["food_tab"] = v
         x.refresh()
 
-    body = food_today(x) if p["food_tab"] == "Today" else food_more(x)
-    return ft.Column(expand=True, spacing=12, controls=[screen_header("Food", when(date.today())), segmented(["Today", "More"], p["food_tab"], pick),
-                                                        ft.Column(expand=True, scroll=ft.ScrollMode.AUTO, spacing=12, controls=body)])
-
-
-def food_today(x):
-    n = x.n
-    day = iso(date.today())
-    tot = n.totals(day)
-    kcal, goal = round(tot["kcal"]), int(n.data["targets"].get("kcal") or 0)
-    pgoal = int(n.data["targets"].get("protein") or 0)
-    ring = ft.Stack(width=120, height=120, controls=[
-        ft.ProgressRing(value=min(1, kcal / goal) if goal else 0, width=120, height=120, stroke_width=11, color=C["green"] if not goal or kcal <= goal else C["orange"], bgcolor=C["track"]),
-        ft.Container(width=120, height=120, alignment=ft.Alignment.CENTER, content=ft.Column(spacing=0, alignment=ft.MainAxisAlignment.CENTER, horizontal_alignment=ft.CrossAxisAlignment.CENTER,
-                                                                                                 controls=[txt(f"{kcal:,}", 24, weight=W.W_800), muted(f"of {goal:,}" if goal else "kcal", 12)]))])
-
-    def macro(name, val, g, colr):
-        return ft.Column(expand=True, spacing=4, controls=[ft.Row(alignment=ft.MainAxisAlignment.SPACE_BETWEEN, controls=[muted(name, 12), txt(f"{round(val)}" + (f"/{g}" if g else ""), 12, weight=W.W_600)]),
-                                                           bar(val / g if g else 0, colr, 7)])
-
-    top = card(ft.Row(spacing=18, controls=[ring, ft.Column(expand=True, spacing=14, controls=[macro("Protein g", tot["protein"], pgoal, C["blue"]),
-                                                                                          macro("Carbs g", tot["carbs"], int(n.data["targets"].get("carbs") or 0), C["amber"])])]), pad=18, radius=26)
-    blocks = [top, outline_btn("Add food", lambda e: x.food_sheet("snack"), ft.Icons.ADD)]
-    for meal in MEALS:
-        items = [e for e in n.entries(day) if e.get("meal") == meal]
-        blocks.append(label(meal.capitalize(), f"{round(sum(e.get('kcal', 0) for e in items))} kcal · Add" if items else "Add", lambda ev, meal=meal: x.food_sheet(meal)))
-        if items:
-            blocks.append(list_card([row_item(ft.Icons.RESTAURANT, "green", e.get("name", ""), f"{round(e.get('grams') or 0)} g · {round(e.get('protein', 0))} g protein",
-                                              f"{round(e.get('kcal', 0))} kcal", on_tap=lambda ev, e=e: x.meal_sheet(day, e)) for e in items]))
-    ml = n.water(day)
-    wgoal = int(n.data["targets"].get("water") or 2000)
-    blocks.append(card(ft.Row(alignment=ft.MainAxisAlignment.SPACE_BETWEEN, controls=[
-        ft.Column(spacing=2, controls=[txt("Water", 16, weight=W.W_700), muted(f"{ml} of {wgoal} ml", 13)]),
-        ft.Row(spacing=8, controls=[ft.IconButton(ft.Icons.REMOVE_CIRCLE_OUTLINE, icon_color=C["muted"], on_click=lambda e: _water(x, day, -250)),
-                                    ft.IconButton(ft.Icons.ADD_CIRCLE, icon_color=C["blue"], icon_size=32, on_click=lambda e: _water(x, day, 250))])])))
-    cur = (n.mood(day) or {}).get("score")
-    blocks.append(card(ft.Column(spacing=10, controls=[txt("How did you feel today?", 16, weight=W.W_700), ft.Row(alignment=ft.MainAxisAlignment.SPACE_BETWEEN, controls=[
-        ft.Container(on_click=lambda e, i=i: (n.set_mood(day, i + 1), x.snack("Noted. Thanks for checking in"), x.refresh()), width=52, height=52, border_radius=26,
-                     alignment=ft.Alignment.CENTER, bgcolor=C["soft"] if cur == i + 1 else None, border=ft.Border.all(1.5, C["green"] if cur == i + 1 else C["line"]),
-                     content=txt(mm, 24)) for i, mm in enumerate(MOODS)])])))
-    return blocks
-
-
-def _water(x, day, ml):
-    x.n.add_water(day, ml)
-    x.refresh()
-
-
-def food_week_card(x):
-    import dn_more  # it imports this module, so only when needed
-    return dn_more.food_week(x)
-
-
-def food_more(x):
-    n = x.n
-    w = n.latest_weight()
-    return [card(ft.Column(spacing=6, controls=[muted("Weight"), txt(f"{w:.1f} kg" if w else "Not logged yet", 34, weight=W.W_800),
-                                                 outline_btn("Log weight", lambda e: x.weight_sheet(), ft.Icons.MONITOR_WEIGHT_OUTLINED)]), pad=20, radius=26),
-            food_week_card(x),
-            outline_btn("Daily targets", lambda e: x.targets_sheet(), ft.Icons.TRACK_CHANGES),
-            outline_btn("Recipes", lambda e: x.go_page("recipes"), ft.Icons.MENU_BOOK_OUTLINED),
-            outline_btn("My foods", lambda e: x.go_page("foods"), ft.Icons.RESTAURANT)]
+    import nutrition_ui  # the shared Food screens; only when Food is on
+    body = nutrition_ui.build_food_view(x.page, x.m, n, FOOD_TABS[p["food_tab"]], p=x.cp(), t=x.t, on_changed=x.refresh, mobile=True)
+    return ft.Column(expand=True, spacing=12, controls=[screen_header("Food"), segmented(list(FOOD_TABS), p["food_tab"], pick),
+                                                        ft.Container(expand=True, content=body)])
 
 
 # ------------------------------------------------------------------------------------------------ pages
@@ -548,7 +510,7 @@ def back_header(x, title):
 
 
 def scroll_page(x, title, controls):
-    return ft.Column(expand=True, spacing=12, controls=[back_header(x, title), ft.Column(expand=True, scroll=ft.ScrollMode.AUTO, spacing=12, controls=controls)])
+    return ft.Column(expand=True, spacing=12, controls=[back_header(x, title), ft.Column(expand=True, scroll=ft.ScrollMode.AUTO, spacing=12, horizontal_alignment=ft.CrossAxisAlignment.STRETCH, controls=controls)])
 
 
 def row(icon, title, sub, tap):
@@ -570,7 +532,9 @@ def settings_page(x):
                    ft.Container(padding=ft.Padding(0, 8, 0, 8), content=ft.Row(spacing=12, controls=[
                        icon_tile(ft.Icons.RESTAURANT, "green"), ft.Column(expand=True, spacing=1, controls=[txt("Food section", 15, weight=W.W_600), muted("Calories, protein, water, weight", 12)]),
                        ft.Switch(value=n.enabled, active_color=C["green"], on_change=food_toggle)])),
-                   row(ft.Icons.BACKUP_OUTLINED, "Save a backup", "Everything in one file, in the data folder", lambda e: x.backup())]),
+                   *([row(ft.Icons.TUNE, "Food settings", "Targets, what is tracked, food reminders", lambda e: x.go_page("food_settings"))] if n.enabled else []),
+                   row(ft.Icons.NOTIFICATIONS_OUTLINED, "Reminders", "Tasks, bills and payday", lambda e: x.go_page("reminders")),
+                   row(ft.Icons.BACKUP_OUTLINED, "Backups and restore", "Save, restore, automatic daily copies", lambda e: x.go_page("backup"))]),
         list_card([row(ft.Icons.PAYMENTS_OUTLINED, "Income and currency", "Salary, payday, extra income, mindful pause", lambda e: x.go_page("budget")),
                    row(ft.Icons.EVENT_REPEAT, "Recurring bills", f"{len(x.m.recurring_bills)} set up", lambda e: x.go_page("bills_manage")),
                    row(ft.Icons.FLAG_OUTLINED, "Planned purchases and goal", "Put money aside for bigger things", lambda e: x.go_page("purchases")),
@@ -578,9 +542,7 @@ def settings_page(x):
                    row(ft.Icons.BOLT, "Quick presets", "One-tap expenses in the + sheet", lambda e: x.go_page("presets"))]),
         list_card([row(ft.Icons.INSIGHTS, "Yearly statistics", "Months, categories, savings rate", lambda e: x.go_page("year")),
                    row(ft.Icons.FOLDER_OUTLINED, "Projects", f"{len(x.m.projects)} projects", lambda e: x.go_page("projects")),
-                   row(ft.Icons.CREATE_NEW_FOLDER_OUTLINED, "Task folders", f"{len(x.m.todo_folders)} folders", lambda e: x.go_page("folders")),
-                   row(ft.Icons.MENU_BOOK_OUTLINED, "Recipes", "Build dishes from ingredients", lambda e: x.go_page("recipes")),
-                   row(ft.Icons.RESTAURANT, "My foods and targets", "Your own foods, daily goals", lambda e: x.go_page("foods"))]),
+                   row(ft.Icons.CREATE_NEW_FOLDER_OUTLINED, "Task folders", f"{len(x.m.todo_folders)} folders", lambda e: x.go_page("folders"))]),
         list_card([row(ft.Icons.GROUP_OUTLINED, "Users", f"{len(profiles.users(x.root))} on this device", lambda e: x.go_page("users")),
                    row(ft.Icons.TABLE_VIEW_OUTLINED, "Export entries (CSV)", "This period, for a spreadsheet", lambda e: x.export_csv())]),
         card(ft.Column(spacing=8, controls=[txt("Anything missing?", 16, weight=W.W_700),
@@ -612,8 +574,15 @@ def appearance_page(x):
 
     sw = [ft.Container(on_click=accent(nm), width=46, height=46, border_radius=23, bgcolor=v[1] if p["dark"] else v[0], border=ft.Border.all(3, C["ink"]) if nm == p["accent"] else None,
                        content=ft.Icon(ft.Icons.CHECK, color="white", size=22) if nm == p["accent"] else None, alignment=ft.Alignment.CENTER) for nm, v in theme.ACCENTS.items()]
+    def size(v):
+        def f(e):
+            x.m.set_ui_scale(v)
+            x.refresh()
+        return f
+    sizes = ft.Row(wrap=True, spacing=8, run_spacing=8, controls=[theme.chip(f"{round(v * 100)}%", abs(x.m.ui_scale - v) < 1e-3, size(v)) for v in (0.85, 0.9, 1.0, 1.1, 1.2, 1.35, 1.5)])
     return scroll_page(x, "Appearance", [card(ft.Column(spacing=12, controls=[txt("Mode", 16, weight=W.W_700), ft.Row(spacing=12, controls=[tile(False, "Light"), tile(True, "Dark")])])),
-                                         card(ft.Column(spacing=12, controls=[txt("Accent colour", 16, weight=W.W_700), ft.Row(spacing=10, wrap=True, controls=sw)]))])
+                                         card(ft.Column(spacing=12, controls=[txt("Accent colour", 16, weight=W.W_700), ft.Row(spacing=10, wrap=True, controls=sw)])),
+                                         card(ft.Column(spacing=12, controls=[txt("Size of text and buttons", 16, weight=W.W_700), sizes]))])
 
 
 def onboarding_page(x):
@@ -637,8 +606,31 @@ def onboarding_page(x):
     return ft.Column(expand=True, spacing=12, controls=[
         ft.Container(height=20), ft.Container(alignment=ft.Alignment.CENTER, content=ft.Image(src="logo_mark.png", width=84, height=84)),
         txt("Welcome to Daylo", 30, weight=W.W_800), muted("A few numbers, so Daylo can work out what you can spend each day.", 15),
-        ft.Column(expand=True, scroll=ft.ScrollMode.AUTO, spacing=12, controls=[sal, day, rem, sav, muted("You can change all of this later.", 12)]), primary("Get started", go),
+        ft.Column(expand=True, scroll=ft.ScrollMode.AUTO, spacing=12, horizontal_alignment=ft.CrossAxisAlignment.STRETCH, controls=[sal, day, rem, sav, muted("You can change all of this later.", 12)]), primary("Get started", go),
         ft.Container(height=8)])
 
 
-PAGES = dict(settings=settings_page, appearance=appearance_page, onboarding=onboarding_page)
+def classic_box(x, control):
+    """A part of the main app's settings, in a card of the new look."""
+    return ft.Row(controls=[card(control, pad=ft.Padding(14, 12, 14, 12), expand=True)])
+
+
+def food_settings_page(x):
+    import nutrition_ui
+    import reminders
+    return scroll_page(x, "Food settings", [classic_box(x, nutrition_ui.build_food_settings(
+        x.n, x.t, x.refresh, x.cp(), page=x.page, lang=x.m.language, on_time=lambda: reminders.sync(x.page, x.m, x.t)))])
+
+
+def reminders_page(x):
+    import reminders
+    return scroll_page(x, "Reminders", [classic_box(x, reminders.build_reminder_section(x.page, x.m, x.t, mobile=True, p=x.cp()))])
+
+
+def backup_page(x):
+    import data_ui
+    return scroll_page(x, "Backups and restore", [classic_box(x, data_ui.build_backup_section(x.page, x.m, x.t, x.reloaded, mobile=True))])
+
+
+PAGES = dict(settings=settings_page, appearance=appearance_page, onboarding=onboarding_page, food_settings=food_settings_page, reminders=reminders_page,
+             backup=backup_page)
