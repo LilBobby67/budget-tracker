@@ -729,18 +729,16 @@ def span_overlay(
                 parts.append(ft.Container(expand=seg.first - column))
             color = span_color(p, seg.task, today, (colors or {}).get(seg.task.get("id"), 0))
             round_left, round_right = 0 if seg.from_before else 5, 0 if seg.goes_on else 5
-            # The outer box rounds and clips; the stripe sits on the inner one (a one-sided border on a rounded
-            # box would square its corners).
+            # An even outline, not a stripe on one side: that drops the rounded corners, and clipping it round is slow.
             parts.append(ft.Container(
                 expand=seg.last - seg.first + 1,
                 height=bar_h,
                 bgcolor=with_alpha(color, 0.32),
+                border=ft.Border.all(1, with_alpha(color, 0.8)),
                 border_radius=ft.BorderRadius(top_left=round_left, top_right=round_right, bottom_left=round_left, bottom_right=round_right),
-                clip_behavior=ft.ClipBehavior.ANTI_ALIAS,
                 margin=ft.Margin(gap, 0, gap, 0),  # the same inset as the day cells, so every bar lines up
                 content=ft.Container(
-                    border=None if seg.from_before else ft.Border.only(left=ft.BorderSide(3, color)),
-                    padding=ft.Padding(7 if seg.from_before else 4, 0, 2, 0),  # text lines up with or without the stripe
+                    padding=ft.Padding(6, 0, 2, 0),
                     alignment=ft.Alignment.CENTER_LEFT,
                     content=ft.Text(
                         str(seg.task.get("title", "")), size=size, weight=ft.FontWeight.W_600, color=p["text"],

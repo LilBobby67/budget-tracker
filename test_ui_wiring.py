@@ -342,12 +342,15 @@ def test_phone_settings_button_closes_settings_again_and_the_panel_leaves_the_ba
     monkeypatch.setattr(ft.BaseControl, "update", lambda self: None)
     page = fake_page()
     flet_app.main(page)
+    # Settings' own slide tasks run to the end before the call returns (not the app's endless background loops)
+    page.run_task = lambda fn, *args: asyncio.run(fn(*args))
     panel = open_phone_settings(page)
     scrim, box = panel.controls
     assert box.top is not None and box.bottom == 0 and box.height is None  # fits the space under the app bar
     assert page.floating_action_button is None  # no + button floating over Settings
+    page.overlay.append(None)  # open_phone_settings returns the top overlay; closing removes the panel
     open_phone_settings(page)  # the same button again
-    assert not page._budget_settings_open and box.offset.y == 1
+    assert not page._budget_settings_open and box.offset.y == 1 and panel not in page.overlay
     assert page.floating_action_button is not None  # and back once Settings is closed
 
 

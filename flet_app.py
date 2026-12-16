@@ -915,14 +915,16 @@ def main(page: ft.Page):
         bg = bgcolor or p["surface"]
         bc = border_color or p["border"]
         if accent_left:
-            # The accent stripe sits inside a rounded box that clips it: a border thicker on one side would
-            # make Flutter drop the rounded corners. The outline takes a touch of the accent too.
+            # Emphasis by an even outline in the accent and a faint tint. Not a stripe on one side: that drops the
+            # rounded corners, and clipping a stripe round made scrolling long lists slower on the phone.
+            bg = blend_hex_colors(bg, accent_left, 0.06)
+            bc = with_alpha(accent_left, 0.75)
             return ft.Container(
-                content=ft.Container(content=content, padding=padding, border=ft.Border.only(left=ft.BorderSide(4, accent_left))),
+                content=content,
                 bgcolor=bg,
-                border=ft.Border.all(1, blend_hex_colors(bc, accent_left, 0.45)),
+                border=ft.Border.all(1.5, bc),
                 border_radius=radius,
-                clip_behavior=ft.ClipBehavior.ANTI_ALIAS,
+                padding=padding,
                 margin=margin,
                 on_click=on_click,
             )
@@ -7550,7 +7552,6 @@ def main(page: ft.Page):
             page.on_keyboard_event = key if on else keys_before
             page._budget_settings_open = on
             page._budget_settings_close = close
-            update_fab()  # the + button: away while Settings is open, back after
 
         def close() -> None:
             if at["closing"]:
@@ -7566,6 +7567,7 @@ def main(page: ft.Page):
                 await asyncio.sleep(SETTINGS_SLIDE_MS / 1000 + 0.05)
                 if layer in page.overlay:
                     page.overlay.remove(layer)
+                    update_fab()  # the + button returns once the panel is gone, not during its slide
                     page.update()
 
             page.run_task(remove)
@@ -7868,6 +7870,12 @@ def main(page: ft.Page):
             if not at["closing"]:
                 box.offset = ft.Offset(0, 0)
                 scrim.opacity = 1
+                page.update()
+            # The + button would float over the panel. It goes once the panel is up: a second animation
+            # during the slide made it stutter.
+            await asyncio.sleep(SETTINGS_SLIDE_MS / 1000 + 0.05)
+            if not at["closing"]:
+                update_fab()
                 page.update()
 
         page.run_task(slide_in)

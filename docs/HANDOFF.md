@@ -1,6 +1,6 @@
 # Continuing work on another PC
 
-State as of 2026-12-16: `main` is the working branch and v2.20.0 is the latest tag (v2.18.1 only makes the data folder
+State as of 2026-12-16: `main` is the working branch and v2.20.1 is the latest tag (v2.18.1 only makes the data folder
 before its lock file, which crashed a fresh folder). Older `feature/*`, `fix/*` and `ui/*` branches are finished work.
 
 **Redesign work lives on the branch `daylo-new`** (not in `main`): a separate phone-layout app on the real data layer,
@@ -255,6 +255,15 @@ Commit to `main`, then push a `v*` tag. GitHub tests, builds, signs and publishe
 
 - Nothing else is needed: exchange rates use a public address without a key (`API.env` is no longer read).
 - Personal data (`budget_data.json`, `budget_config.json`, `monthly_data/`, `backups/`) is git-ignored too.
+
+## v2.20.1: smoother phone scrolling and Settings slide
+
+- v2.20.0 felt laggy on the phone (lower frame rate when scrolling Transactions / To-Do and when Settings slides).
+  Python-side build times were unchanged (measured against v2.19.0, also on a large data set), so the suspects were
+  drawing costs it added: accent stripes clipped round (`ClipBehavior.ANTI_ALIAS` on overdue cards, savings rows,
+  calendar bars) and the + button hiding in the same moment the Settings panel slides. Accent cards now use an even
+  accent outline and a faint tint, no clipping; the + button goes after the slide in and returns after the slide out.
+  Not yet confirmed on the phone.
 
 ## v2.20.0: calm themes, rounded headers, phone fixes
 

@@ -6963,13 +6963,12 @@ def main(page: ft.Page):
             done = bool(task.get("done"))
             overdue = data_mgr.is_todo_overdue(task, today)
             col = p["success"] if done else (p["danger"] if overdue else (p["warning"] if float(task.get("amount", 0) or 0) > 0 else p["primary"]))
-            # The stripe is clipped by the rounded box: a one-sided border would square the corners.
+            # An even outline keeps the corners round (a one-sided stripe drops them; clipping one round is slow).
             return ft.Container(
                 bgcolor=with_alpha(col, 0.22),
+                border=ft.Border.all(1, with_alpha(col, 0.8)),
                 border_radius=5,
-                clip_behavior=ft.ClipBehavior.ANTI_ALIAS,
                 content=ft.Container(
-                    border=ft.Border.only(left=ft.BorderSide(3, col)),
                     padding=ft.Padding.symmetric(horizontal=4, vertical=1),
                     content=ft.Text(
                         str(task.get("title", "")),
