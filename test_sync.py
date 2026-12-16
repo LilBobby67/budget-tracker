@@ -379,3 +379,115 @@ def test_first_connection_keeps_real_settings_over_untouched_ones(pair, tmp_path
     tablet.sync()  # combine
     fresh.reload()
     assert fresh.data["height_cm"] == 180 and fresh.data["targets"]["kcal"] == 2000 and fresh.enabled
+
+
+def test_food_lost_on_one_device_is_not_deleted_everywhere(pair):
+    """The phone's food file was lost (it started empty): sync stops instead of deleting it on the PC."""
+    cloud, a, b, _ = pair
+    day = date.today().isoformat()
+    pc = Nutrition(a.data.base_dir)
+    pc.set_enabled(True)
+    for n in range(12):
+        pc.log_food(day, "lunch", egg(pc), 10 + n)
+    a.sync()
+    b.sync()
+    os.remove(os.path.join(b.data.base_dir, "nutrition.json"))
+    phone = Nutrition(b.data.base_dir)
+    phone.set_enabled(True)  # anything saved on top of the empty start
+    rows_before = json.dumps(cloud.rows)
+    with pytest.raises(sync_engine.DataDrop) as caught:
+        b.sync()
+    assert ("food_log", 12, 0) in caught.value.drops
+    assert json.dumps(cloud.rows) == rows_before  # nothing was sent
+    a.sync()
+    pc.reload()
+    assert len(pc.entries(day)) == 12
+
+
+def test_purchases_lost_on_one_device_are_not_deleted_everywhere(pair):
+    cloud, a, b, _ = pair
+    for n in range(11):
+        spend(a.data, f"item {n}")
+    a.sync()
+    b.sync()
+    for entry in list(b.data.entries):  # as if the period file had been lost
+        b.data.delete_entry(entry["id"])
+    with pytest.raises(sync_engine.DataDrop) as caught:
+        b.sync()
+    assert caught.value.drops[0][0] == "entries"
+    a.sync()
+    assert len(a.data.entries) == 12
+
+
+def test_data_lost_elsewhere_does_not_delete_it_here(pair):
+    """The check also holds when the loss arrives from the other device."""
+    _, a, b, _ = pair
+    for n in range(11):
+        spend(a.data, f"item {n}")
+    a.sync()
+    b.sync()
+    for entry in list(b.data.entries):
+        b.data.delete_entry(entry["id"])
+    b.sync(allow_drop=True)  # the phone says yes, it meant it
+    assert b.data.entries == []
+    with pytest.raises(sync_engine.DataDrop):
+        a.sync()  # the PC still asks before losing them
+    assert len(a.data.entries) == 12
+    a.sync(allow_drop=True)
+    assert a.data.entries == []
+
+
+def test_deleting_a_few_records_syncs_without_asking(pair):
+    _, a, b, _ = pair
+    for n in range(11):
+        spend(a.data, f"item {n}")
+    a.sync()
+    b.sync()
+    for entry in list(b.data.entries)[:3]:
+        b.data.delete_entry(entry["id"])
+    b.sync()
+    a.sync()
+    assert len(a.data.entries) == 9
+
+
+def test_an_unreadable_food_file_is_never_synced_as_empty(pair):
+    _, a, _, _ = pair
+    pc = Nutrition(a.data.base_dir)
+    pc.set_enabled(True)
+    a.sync()
+    with open(os.path.join(a.data.base_dir, "nutrition.json"), "w", encoding="utf-8") as f:
+        f.write("{ half a file")
+    with pytest.raises(Exception):
+        a.sync()
+
+
+def test_the_app_pauses_sync_and_asks_before_losing_data(pair):
+    import asyncio
+    import flet as ft
+    import sync_ui
+    from budget_data_manager import resolve_theme_palette
+    from test_ui_wiring import fake_page, walk
+    from translations import tr
+
+    _, a, b, _ = pair
+    for n in range(11):
+        spend(a.data, f"item {n}")
+    a.sync()
+    b.sync()
+    for entry in list(b.data.entries):
+        b.data.delete_entry(entry["id"])
+    page = fake_page()
+    controller = sync_ui.SyncController(page, b.data, lambda k, **kw: tr("en", k, **kw), lambda: None,
+                                        palette=lambda: resolve_theme_palette("classic", False))
+    controller.engine = b
+    assert asyncio.run(controller.run()) is False
+    assert controller.state[0] == "paused"
+    dialog = page.dialogs[-1]
+    words = " ".join(str(c.value) for c in walk(dialog) if isinstance(c, ft.Text))
+    assert "Purchases: 12" in words
+    asyncio.run(controller.run())  # the loop trying again does not stack another dialog
+    assert page.dialogs.count(dialog) == 1 and len(page.dialogs) == 1
+    anyway = next(c for c in walk(dialog) if isinstance(c, ft.TextButton) and "Sync anyway" in str(c.content.value))
+    asyncio.run(anyway.on_click(None))
+    assert controller.state[0] == "done" and b.data.entries == []
+

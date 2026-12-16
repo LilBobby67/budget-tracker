@@ -229,14 +229,18 @@ def test_phone_recurring_list_survives_a_refresh_in_place(storage_dir, monkeypat
     assert bills() is before
 
 
-def test_phone_income_and_period_open_inside_the_settings_panel(storage_dir):
-    page = fake_page()
-    flet_app.main(page)
+def open_phone_settings(page):
     gear = next(c for c in walk([page.controls, page.appbar])
                 if "open_settings_sheet" in getattr(getattr(getattr(c, "on_click", None), "__code__", None), "co_names", ())
                 + getattr(getattr(getattr(c, "on_click", None), "__code__", None), "co_freevars", ()))
     gear.on_click(None)
-    panel = page.dialogs[-1]
+    return page.overlay[-1]  # our own panel over the page, not a system sheet
+
+
+def test_phone_income_and_period_open_inside_the_settings_panel(storage_dir):
+    page = fake_page()
+    flet_app.main(page)
+    panel = open_phone_settings(page)
 
     def press(title):
         # the innermost clickable thing carrying this text
@@ -245,12 +249,12 @@ def test_phone_income_and_period_open_inside_the_settings_panel(storage_dir):
 
     for title in ("Budget Period (Payday)", "Income & Work Hours"):
         press(title)
-        assert page.dialogs == [panel]  # nothing new slid up
+        assert page.dialogs == [] and page.overlay[-1] is panel  # nothing new slid up
         if title == "Income & Work Hours":
             press("Save Income & Hours")
         else:
             next(c for c in walk(panel) if isinstance(c, ft.IconButton) and c.icon == ft.Icons.ARROW_BACK_ROUNDED).on_click(None)
-        assert panel in page.dialogs and "Language & currency" in texts(panel)  # back on the list
+        assert "Language & currency" in texts(panel)  # back on the list
 
 
 def test_desktop_settings_keep_their_captions_when_revisited(storage_dir, monkeypatch):
@@ -297,35 +301,41 @@ def test_phone_spending_calendar_filters_the_list_to_a_day_and_back(storage_dir,
     assert "Coffee today" in shown() and "Another day" in shown()
 
 
-def test_phone_settings_back_steps_to_the_list_but_dragging_the_handle_closes(storage_dir):
+def test_phone_settings_back_steps_to_the_list_and_closes_from_it(storage_dir, monkeypatch):
+    from unittest.mock import AsyncMock
+    monkeypatch.setattr(ft.BaseControl, "update", lambda self: None)  # no real page behind the controls
     page = fake_page()
     flet_app.main(page)
-    gear = next(c for c in walk([page.controls, page.appbar])
-                if "open_settings_sheet" in getattr(getattr(getattr(c, "on_click", None), "__code__", None), "co_names", ())
-                + getattr(getattr(getattr(c, "on_click", None), "__code__", None), "co_freevars", ()))
-    gear.on_click(None)
-    panel = page.dialogs[-1]
-    assert panel.draggable  # the sheet follows the finger
+    panel = open_phone_settings(page)
+    view = page.views[0]
+    assert view.can_pop is False  # the back button comes to the app while Settings is open
+
+    def back():  # what the phone's back button or gesture does
+        asyncio.run(view.on_confirm_pop(MagicMock(control=MagicMock(confirm_pop=AsyncMock()))))
 
     def open_sub():
         hits = [c for c in walk(panel) if getattr(c, "on_click", None) and "Budget Period (Payday)" in texts(c)]
         hits[-1].on_click(None)
         assert "Language & currency" not in texts(panel)
 
-    def closed_by_the_phone():  # the back gesture, or a drag: the phone closes the sheet and says so
-        page.dialogs.remove(panel)
-        panel.on_dismiss(None)
-
     open_sub()
-    closed_by_the_phone()  # back gesture: the list comes back, without sliding
-    assert page.dialogs == [panel] and "Language & currency" in texts(panel)
-    assert panel.animation_style.duration is not None
+    back()  # one step back, the panel stays
+    assert page._budget_settings_open and "Language & currency" in texts(panel)
+    back()  # on the list: the panel slides down
+    assert not page._budget_settings_open and view.can_pop is True and view.on_confirm_pop is None
+    box = panel.controls[1]
+    assert box.offset.y == 1
 
-    open_sub()
-    grip = next(c for c in walk(panel) if isinstance(c, ft.GestureDetector) and c.on_long_press_down)
-    grip.on_long_press_down(None)  # a finger on the handle, then the sheet is dragged shut
-    closed_by_the_phone()
-    assert page.dialogs == []
+    panel = open_phone_settings(page)
+    box = panel.controls[1]
+    grip = next(c for c in walk(panel) if isinstance(c, ft.GestureDetector) and c.on_vertical_drag_update)
+    grip.on_vertical_drag_update(MagicMock(local_delta=MagicMock(y=30)))
+    assert 0 < box.offset.y < 0.1  # follows the finger
+    grip.on_vertical_drag_end(MagicMock(primary_velocity=0))
+    assert box.offset.y == 0 and page._budget_settings_open  # a short pull springs back
+    grip.on_vertical_drag_update(MagicMock(local_delta=MagicMock(y=400)))
+    grip.on_vertical_drag_end(MagicMock(primary_velocity=0))
+    assert box.offset.y == 1 and not page._budget_settings_open  # dragged down far enough: closed
 
 
 def test_popup_fields_use_the_current_users_colours_after_a_user_switch():

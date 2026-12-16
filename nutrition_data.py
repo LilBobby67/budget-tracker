@@ -17,6 +17,8 @@ from nutrition_foods import BASIC_FOODS
 from storage import next_id, write_atomic
 
 FILE = "nutrition.json"
+READ_TRIES = 5  # a file that cannot be read is tried again before it counts as damaged
+READ_PAUSE = 0.1  # seconds between tries
 MEALS = ("breakfast", "lunch", "dinner", "snack")
 MACROS = ("kcal", "protein", "carbs", "fat")
 MAX_PORTIONS = 14
@@ -330,9 +332,30 @@ MOOD_HIDE_DAYS = 14
 BREAK_WEEKS = (1, 2)  # lengths a diet break can have
 
 
+def read_file(path: str) -> Dict[str, Any]:
+    """The food document in ``path``. A failed read is tried again, since another part of the app may be
+    saving it right then. Raises FileNotFoundError when there is none, OSError or ValueError when it stays
+    unreadable."""
+    for attempt in range(READ_TRIES):
+        try:
+            with open(path, "r", encoding="utf-8-sig") as f:
+                return normalize(json.load(f))
+        except FileNotFoundError:
+            raise
+        except (OSError, ValueError):
+            if attempt == READ_TRIES - 1:
+                raise
+            time.sleep(READ_PAUSE)
+    raise OSError(path)  # not reached
+
+
 class Nutrition:
-    def __init__(self, base_dir: str):
+    def __init__(self, base_dir: str, rescue: bool = True):
+        """``rescue``: the app's own copy, which sets an unreadable file aside and starts empty. A copy made
+        only to look something up (reminders, the bell) leaves the file alone, whatever happens."""
         self.path = os.path.join(base_dir, FILE)
+        self.rescue = rescue
+        self.set_aside = ""  # where an unreadable file was moved, until the user has been told
         self.day = date.today().isoformat()  # the day on screen, not saved
         self.period = 30  # days covered by the statistics on screen, not saved
         self.mood_span = "week"  # week, month or year in the wellbeing chart, not saved
@@ -346,17 +369,20 @@ class Nutrition:
 
     def reload(self) -> None:
         try:
-            with open(self.path, "r", encoding="utf-8-sig") as f:
-                self.data = normalize(json.load(f))
+            self.data = read_file(self.path)
         except FileNotFoundError:
             self.data = default_data()
         except (OSError, ValueError):
+            self.data = default_data()
+            if not self.rescue:
+                return
             # keep the unreadable file for rescue instead of overwriting it with an empty one
+            aside = f"{self.path}.damaged-{int(time.time())}"
             try:
-                os.replace(self.path, f"{self.path}.damaged-{int(time.time())}")
+                os.replace(self.path, aside)
+                self.set_aside = aside
             except OSError:
                 pass
-            self.data = default_data()
 
     def save(self) -> None:
         write_atomic(self.path, json.dumps(self.data, ensure_ascii=False, indent=2, allow_nan=False))

@@ -117,8 +117,8 @@ def scheduled(data_mgr: Any, t: Callable[..., str], now: datetime) -> List[Tuple
             found.append((when, str(task.get("title", "")), task_body(data_mgr, task)))
     if data_mgr.reminders_on:
         found += [(datetime.combine(r.day, default), r.title, r.body) for r in upcoming(data_mgr, t, now.date())]
-    found += [(when, t(f"food_rem_{kind}"), t(Nutrition(data_mgr.base_dir).reminder_body(kind)))
-              for when, kind in Nutrition(data_mgr.base_dir).reminder_times(now)]
+    found += [(when, t(f"food_rem_{kind}"), t(Nutrition(data_mgr.base_dir, rescue=False).reminder_body(kind)))
+              for when, kind in Nutrition(data_mgr.base_dir, rescue=False).reminder_times(now)]
     return sorted(item for item in found if item[0] > now)[:LIMIT]
 
 
@@ -161,7 +161,7 @@ def due_now(data_mgr: Any, now: datetime) -> List[Dict[str, Any]]:
 def food_due(data_mgr: Any, now: datetime) -> List[Tuple[str, str, datetime]]:
     """Today's food reminders whose time has passed and whose popup was not closed, as (key, kind, when)."""
     seen = _seen(data_mgr)
-    today = Nutrition(data_mgr.base_dir).reminder_times(now, days=1)
+    today = Nutrition(data_mgr.base_dir, rescue=False).reminder_times(now, days=1)
     found = [(f"food-{kind}|{when.isoformat()}", kind, when) for when, kind in today if when <= now]
     return [item for item in found if item[0] not in seen]
 
@@ -215,7 +215,7 @@ def inbox(data_mgr: Any, t: Callable[..., str], now: datetime) -> List[Item]:
             found.append(Item(f"task|{_key(task)}", "task", str(task.get("title", "")), task_body(data_mgr, task), when, task.get("id")))
     today = now.date().isoformat()
     gone = {k[: -len(today) - 1] for k in _dismissed(data_mgr) if k.endswith("|" + today)}
-    food = Nutrition(data_mgr.base_dir)
+    food = Nutrition(data_mgr.base_dir, rescue=False)
     for when, kind in food.reminder_times(now, days=1):
         key = f"food-{kind}|{when.isoformat()}"
         if when <= now and key not in gone:
@@ -302,7 +302,7 @@ def show_due(page: ft.Page, data_mgr: Any, t: Callable[..., str], actions: Optio
         rows.append(row)
     for _key_, kind, _when in food:
         rows.append(ft.Column(
-            [ft.Text(t(f"food_rem_{kind}"), size=14, weight=ft.FontWeight.BOLD), ft.Text(t(Nutrition(data_mgr.base_dir).reminder_body(kind)), size=12.5)],
+            [ft.Text(t(f"food_rem_{kind}"), size=14, weight=ft.FontWeight.BOLD), ft.Text(t(Nutrition(data_mgr.base_dir, rescue=False).reminder_body(kind)), size=12.5)],
             spacing=2, tight=True,
         ))
 

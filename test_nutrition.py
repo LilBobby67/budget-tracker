@@ -1,4 +1,5 @@
 import json
+import os
 from datetime import date, datetime, timedelta
 
 import flet as ft
@@ -903,3 +904,28 @@ def test_a_rest_day_answers_the_activity_question_without_counting_as_active(tmp
     food.toggle_rest(TODAY)
     assert not food.is_rest(TODAY) and food.checkin_kind(TODAY) == "workout"
     assert Nutrition(str(tmp_path)).data["rest_days"] == []
+
+
+def test_a_lookup_copy_never_puts_the_file_aside(tmp_path):
+    (tmp_path / nd.FILE).write_text("not json", encoding="utf-8")
+    assert not Nutrition(str(tmp_path), rescue=False).enabled
+    assert (tmp_path / nd.FILE).exists() and not list(tmp_path.glob(nd.FILE + ".damaged-*"))
+    own = Nutrition(str(tmp_path))
+    assert own.set_aside and os.path.exists(own.set_aside)
+
+
+def test_a_read_that_fails_once_is_tried_again(tmp_path, monkeypatch):
+    food = Nutrition(str(tmp_path))
+    food.set_enabled(True)
+    real_open, failed = open, []
+
+    def flaky(path, *args, **kwargs):
+        if str(path).endswith(nd.FILE) and not failed:
+            failed.append(path)
+            raise PermissionError("busy")
+        return real_open(path, *args, **kwargs)
+
+    monkeypatch.setattr("builtins.open", flaky)
+    monkeypatch.setattr(nd, "READ_PAUSE", 0)
+    again = Nutrition(str(tmp_path))
+    assert failed and again.enabled and not again.set_aside

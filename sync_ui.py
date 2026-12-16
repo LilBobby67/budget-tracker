@@ -39,6 +39,7 @@ class SyncController:
         self.synced: Optional[bytes] = None  # local data as of the last successful sync
         self.last_pull = 0.0
         self.stopped = False
+        self.drop_told: Optional[list] = None  # the data loss last shown, so the loop does not show it again
 
     def stop(self) -> None:
         """The app is being rebuilt for another user."""
@@ -86,7 +87,27 @@ class SyncController:
              ft.FilledButton(content=ft.Text(t("sync_btn_sign_in")), on_click=sign_in)],
         )
 
-    async def run(self, first: str = sync_engine.COMBINE, manual: bool = False) -> bool:
+    def tell_drop(self, drops: list) -> None:
+        """Sync stopped because data would be lost: show what, once, and let the user decide."""
+        if drops == self.drop_told or self.palette is None or self._dialog_open():
+            return
+        self.drop_told = drops
+        page, t, p = self.page, self.t, self.palette()
+
+        async def anyway(_e=None):
+            page.pop_dialog()
+            await self.run(manual=True, allow_drop=True)
+
+        lines = [_text(p, t("sync_drop_body"))]
+        lines += [_text(p, f"\u2022 {t('sync_kind_' + kind)}: {was} \u2192 {now}") for kind, was, now in drops]
+        lines.append(_text(p, t("sync_drop_help")))
+        _dialog(
+            page, p, t("sync_drop_title"), ft.Icons.SHIELD_OUTLINED, lines,
+            [ft.TextButton(content=ft.Text(t("sync_tip_close")), on_click=lambda _e: page.pop_dialog()),
+             ft.TextButton(content=ft.Text(t("sync_drop_anyway"), color=p["danger"]), on_click=anyway)],
+        )
+
+    async def run(self, first: str = sync_engine.COMBINE, manual: bool = False, allow_drop: bool = False) -> bool:
         async with self.lock:
             if self.stopped or self.engine.account is None or self.data.damaged:
                 return False
@@ -94,7 +115,7 @@ class SyncController:
             try:
                 for _attempt in range(3):
                     before = self.engine.snapshot()
-                    merged = await asyncio.to_thread(self.engine.exchange, before, first)
+                    merged = await asyncio.to_thread(self.engine.exchange, before, first, True, allow_drop)
                     changed = _differs(before, merged)
                     # Do not redraw the screen under an open form: try again later.
                     if changed and not manual and self._dialog_open():
@@ -112,8 +133,14 @@ class SyncController:
                     self.refresh()
                 self.synced = self.engine.snapshot()
                 self.last_pull = asyncio.get_running_loop().time()
+                self.drop_told = None
                 self._set("done", datetime.now().strftime("%H:%M"))
                 return True
+            except sync_engine.DataDrop as err:
+                self._set("paused")
+                if manual:
+                    self.drop_told = None  # "Sync now" shows it again
+                self.tell_drop(err.drops)
             except CloudError as err:
                 self._set(err.code if err.code in ("offline", "signed_out") else "failed")
             except sync_crypto.WrongKey:

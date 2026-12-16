@@ -80,7 +80,7 @@ from ui_kit import (
 )
 from data_ui import attach, build_backup_section, build_exchange_section, convert_foreign
 from nutrition_data import Nutrition
-from nutrition_ui import build_food_settings, build_food_view
+from nutrition_ui import build_food_settings, build_food_view, tell_set_aside
 from category_ui import build_category_legend
 import inbox_ui
 import reminders
@@ -7215,6 +7215,7 @@ def main(page: ft.Page):
 
     def render_all():
         food.reload()  # a restored backup replaces the file
+        tell_set_aside(page, food, t)
         if state["active_tab"] in FOOD_VIEWS and not food.enabled:
             state["active_tab"] = 0
         state["data_version"] += 1
@@ -7322,6 +7323,7 @@ def main(page: ft.Page):
 
     # Startup notices / onboarding
     attach(page, data_mgr, t, show_toast, render_all, reminder_actions)
+    tell_set_aside(page, food, t)
     if data_mgr.damaged:
         return
     onboarding_open = [not data_mgr.onboarding_completed]

@@ -1,6 +1,6 @@
 # Continuing work on another PC
 
-State as of 2026-12-16: `main` is the working branch and v2.18.1 is the latest tag (v2.18.1 only makes the data folder
+State as of 2026-12-16: `main` is the working branch and v2.19.0 is the latest tag (v2.18.1 only makes the data folder
 before its lock file, which crashed a fresh folder). Older `feature/*`, `fix/*` and `ui/*` branches are finished work.
 
 **Redesign work lives on the branch `daylo-new`** (not in `main`): a separate phone-layout app on the real data layer,
@@ -255,3 +255,20 @@ Commit to `main`, then push a `v*` tag. GitHub tests, builds, signs and publishe
 
 - Nothing else is needed: exchange rates use a public address without a key (`API.env` is no longer read).
 - Personal data (`budget_data.json`, `budget_config.json`, `monthly_data/`, `backups/`) is git-ignored too.
+
+## v2.19.0: food data safety, sync guard, phone Settings panel
+
+- **Food data lost after an update** (seen once on a phone; yesterday's automatic backup still had it). Likely
+  cause: a background reader (bell, reminders) found `nutrition.json` unreadable while it was being saved, set it
+  aside as `.damaged-<time>` and started empty, and sync then spread the empty file as deletions. Now:
+  - `storage.write_atomic` uses a temp name per thread as well as per process (threads collided before).
+  - `nutrition_data.read_file` tries again (5 x 0.1 s) before calling a file unreadable. Only the app's own copy
+    (`Nutrition(..., rescue=True)`) ever sets a file aside, and then it says so once (`nutrition_ui.tell_set_aside`).
+    Lookup copies in `reminders.py` use `rescue=False`.
+  - A backup stops with an error instead of leaving Food out when the food file cannot be read.
+  - **Sync guard** for all data (`sync_merge.counts` / `drops`, `sync_engine.DataDrop`): when a kind with at least
+    10 records would lose more than half, sync pauses before uploading and asks; "Sync anyway" goes on.
+- **Phone Settings** is now its own sliding panel over the page (`open_settings_sheet`), not a system sheet: the
+  back button (root view `can_pop` / `on_confirm_pop`) steps back from a subpage like the arrow, and on the list it
+  slides the panel down; the handle drags it, a tap on the dimmed page closes it. Escape stands in for back in the
+  demo. Not tried on a phone: check the keyboard over the Income fields.
