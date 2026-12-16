@@ -369,3 +369,24 @@ def test_smoke_test_covers_fresh_and_reopen(tmp_path):
     folder = str(tmp_path / "data")
     assert selftest.run(folder) == 0
     assert selftest.run(folder) == 0
+
+
+def test_two_threads_saving_one_file_do_not_trip_over_each_other(tmp_path):
+    import threading
+    from storage import write_atomic
+    path = str(tmp_path / "doc.json")
+    errors = []
+
+    def save(text):
+        for _ in range(100):
+            try:
+                write_atomic(path, text)
+            except Exception as err:  # noqa: BLE001 - any failure counts
+                errors.append(err)
+
+    threads = [threading.Thread(target=save, args=(json.dumps({"n": n}),)) for n in range(2)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    assert not errors and json.loads(open(path, encoding="utf-8").read())["n"] in (0, 1)

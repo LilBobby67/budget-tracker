@@ -209,6 +209,53 @@ def merge_food(base: Optional[Dict], local: Optional[Dict], remote: Optional[Dic
     return out
 
 
+# --- a guard against losing data through sync ---
+# A device whose data was lost (an unreadable file started empty, a folder removed) looks to the merge like
+# one where everything was deleted, and the next sync would delete it everywhere. So a sync that would
+# leave much less of something than the last sync had stops and asks first.
+DROP_MIN = 10  # fewer records than this were there before: no check (deleting a few by hand is normal)
+DROP_SHARE = 0.5  # more than this share of them gone at once counts as a loss
+
+FOOD_LOGS = ("log",)  # day -> list of records
+FOOD_DAYS = ("weights", "mood", "workouts")  # day -> one record
+
+
+def counts(snapshot: Optional[Snapshot]) -> Dict[str, int]:
+    """How many records of each kind the snapshot holds: the purchases and other lists, the periods, and
+    the food records. Settings are not counted."""
+    if not snapshot:
+        return {}
+    config = snapshot.get("config") or {}
+    periods = snapshot.get("periods") or {}
+    out = {name: len(config.get(name) or []) for name in CONFIG_RECORDS}
+    out["periods"] = len(periods)
+    for name in PERIOD_RECORDS:
+        out[name] = sum(len((doc or {}).get(name) or []) for doc in periods.values())
+    food = snapshot.get("food")
+    if isinstance(food, dict):
+        for name in FOOD_RECORDS:
+            out["food_" + name] = len(food.get(name) or [])
+        for name in FOOD_LOGS:
+            out["food_" + name] = sum(len(day or []) for day in (food.get(name) or {}).values())
+        for name in FOOD_DAYS:
+            out["food_" + name] = len(food.get(name) or {})
+    return out
+
+
+def drops(before: Optional[Snapshot], after: Snapshot) -> List[tuple]:
+    """(kind, count before, count after) for each kind of record of which a large part would disappear.
+    Food that is missing on one side altogether is not compared: such a side takes nothing away."""
+    old, new = counts(before), counts(after)
+    out = []
+    for name, was in old.items():
+        if name not in new:
+            continue
+        now = new[name]
+        if was >= DROP_MIN and was - now > was * DROP_SHARE:
+            out.append((name, was, now))
+    return out
+
+
 def keep_local_settings(result: Snapshot, local: Snapshot) -> Snapshot:
     if local.get("food") is not None:
         food = result.get("food") or local["food"]

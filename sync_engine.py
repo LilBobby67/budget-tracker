@@ -26,6 +26,15 @@ BASE_FILE = "sync_base.json"
 COMBINE, USE_CLOUD, USE_DEVICE = "combine", "cloud", "device"
 
 
+class DataDrop(Exception):
+    """The sync would leave much less data than the last one had: nothing was sent or changed.
+    ``drops`` lists (kind, count before, count after)."""
+
+    def __init__(self, drops):
+        super().__init__(", ".join(f"{kind} {was}->{now}" for kind, was, now in drops))
+        self.drops = drops
+
+
 class SyncEngine:
     def __init__(self, data_mgr: BudgetDataManager, cloud: Optional[Cloud] = None):
         self.data = data_mgr
@@ -175,8 +184,11 @@ class SyncEngine:
     def snapshot(self) -> bytes:
         return self.data.export_backup(include_food=True)
 
-    def exchange(self, local_bytes: bytes, first: str = COMBINE, prefer_local: bool = True) -> bytes:
-        """Merge with the server copy, upload the result and return it."""
+    def exchange(self, local_bytes: bytes, first: str = COMBINE, prefer_local: bool = True,
+                 allow_drop: bool = False) -> bytes:
+        """Merge with the server copy, upload the result and return it. Raises DataDrop, before anything is
+        sent, when the result would hold much less of something than the last sync did, unless
+        ``allow_drop`` (the user said the deletions are meant)."""
         session, account = self._session()
         data_key = base64.b64decode(account["data_key"])
         local = parse_document(local_bytes.decode("utf-8"))
@@ -200,6 +212,10 @@ class SyncEngine:
             document = {**local, "config": result["config"], "periods": result["periods"]}
             if result.get("food") is not None:
                 document["food"] = result["food"]
+            if base is not None and not allow_drop:
+                lost = sync_merge.drops(base, document)
+                if lost:
+                    raise DataDrop(lost)
             payload = json.dumps(document, ensure_ascii=False, allow_nan=False).encode("utf-8")
             if _content(document) == _content(remote) or self.cloud.update(
                 session, row["version"], {"payload": crypto.seal_budget(data_key, payload, session["user_id"])}
@@ -224,10 +240,10 @@ class SyncEngine:
         self._save(BASE_FILE, document)
         return True
 
-    def sync(self, first: str = COMBINE) -> None:
+    def sync(self, first: str = COMBINE, allow_drop: bool = False) -> None:
         for _attempt in range(3):
             before = self.snapshot()
-            if self.apply(before, self.exchange(before, first)):
+            if self.apply(before, self.exchange(before, first, allow_drop=allow_drop)):
                 return
         raise CloudError("server", "The data keeps changing. Try again.")
 

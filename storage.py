@@ -10,6 +10,7 @@ import json
 import math
 import os
 import random
+import threading
 import time
 from typing import Any, Dict, Iterator, List, Optional
 
@@ -90,7 +91,9 @@ def _digest(text: Optional[str]) -> Optional[str]:
 
 def write_atomic(path: str, text: str) -> None:
     os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
-    tmp = f"{path}.tmp.{os.getpid()}"
+    # One temporary file per thread: two saves of the same file at once (sync in the background while the
+    # user taps) must not write into each other's copy.
+    tmp = f"{path}.tmp.{os.getpid()}.{threading.get_ident()}"
     try:
         with open(tmp, "w", encoding="utf-8") as f:
             f.write(text)

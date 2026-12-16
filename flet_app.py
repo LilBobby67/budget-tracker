@@ -31,7 +31,7 @@ import users_ui
 from app_version import APP_VERSION
 from data_ui import attach, build_backup_section, build_exchange_section, convert_foreign
 from nutrition_data import Nutrition
-from nutrition_ui import build_food_settings, build_food_view, open_add_food
+from nutrition_ui import build_food_settings, build_food_view, open_add_food, tell_set_aside
 from category_ui import build_category_legend
 from storage import parse_amount
 from projects_ui import build_project_chips, build_project_list, build_project_view, project_tag
@@ -471,7 +471,7 @@ def _apply_win32_dwm_titlebar(hwnd: int, is_dark: bool, caption_hex: str, text_h
         return False
 
 
-SHEET_DRAG_SECONDS = 3.0  # a sheet closing this soon after its handle was touched was dragged shut
+SETTINGS_SLIDE_MS = 260  # the Settings panel sliding up or down
 
 
 def main(page: ft.Page):
@@ -480,6 +480,11 @@ def main(page: ft.Page):
     data_mgr = BudgetDataManager(base_dir=profiles.data_dir(root_dir), is_mobile=is_mobile)
     page._budget_root = root_dir
     page._budget_restart = lambda: main(page)
+    # a Settings panel left open by a user switch no longer holds the back button
+    page._budget_settings_open = False
+    page.on_keyboard_event = None
+    if getattr(page, "views", None):
+        page.views[0].can_pop, page.views[0].on_confirm_pop = True, None
     page._budget_language = lambda: data_mgr.language
 
     page.padding = 0
@@ -662,27 +667,7 @@ def main(page: ft.Page):
         page.overlay.append(sb)
         page.update()
 
-    def themed_frame(container: ft.Container, body: ft.Control, on_handle_touch=None) -> None:
-        """Handle and frame drawn by us: Flutter keeps the colours a sheet opened with, these follow the theme.
-        ``on_handle_touch``: called the moment a finger lands on the handle, which may start a drag of the sheet.
-        It only listens (a long-press recogniser gives way to the sheet's own drag), so the drag works as usual."""
-        p = pal()
-        body.expand, body.expand_loose = True, True  # still scrolls under the handle
-        handle = ft.Container(
-            content=ft.Container(width=36, height=4, border_radius=2, bgcolor=p["muted"]),
-            alignment=ft.Alignment.CENTER, padding=ft.Padding(0, 12, 0, 16),
-        )
-        if on_handle_touch is not None:
-            handle = ft.GestureDetector(content=handle, on_long_press_down=lambda e: on_handle_touch())
-        container.content = ft.Column(
-            [handle, body], spacing=0, tight=True, horizontal_alignment=ft.CrossAxisAlignment.STRETCH,
-        )
-        container.bgcolor = p["surface"]
-        container.border = ft.Border.all(1, p["border"])
-        container.border_radius = ft.BorderRadius.only(top_left=18, top_right=18)
-
-    def open_sheet(body: ft.Control, max_height: Optional[int] = None, live_theme: bool = False, on_dismiss=None,
-                   draggable: Optional[bool] = None, animation_style=None, on_handle_touch=None):
+    def open_sheet(body: ft.Control, max_height: Optional[int] = None, on_dismiss=None):
         """Open a clean native mobile BottomSheet with safe area & keyboard avoidance."""
         p = pal()
         container = ft.Container(
@@ -701,16 +686,6 @@ def main(page: ft.Page):
             maintain_bottom_view_insets_padding=True,
             on_dismiss=on_dismiss,
         )
-        if live_theme:
-            sheet.bgcolor, sheet.elevation = ft.Colors.TRANSPARENT, 0
-            sheet.shape = ft.RoundedRectangleBorder(radius=0)
-            sheet.show_drag_handle, sheet.draggable = False, True
-            container.padding = ft.Padding(18, 0, 18, 22)
-            themed_frame(container, container.content, on_handle_touch)
-        if draggable is not None:
-            sheet.draggable = draggable
-        if animation_style is not None:
-            sheet.animation_style = animation_style
         page.show_dialog(sheet)
         return sheet, container
 
@@ -1371,6 +1346,7 @@ def main(page: ft.Page):
     def refresh_all():
         cancel_search_debounce()
         food.reload()  # a restored backup replaces the file
+        tell_set_aside(page, food, t)
         tab_cache.clear()
         rollover = data_mgr.check_month_rollover() or data_mgr.rollover_notice
         data_mgr.rollover_notice = None
@@ -7441,10 +7417,60 @@ def main(page: ft.Page):
     # --- Settings Bottom Sheet (Responsive, Zero Cramped Fixed Box) ---
 
     def open_settings_sheet(start: str = ""):
-        sheet_ref: List[Any] = [None, None]
+        """Settings slide up as our own panel over the page, not a system bottom sheet. A system sheet closes
+        itself on the phone's back button before the app hears of it; this panel gets the back button first,
+        so on a subpage back steps to the list like the arrow, and on the list it slides the panel down."""
+        if getattr(page, "_budget_settings_open", False):
+            return
         # "" is the list of settings, otherwise the open subpage. direct: opened straight on a page by a shortcut
         # elsewhere in the app, so finishing there closes the panel instead of going back to the list
-        at = {"page": start, "direct": bool(start), "closing": False, "touched": -1e9}
+        at = {"page": start, "direct": bool(start), "closing": False, "drag": 0.0}
+        height = int((page.height or 800) * 0.88)  # one height for the list and every subpage: no jumping
+        slide = ft.Animation(SETTINGS_SLIDE_MS, ft.AnimationCurve.EASE_OUT_CUBIC)
+        box = ft.Container(
+            left=0, right=0, bottom=0, height=height, padding=ft.Padding(18, 0, 18, 0),
+            offset=ft.Offset(0, 1), animate_offset=slide,  # starts below the screen
+        )
+        scrim = ft.Container(
+            left=0, top=0, right=0, bottom=0, bgcolor=ft.Colors.with_opacity(0.45, "#000000"),
+            opacity=0, animate_opacity=ft.Animation(SETTINGS_SLIDE_MS), on_click=lambda e: close(),
+        )
+        layer = ft.Stack([scrim, box], expand=True)
+
+        def frame(body: ft.Control) -> None:
+            """The handle (drag it down to close) over the body, in the theme's current colours."""
+            p = pal()
+            body.expand = True  # scrolls under the handle
+            grip = ft.GestureDetector(
+                content=ft.Container(
+                    content=ft.Container(width=36, height=4, border_radius=2, bgcolor=p["muted"]),
+                    alignment=ft.Alignment.CENTER, padding=ft.Padding(0, 12, 0, 16), bgcolor=p["surface"],
+                ),
+                on_vertical_drag_update=dragging, on_vertical_drag_end=dropped,
+            )
+            box.content = ft.SafeArea(
+                ft.Column([grip, body], spacing=0, expand=True, horizontal_alignment=ft.CrossAxisAlignment.STRETCH),
+                avoid_intrusions_top=False,
+            )
+            box.bgcolor = p["surface"]
+            box.border = ft.Border.all(1, p["border"])
+            box.border_radius = ft.BorderRadius.only(top_left=18, top_right=18)
+
+        def dragging(e) -> None:
+            at["drag"] = max(0.0, at["drag"] + (e.local_delta.y if e.local_delta else 0.0))
+            box.animate_offset = None  # follow the finger
+            box.offset = ft.Offset(0, at["drag"] / height)
+            box.update()
+
+        def dropped(e) -> None:
+            box.animate_offset = slide
+            fling = (e.primary_velocity or 0) > 700
+            if fling or at["drag"] > height * 0.25:
+                close()
+                return
+            at["drag"] = 0.0
+            box.offset = ft.Offset(0, 0)
+            box.update()
 
         def refresh_settings_in_place():
             cancel_search_debounce()
@@ -7452,25 +7478,63 @@ def main(page: ft.Page):
             apply_page_theme()
             update_chrome()
             render_active_tab(force=True)
-            cont = sheet_ref[1]
-            if cont is not None:
-                themed_frame(cont, scale_control_tree(build_settings_body()), touched)
+            frame(scale_control_tree(build_settings_body()))
             page.update()
 
         def go(name: str) -> None:
             at["page"], at["direct"] = name, False
-            themed_frame(sheet_ref[1], scale_control_tree(build_settings_body()), touched)
+            frame(scale_control_tree(build_settings_body()))
             page.update()
-
-        def touched() -> None:
-            at["touched"] = time.monotonic()
 
         def finish(back_to: str) -> None:
             if at["direct"]:
-                at["closing"] = True
-                page.pop_dialog()
+                close()
             else:
                 go(back_to)
+
+        def back() -> None:
+            """The phone's back button or gesture: one step back, like the arrow; on the list, close."""
+            if at["page"] and not at["direct"]:
+                go("")
+            else:
+                close()
+
+        async def back_pressed(e) -> None:
+            await e.control.confirm_pop(False)  # the app stays; Settings handles it
+            back()
+
+        def key(e) -> None:  # Escape on a PC (the demo) stands in for the back button
+            if e.key == "Escape":
+                back()
+            elif callable(keys_before):
+                keys_before(e)
+
+        view = page.views[0] if getattr(page, "views", None) else None
+        keys_before = page.on_keyboard_event
+
+        def hold_back(on: bool) -> None:
+            if view is not None:
+                view.can_pop, view.on_confirm_pop = (False, back_pressed) if on else (True, None)
+            page.on_keyboard_event = key if on else keys_before
+            page._budget_settings_open = on
+
+        def close() -> None:
+            if at["closing"]:
+                return
+            at["closing"] = True
+            hold_back(False)
+            box.animate_offset = slide
+            box.offset = ft.Offset(0, 1)
+            scrim.opacity = 0
+            page.update()
+
+            async def remove() -> None:
+                await asyncio.sleep(SETTINGS_SLIDE_MS / 1000 + 0.05)
+                if layer in page.overlay:
+                    page.overlay.remove(layer)
+                    page.update()
+
+            page.run_task(remove)
 
         def apply_ui_scale(new_val: float, toast: bool = False):
             target = normalize_ui_scale(new_val)
@@ -7753,26 +7817,19 @@ def main(page: ft.Page):
                 ]),
             ])
 
-        def dismissed(_e=None) -> None:
-            # On a subpage the phone's back gesture or button (or a tap beside the sheet) should go back one step,
-            # like the arrow; dragging the sheet down by its handle closes Settings. Both arrive here as the same
-            # "closed", so a close that follows a touch on the handle counts as the drag. The step back brings the
-            # list straight back with no sliding, so it reads as the page changing, not the panel closing and
-            # opening again.
-            dragged = time.monotonic() - at["touched"] < SHEET_DRAG_SECONDS
-            if at["page"] and not at["direct"] and not at["closing"] and not dragged:
-                go("")
-                sheet_ref[0].animation_style = ft.AnimationStyle.no_animation()
-                page.show_dialog(sheet_ref[0])
+        frame(scale_control_tree(build_settings_body()))
+        hold_back(True)
+        page.overlay.append(layer)
+        page.update()
 
-        # A tap or the back gesture closes without sliding out (the step back above would show as a down-and-up
-        # slide); opening slides in, and a drag follows the finger as always.
-        # One fixed height for the list and every subpage, so changing page does not make the sheet jump.
-        sh, cont = open_sheet(
-            build_settings_body(), max_height=int((page.height or 800) * 0.88), live_theme=True,
-            on_dismiss=dismissed, on_handle_touch=touched,
-            animation_style=ft.AnimationStyle(reverse_duration=ft.Duration()))
-        sheet_ref[0], sheet_ref[1] = sh, cont
+        async def slide_in() -> None:
+            await asyncio.sleep(0.02)  # drawn below the screen first, so the move up animates
+            if not at["closing"]:
+                box.offset = ft.Offset(0, 0)
+                scrim.opacity = 1
+                page.update()
+
+        page.run_task(slide_in)
 
     # --- Month Archive Bottom Sheet ---
 
@@ -8285,6 +8342,7 @@ def main(page: ft.Page):
         attach(page, data_mgr, t, show_toast, refresh_all, reminder_actions, popup=False)
         return
     attach(page, data_mgr, t, show_toast, refresh_all, reminder_actions, popup=False)
+    tell_set_aside(page, food, t)
 
     def after_sync():
         if onboarding_active[0]:

@@ -2113,8 +2113,13 @@ class BudgetDataManager:
         payload = {"format": BACKUP_FORMAT, "version": 1, "config": config, "periods": periods}
         if include_food:  # sync, backups and the daily copy all ask for it
             food_path = os.path.join(self.base_dir, nutrition_data.FILE)
-            if os.path.exists(food_path):
-                payload["food"] = nutrition_data.Nutrition(self.base_dir).data
+            try:
+                payload["food"] = nutrition_data.read_file(food_path)
+            except FileNotFoundError:
+                pass  # no food data here: a backup or sync without it leaves the food data elsewhere alone
+            except (OSError, ValueError):
+                # never hand on an empty stand-in: sync would take it as everything deleted
+                raise self._report(BudgetError("backup_damaged", tr(self.language, "err_backup_damaged", name=nutrition_data.FILE)))
         return json.dumps(payload, ensure_ascii=False, allow_nan=False).encode("utf-8")
 
     def _auto_backup_dir(self) -> str:

@@ -6,6 +6,8 @@ Views: "today" (log a day), "library" (own foods, recipes and meals), "progress"
 
 from __future__ import annotations
 
+import os
+
 from datetime import date, datetime, timedelta
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
@@ -2533,6 +2535,18 @@ def build_food_view(
         page.show_dialog(ft.SnackBar(content=ft.Text(t("break_over", kcal=_num(store.data["targets"]["kcal"])))))
     screen = _Screen(page, data_mgr, store, p, t, mobile, size, on_changed)
     return {"today": screen.today, "library": screen.library, "progress": screen.progress, "body": screen.body}[view]()
+
+
+def tell_set_aside(page: ft.Page, store: Nutrition, t: Callable[..., str]) -> None:
+    """Say so when the food file could not be read and was put aside: Food then starts empty."""
+    if not store.set_aside:
+        return
+    name, store.set_aside = os.path.basename(store.set_aside), ""
+    page.show_dialog(ft.AlertDialog(
+        title=heading(ft.Icons.WARNING_AMBER_ROUNDED, ft.Text(t("food_aside_title"))),
+        content=ft.Text(t("food_aside_body", name=name)),
+        actions=[ft.TextButton(content=ft.Text(t("cal_confirm")), on_click=lambda _e: page.pop_dialog())],
+    ))
 
 
 def open_add_food(page, data_mgr, store: Nutrition, *, p, t, on_changed) -> None:
