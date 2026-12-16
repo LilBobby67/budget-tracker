@@ -1,7 +1,11 @@
 # Continuing work on another PC
 
-State as of 2026-12-15: `main` is the working branch and v2.18.0 is the latest tag. Older `feature/*`,
-`fix/*` and `ui/*` branches are finished work.
+State as of 2026-12-16: `main` is the working branch and v2.18.1 is the latest tag (v2.18.1 only makes the data folder
+before its lock file, which crashed a fresh folder). Older `feature/*`, `fix/*` and `ui/*` branches are finished work.
+
+**Redesign work lives on the branch `daylo-new`** (not in `main`): a separate phone-layout app on the real data layer,
+a clickable fake-data sandbox and mockups of every page. Start with `docs/DAYLO_NEW.md` on that branch
+(`git fetch && git checkout daylo-new`). It is not approved or released; sync is left out of it on purpose.
 
 ## Where things stand
 

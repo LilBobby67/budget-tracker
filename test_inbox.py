@@ -87,7 +87,13 @@ def test_a_cleared_entry_stays_cleared_today(tmp_path):
     assert not [i for i in reminders.inbox(m, _t, late) if i.kind == "food"]
 
 
-def test_the_bell_counts_entries_and_the_panel_acts_on_them(tmp_path):
+def test_the_bell_counts_entries_and_the_panel_acts_on_them(tmp_path, monkeypatch):
+    class Noon(datetime):  # the bell reads the clock; after 20:00 the evening check-in would add a second entry
+        @classmethod
+        def now(cls, tz=None):
+            return datetime.combine(date.today(), datetime.min.time()).replace(hour=12)
+
+    monkeypatch.setattr(inbox_ui, "datetime", Noon)
     m = _manager(tmp_path)
     yesterday = (date.today() - timedelta(days=1)).isoformat()
     task = m.add_todo({"title": "Call", "notify_date": yesterday, "notify_time": "09:00"})
