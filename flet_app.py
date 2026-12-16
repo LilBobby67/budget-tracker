@@ -7465,9 +7465,12 @@ def main(page: ft.Page):
             left=0, right=0, top=top, bottom=0, padding=ft.Padding(18, 0, 18, 0),
             offset=ft.Offset(0, 1), animate_offset=slide,  # starts below the screen
         )
+        # The shade fades by its colour, not its opacity: fading the opacity of a full-screen layer redraws it
+        # off screen every frame, which made the slide stutter on the phone.
+        shade_on, shade_off = ft.Colors.with_opacity(0.45, "#000000"), ft.Colors.with_opacity(0.0, "#000000")
         scrim = ft.Container(
-            left=0, top=0, right=0, bottom=0, bgcolor=ft.Colors.with_opacity(0.45, "#000000"),
-            opacity=0, animate_opacity=ft.Animation(SETTINGS_SLIDE_MS), on_click=lambda e: close(),
+            left=0, top=0, right=0, bottom=0, bgcolor=shade_off,
+            animate=ft.Animation(SETTINGS_SLIDE_MS), on_click=lambda e: close(),
         )
         layer = ft.Stack([scrim, box], expand=True)
 
@@ -7560,7 +7563,7 @@ def main(page: ft.Page):
             hold_back(False)
             box.animate_offset = slide
             box.offset = ft.Offset(0, 1)
-            scrim.opacity = 0
+            scrim.bgcolor = shade_off
             page.update()
 
             async def remove() -> None:
@@ -7777,7 +7780,7 @@ def main(page: ft.Page):
                     ft.Container(
                         content=ft.Column(lined, spacing=0, tight=True, horizontal_alignment=ft.CrossAxisAlignment.STRETCH),
                         bgcolor=p["surface_alt"], border=ft.Border.all(1, p["border"]), border_radius=14,
-                        clip_behavior=ft.ClipBehavior.ANTI_ALIAS,
+                        clip_behavior=ft.ClipBehavior.HARD_EDGE,  # cheaper than ANTI_ALIAS while the panel slides
                     ),
                 ]
 
@@ -7866,10 +7869,12 @@ def main(page: ft.Page):
         page.update()
 
         async def slide_in() -> None:
-            await asyncio.sleep(0.02)  # drawn below the screen first, so the move up animates
+            # Drawn below the screen first, so the move up animates. The pause lets the phone lay the panel out
+            # before the slide begins: started at once, its first frames were dropped.
+            await asyncio.sleep(0.08)
             if not at["closing"]:
                 box.offset = ft.Offset(0, 0)
-                scrim.opacity = 1
+                scrim.bgcolor = shade_on
                 page.update()
             # The + button would float over the panel. It goes once the panel is up: a second animation
             # during the slide made it stutter.
