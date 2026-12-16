@@ -1,0 +1,103 @@
+name: Daylo New
+
+# A separate build of the redesigned app (daylo_new/): its own EXE and APK, its own app id and data folder.
+# Push a tag like new-v1 (or run it by hand) to build both and publish them as a PRE-release, which the main app's
+# "latest release" update check never sees. It does not touch the main release workflow (that one runs on v* tags).
+on:
+  push:
+    tags: ["new-v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Install
+        run: pip install -r requirements-build.txt
+      - name: Build EXE
+        shell: pwsh
+        run: ./tools/build_daylo_new_exe.ps1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: daylo-new-exe
+          path: exe_build_new/dist/DayloNew.exe
+
+  android:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - run: pip install -c constraints.txt flet flet-cli
+      - name: Stage the app
+        run: |
+          mkdir -p apk_build_new/app
+          for f in budget_data_manager translations app_version updater update_ui charts fx flet_app storage data_ui ed25519 ui_kit purchases_ui projects_ui past_edit_ui category_ui reminders inbox_ui calendar_spans salary_check nutrition_data nutrition_foods nutrition_ui sync_merge sync_crypto sync_cloud sync_engine sync_ui profiles users_ui; do
+            cp "$f.py" apk_build_new/app/
+          done
+          cp daylo_new/dn_*.py apk_build_new/app/
+          cp -r assets android_res apk_build_new/app/
+          cp pyproject.toml requirements.txt apk_build_new/app/
+          cat > apk_build_new/app/main.py <<'EOF'
+          """Entry point for Daylo New on Android."""
+          import os
+          import sys
+
+          import flet as ft
+
+          sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+          from dn_main import main
+
+          if __name__ == "__main__":
+              ft.run(main, assets_dir="assets")
+          EOF
+      - name: Decode signing key
+        run: echo "${{ secrets.ANDROID_KEYSTORE_BASE64 }}" | base64 -d > "$RUNNER_TEMP/release.jks"
+      - name: Build APK
+        working-directory: apk_build_new/app
+        run: |
+          flet build apk --yes --no-rich-output \
+            --project daylo_new --product "Daylo New" --artifact DayloNew \
+            --org com.lilbobby67 \
+            --android-permissions android.permission.SCHEDULE_EXACT_ALARM=true android.permission.USE_EXACT_ALARM=true \
+            --build-version "0.1.${{ github.run_number }}" --build-number "${{ github.run_number }}" \
+            --android-adaptive-icon-background "#FFFFFF" --splash-color "#0B1325" --splash-dark-color "#0B1325" \
+            --android-signing-key-store "$RUNNER_TEMP/release.jks" \
+            --android-signing-key-store-password "${{ secrets.ANDROID_KEYSTORE_PASSWORD }}" \
+            --android-signing-key-password "${{ secrets.ANDROID_KEY_PASSWORD }}" \
+            --android-signing-key-alias "${{ secrets.ANDROID_KEY_ALIAS }}"
+          ls -la build/apk
+          cp build/apk/*.apk "$GITHUB_WORKSPACE/DayloNew.apk"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: daylo-new-apk
+          path: DayloNew.apk
+
+  publish:
+    needs: [windows, android]
+    if: startsWith(github.ref, 'refs/tags/new-v')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: out
+          merge-multiple: true
+      - name: Publish pre-release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" out/DayloNew.exe out/DayloNew.apk \
+            --repo "$GITHUB_REPOSITORY" --title "Daylo New $GITHUB_REF_NAME" --prerelease \
+            --notes "A separate test build of the redesigned app. It has its own data and installs beside the main Daylo."

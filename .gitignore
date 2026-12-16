@@ -38,3 +38,5 @@ KEY_PASSWORD*.txt
 
 ext/dist/
 ext/build/
+exe_build_new/
+apk_build_new/

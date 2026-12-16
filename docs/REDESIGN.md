@@ -13,6 +13,18 @@ All in `docs/redesign/` in this repository:
 | Money (finance section) | `redesign/money.png` | `redesign/money.html` |
 | One "+" sheet, adding an expense | `redesign/add-sheet.png` | `redesign/add-sheet.html` |
 
+**Every screen of the app is drawn** (added 2026-12-15): open `redesign/overview.html` for all of them on one
+page. The first three pages above were made by hand; the rest are generated:
+
+- Phone (390 x 844): Money tabs (Bills, Wishlist, Savings, Stats), sheets (entry detail, period list, project,
+  mindful pause, add task, add food, add bill), Tasks (list, calendar), Food (Today, Foods, Eating, Body),
+  notifications, Settings, Appearance, Users, Sync and the first-start screen.
+- PC (1440 x 900): Today, Money (Spending, Bills, Wishlist, Savings, Stats), Tasks, Food (Today, Eating, Body),
+  the Add panel, notifications and Settings. The real Daylo logo and lettering from `assets/` are used.
+- To change them: edit `redesign/kit.py` (shared pieces), `phone_pages.py` or `pc_pages.py`, then run
+  `python build.py` in `docs/redesign/` (pictures need Microsoft Edge installed; `python build.py pc-today`
+  makes one page).
+
 The `.html` files are plain, self-contained pages (only the Inter and Space Grotesk fonts load from Google
 Fonts). The numbers in them are made up. The same three screens are also on the owner's private Claude design
 canvas "Daylo redesign concept" (claude.ai), which only the owner can open; the files here are the full copy.
@@ -60,10 +72,11 @@ notebook: one big number that matters per screen, more space, details only when 
 - Spending / Bills / Wishlist / Savings / Stats become a row of pill tabs that can be swiped.
 - One split bar shows Need / Want / Bills against the salary, instead of several separate summary cards.
 
-### 5. PC version (not drawn yet)
+### 5. PC version
 
-Same colours and fonts; a left side menu instead of the bottom bar; Today as a 3-column dashboard; adding opens
-the same Expense / Task / Food panel.
+Same colours and fonts; a left side menu (Today, Money, Tasks, Food, then Notifications, Settings and the user)
+instead of the bottom bar; Today as a dashboard; adding opens the same Expense / Task / Food panel from the side.
+Drawn in `redesign/pc-*.png`.
 
 ## How it would be built (when the owner asks)
 
@@ -77,5 +90,7 @@ the same Expense / Task / Food panel.
 ## Not decided yet
 
 - Whether the owner wants this direction at all, or parts of it (for example only the unified "+" sheet).
-- Tasks and Food screens and a dark version were offered but not drawn.
-- The PC layout.
+- A dark version was offered but not drawn. The Foods tab on PC, recipes, meal prep, past-period editing and the
+  Food settings pages are not drawn either.
+- The green palette does not match the Daylo logo (purple, teal, coral); decide whether to bring the logo colours
+  into the accents.

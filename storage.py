@@ -126,6 +126,7 @@ class Store:
     @contextlib.contextmanager
     def lock(self, timeout: float = 10.0) -> Iterator[None]:
         """Exclusive cross-process lock on the data folder (held only while writing)."""
+        os.makedirs(self.base_dir, exist_ok=True)  # the folder may be new, or gone since start
         handle = open(os.path.join(self.base_dir, LOCK_FILE), "a+b")
         try:
             deadline = time.monotonic() + timeout
