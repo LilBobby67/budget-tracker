@@ -18,7 +18,7 @@ import flet as ft
 from storage import write_atomic
 
 from budget_data_manager import contrast_text_for_bg
-from charts import blend_hex_colors, with_alpha
+from charts import blend_hex_colors, calm, hue, set_calm, with_alpha
 from translations import tr
 
 _EMOJI = re.compile(
@@ -79,8 +79,18 @@ WORDMARK_RATIO = 720 / 290  # width over height of the wordmark pictures
 
 def wordmark(p: Dict[str, str], height: float) -> ft.Image:
     """The app name as drawn in the logo: white letters for dark themes, deep blue for light ones."""
-    name = "wordmark_on_dark.png" if _luminance(p["text"]) > 0.4 else "wordmark_on_light.png"
-    return ft.Image(src=name, height=height, width=round(height * WORDMARK_RATIO, 1), fit=ft.BoxFit.CONTAIN)
+    name = "wordmark_on_dark" if _luminance(p["text"]) > 0.4 else "wordmark_on_light"
+    return ft.Image(src=_logo_file(name), height=height, width=round(height * WORDMARK_RATIO, 1), fit=ft.BoxFit.CONTAIN)
+
+
+def logo_mark(size: float) -> ft.Image:
+    """The triangle of the logo."""
+    return ft.Image(src=_logo_file("logo_mark"), height=size, width=size, fit=ft.BoxFit.CONTAIN)
+
+
+def _logo_file(stem: str) -> str:
+    """Calm themes show muted copies of the logo pictures (made by tools/make_calm_logos.py)."""
+    return f"{stem}_calm.png" if calm() else f"{stem}.png"
 
 
 def daily_today_view(daily: Dict[str, object], cur: str, t: Callable[..., str]) -> Optional[Dict[str, object]]:
@@ -133,6 +143,7 @@ def contrast_ratio(a: str, b: str) -> float:
 
 def readable(color: str, backgrounds: Optional[list] = None) -> str:
     """``color`` darkened or lightened until it stands out on every background of the theme."""
+    color = hue(color)
     grounds = _backgrounds if backgrounds is None else backgrounds
     if not grounds or not (isinstance(color, str) and color.startswith("#") and len(color) == 7):
         return color
@@ -151,6 +162,7 @@ def ink(color: str, grounds: Optional[list] = None) -> str:
     """``color`` as a text colour: darkened or lightened until it reads on boxes and tinted headers."""
     if color in ("#FFFFFF", "#0F172A"):  # labels on filled buttons, not on the theme's boxes
         return color
+    color = hue(color)
     grounds = _text_grounds if grounds is None else grounds
     if not grounds or not (isinstance(color, str) and color.startswith("#") and len(color) == 7):
         return color
@@ -296,11 +308,11 @@ def titled(icon: str, text: ft.Text, size: float = 19) -> ft.Row:
     )
 
 
-def tag(label: str, hue: str, p: Dict[str, str], size: float) -> ft.Container:
+def tag(label: str, tint: str, p: Dict[str, str], size: float) -> ft.Container:
     """Small, faintly tinted label."""
     return ft.Container(
-        content=ft.Text(label, size=size, weight=ft.FontWeight.W_500, color=ink(blend_hex_colors(p["text"], hue, 0.6))),
-        bgcolor=with_alpha(hue, 0.12),
+        content=ft.Text(label, size=size, weight=ft.FontWeight.W_500, color=ink(blend_hex_colors(p["text"], tint, 0.6))),
+        bgcolor=with_alpha(tint, 0.12),
         border_radius=6,
         padding=ft.Padding.symmetric(horizontal=7, vertical=1),
     )
@@ -309,59 +321,83 @@ def tag(label: str, hue: str, p: Dict[str, str], size: float) -> ft.Container:
 DUE_HUE, OVERDUE_HUE, REMINDER_HUE = "#2563EB", "#E11D48", "#9333EA"
 
 
-def date_badge(icon: str, label: str, hue: str, p: Dict[str, str], size: float) -> ft.Container:
+def date_badge(icon: str, label: str, tint: str, p: Dict[str, str], size: float) -> ft.Container:
     """A task's date label: the icon and colour tell a due date from a reminder at a glance."""
-    shade = ink(blend_hex_colors(p["text"], hue, 0.75))
+    shade = ink(blend_hex_colors(p["text"], tint, 0.75))
     return ft.Container(
         content=ft.Row(
             [ft.Icon(icon, size=size + 3, color=shade), ft.Text(label, size=size, weight=ft.FontWeight.W_600, color=shade)],
             spacing=4,
             tight=True,
         ),
-        bgcolor=with_alpha(hue, 0.14),
-        border=ft.Border.all(1, with_alpha(hue, 0.45)),
+        bgcolor=with_alpha(tint, 0.14),
+        border=ft.Border.all(1, with_alpha(tint, 0.45)),
         border_radius=6,
         padding=ft.Padding.symmetric(horizontal=7, vertical=2),
     )
 
 
+HEADER_RADIUS, FOLDER_RADIUS = 12, 10
 FOLDER_COLORS = ["#E5484D", "#F97316", "#F59E0B", "#10B981", "#14B8A6", "#3B82F6", "#8B5CF6", "#EC4899"]
 
 
 def folder_look(color: str, p: Dict[str, str]) -> Dict[str, object]:
-    """Container colours of a folder header: faint tint and a stripe, or the plain look without a colour."""
+    """Look of a folder header: a rounded band, faintly tinted in the folder's colour, or plain without one.
+    The border is even on every side: Flutter cannot round the corners of a box whose sides differ."""
     if not color:
-        return {"bgcolor": p["surface_alt"], "border": ft.Border.all(1, p["border"])}
-    edge = ft.BorderSide(1, with_alpha(color, 0.55))
+        return {"bgcolor": p["surface_alt"], "border": ft.Border.all(1, p["border"]), "border_radius": FOLDER_RADIUS}
+    color = hue(color)
     return {
-        "bgcolor": blend_hex_colors(p["surface_alt"], color, 0.16),
-        "border": ft.Border(left=ft.BorderSide(5, color), top=edge, right=edge, bottom=edge),
+        "bgcolor": blend_hex_colors(p["surface_alt"], color, 0.12 if calm() else 0.18),
+        "border": ft.Border.all(1.2, with_alpha(color, 0.6)),
+        "border_radius": FOLDER_RADIUS,
     }
 
 
-def header_look(hue: str, p: Dict[str, str]) -> Dict[str, object]:
-    """Main section headers: a clearly tinted band with a thick stripe, unlike the rows and folders below."""
-    edge = ft.BorderSide(1, with_alpha(hue, 0.7))
+# Transactions tab sections by their icon. Calm themes bring their own colours for them ("sec_..." in the palette).
+_SECTIONS = {"PAYMENTS": "sec_income", "AUTORENEW": "sec_bills", "CALENDAR": "sec_dues", "RECEIPT": "sec_other"}
+
+
+def section_hue(icon, p: Dict[str, str]) -> str:
+    """Colour of a Transactions section header: the calm theme's own, or the icon's colour."""
+    name = getattr(icon, "name", str(icon))
+    for prefix, key in _SECTIONS.items():
+        if name.startswith(prefix) and key in p:
+            return p[key]
+    return icon_color(icon, p["primary"])
+
+
+def section_header_look(icon, label: ft.Row, p: Dict[str, str]) -> Dict[str, object]:
+    """``header_look`` for a Transactions section, with the label's icon in the same colour."""
+    tint = section_hue(icon, p)
+    label.controls[0].color = readable(tint)
+    return header_look(tint, p)
+
+
+def header_look(tint: str, p: Dict[str, str]) -> Dict[str, object]:
+    """Main section headers: a clearly tinted rounded band, stronger than the folders below."""
+    tint = hue(tint)
     return {
-        "bgcolor": blend_hex_colors(p["surface"], hue, 0.24),
-        "border": ft.Border(left=ft.BorderSide(6, hue), top=edge, right=edge, bottom=edge),
+        "bgcolor": blend_hex_colors(p["surface"], tint, 0.18 if calm() else 0.24),
+        "border": ft.Border.all(1.4, with_alpha(tint, 0.5 if calm() else 0.7)),
+        "border_radius": HEADER_RADIUS,
     }
 
 
 def heading(icon, text: ft.Text, size: float = 38) -> ft.Row:
     """Popup and sheet title: the icon in a tinted rounded square, then the text."""
     warns = str(text.color or "").upper() in _WARNING_TEXT
-    hue = text.color if warns else icon_color(icon, "#6366F1")
+    tint = text.color if warns else icon_color(icon, "#6366F1")
     expand, text.expand = text.expand, True
     text.weight = ft.FontWeight.BOLD
     return ft.Row(
         [
             ft.Container(
-                content=ft.Icon(icon, size=size * 0.55, color=hue),
+                content=ft.Icon(icon, size=size * 0.55, color=tint),
                 width=size,
                 height=size,
                 border_radius=10,
-                bgcolor=with_alpha(hue, 0.14),
+                bgcolor=with_alpha(tint, 0.14),
                 alignment=ft.Alignment.CENTER,
             ),
             text,
@@ -542,7 +578,7 @@ def color_picker(current: str, on_pick: Callable[[str], None], p: Dict[str, str]
                 width=size,
                 height=size,
                 border_radius=size / 2,
-                bgcolor=value or None,
+                bgcolor=hue(value) or None,
                 border=ft.Border.all(3 if value == selected else 1, p["text"] if value == selected else p["border"]),
                 content=None if value else ft.Icon(ft.Icons.BLOCK_ROUNDED, size=size * 0.6, color=p["muted"]),
                 alignment=ft.Alignment.CENTER,
@@ -566,10 +602,14 @@ def color_picker(current: str, on_pick: Callable[[str], None], p: Dict[str, str]
 
 def refine_palette(p: Dict[str, str]) -> Dict[str, str]:
     """Same theme colours, applied with restraint: hairline borders and neutral surfaces."""
-    p = dict(p)
-    # Pull the page background and the boxes on it further apart.
+    cap = p.pop("calm", None)
+    set_calm(float(cap) if cap else None)
+    p = {k: hue(v) for k, v in p.items()}
+    # Pull the page background and the boxes on it further apart (calm themes are drawn that way already).
     r, g, b = (int(p["bg"].lstrip("#")[i : i + 2], 16) for i in (0, 2, 4))
-    if 0.299 * r + 0.587 * g + 0.114 * b < 128:  # dark theme
+    if cap:
+        pass
+    elif 0.299 * r + 0.587 * g + 0.114 * b < 128:  # dark theme
         p["bg"] = blend_hex_colors(p["bg"], "#000000", 0.45)
         p["surface"] = blend_hex_colors(p["surface"], "#FFFFFF", 0.04)
     else:
@@ -601,9 +641,9 @@ def refine_palette(p: Dict[str, str]) -> Dict[str, str]:
     # Tags keep their own hue, as a faint tint.
     tints = {"badge_rec": "#8B5CF6", "badge_bill": "#3B82F6", "badge_day": "#10B981",
              "badge_need": "#10B981", "badge_want": "#F59E0B"}
-    for name, hue in tints.items():
-        p[name + "_bg"] = blend_hex_colors(surface, hue, 0.13)
-        p[name + "_fg"] = blend_hex_colors(text, hue, 0.6)
+    for name, tint in tints.items():
+        p[name + "_bg"] = blend_hex_colors(surface, tint, 0.13)
+        p[name + "_fg"] = blend_hex_colors(text, tint, 0.6)
     for name in ("chip_want", "chip_need"):
         p[name + "_bg"] = alt
     p["chip_want_fg"] = p["chip_need_fg"] = text
@@ -666,7 +706,7 @@ def span_color(p: Dict[str, str], task: Dict[str, object], today: date, index: i
         return p["success"]
     if str(task.get("due_date") or "") < today.isoformat():
         return p["danger"]
-    return SPAN_COLORS[index % len(SPAN_COLORS)]
+    return hue(SPAN_COLORS[index % len(SPAN_COLORS)])
 
 
 def span_overlay(
@@ -689,19 +729,24 @@ def span_overlay(
                 parts.append(ft.Container(expand=seg.first - column))
             color = span_color(p, seg.task, today, (colors or {}).get(seg.task.get("id"), 0))
             round_left, round_right = 0 if seg.from_before else 5, 0 if seg.goes_on else 5
+            # The outer box rounds and clips; the stripe sits on the inner one (a one-sided border on a rounded
+            # box would square its corners).
             parts.append(ft.Container(
                 expand=seg.last - seg.first + 1,
                 height=bar_h,
                 bgcolor=with_alpha(color, 0.32),
-                border=None if seg.from_before else ft.Border.only(left=ft.BorderSide(3, color)),
                 border_radius=ft.BorderRadius(top_left=round_left, top_right=round_right, bottom_left=round_left, bottom_right=round_right),
+                clip_behavior=ft.ClipBehavior.ANTI_ALIAS,
                 margin=ft.Margin(gap, 0, gap, 0),  # the same inset as the day cells, so every bar lines up
-                padding=ft.Padding(7 if seg.from_before else 4, 0, 2, 0),  # text lines up with or without the accent stripe
-                alignment=ft.Alignment.CENTER_LEFT,
-                content=ft.Text(
-                    str(seg.task.get("title", "")), size=size, weight=ft.FontWeight.W_600, color=p["text"],
-                    max_lines=1, overflow=ft.TextOverflow.ELLIPSIS,
-                    style=ft.TextStyle(decoration=ft.TextDecoration.LINE_THROUGH) if seg.task.get("done") else None,
+                content=ft.Container(
+                    border=None if seg.from_before else ft.Border.only(left=ft.BorderSide(3, color)),
+                    padding=ft.Padding(7 if seg.from_before else 4, 0, 2, 0),  # text lines up with or without the stripe
+                    alignment=ft.Alignment.CENTER_LEFT,
+                    content=ft.Text(
+                        str(seg.task.get("title", "")), size=size, weight=ft.FontWeight.W_600, color=p["text"],
+                        max_lines=1, overflow=ft.TextOverflow.ELLIPSIS,
+                        style=ft.TextStyle(decoration=ft.TextDecoration.LINE_THROUGH) if seg.task.get("done") else None,
+                    ),
                 ),
             ))
             column = seg.last + 1

@@ -1,6 +1,6 @@
 # Continuing work on another PC
 
-State as of 2026-12-16: `main` is the working branch and v2.19.0 is the latest tag (v2.18.1 only makes the data folder
+State as of 2026-12-16: `main` is the working branch and v2.20.0 is the latest tag (v2.18.1 only makes the data folder
 before its lock file, which crashed a fresh folder). Older `feature/*`, `fix/*` and `ui/*` branches are finished work.
 
 **Redesign work lives on the branch `daylo-new`** (not in `main`): a separate phone-layout app on the real data layer,
@@ -255,6 +255,25 @@ Commit to `main`, then push a `v*` tag. GitHub tests, builds, signs and publishe
 
 - Nothing else is needed: exchange rates use a public address without a key (`API.env` is no longer read).
 - Personal data (`budget_data.json`, `budget_config.json`, `monthly_data/`, `backups/`) is git-ignored too.
+
+## v2.20.0: calm themes, rounded headers, phone fixes
+
+- **Calm themes**: seven muted themes (`CALM_THEMES` in `budget_data_manager.py`, built by `_calm_palette`), one
+  partner per standard theme, listed as their own group in both theme pickers. New users start on Calm Slate
+  (`DEFAULT_COLOR_THEME`); saved settings keep their theme. A calm palette carries `"calm"` (a saturation cap):
+  `refine_palette` turns it on with `charts.set_calm`, and `charts.hue` then mutes every colour, also the fixed ones
+  (categories, folders, charts, tags, avatars). `blend_hex_colors`, `with_alpha`, `readable`, `ink` and canvas
+  `charts.paint` pass colours through it; hard-coded hex in the UI files is wrapped in `tone(...)`. It is process-wide
+  state, so `conftest.py` resets it for every test. Calm themes have their own Transactions header colours
+  (`sec_income` etc., `ui_kit.section_hue`) and muted logo pictures (`assets/*_calm.png`, made by
+  `tools/make_calm_logos.py`).
+- **Rounded headers**: section headers, folders and accent cards had a thicker left border, which makes Flutter drop
+  the rounded corners. Headers and folders now have an even border (`HEADER_RADIUS`, `FOLDER_RADIUS`); accent cards,
+  calendar chips and multi-day bars keep their stripe inside a rounded box that clips it. Phone list headers share
+  one height, `HEADER_H` in `flet_app.py`.
+- **Phone fixes**: the Wishlist "+" form crashed (`titled()` wrapped around a `heading()`, also in two other places).
+  The Settings panel fills the space under the app bar (the overlay starts below it; a height from the whole screen
+  pushed its top under the bar), the settings button closes it again, and the + button hides while it is open.
 
 ## v2.19.0: food data safety, sync guard, phone Settings panel
 

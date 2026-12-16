@@ -6,6 +6,7 @@ from typing import Callable, Dict, List, Optional
 import flet as ft
 
 import profiles
+from charts import hue as tone
 from ui_kit import heading
 
 Translate = Callable[..., str]
@@ -40,7 +41,7 @@ def _swatches(chosen: List[str], on_pick: Callable[[], None]) -> ft.Control:
         for dot, color in zip(dots, profiles.COLORS):
             on = color == chosen[0]
             dot.border = ft.Border.all(3, "#FFFFFF" if on else "transparent")
-            dot.shadow = ft.BoxShadow(blur_radius=4, color=color) if on else None
+            dot.shadow = ft.BoxShadow(blur_radius=4, color=tone(color)) if on else None
 
     def pick(color: str):
         def handler(_e) -> None:
@@ -50,7 +51,7 @@ def _swatches(chosen: List[str], on_pick: Callable[[], None]) -> ft.Control:
         return handler
 
     for color in profiles.COLORS:
-        dots.append(ft.Container(width=30, height=30, border_radius=15, bgcolor=color, ink=True, on_click=pick(color)))
+        dots.append(ft.Container(width=30, height=30, border_radius=15, bgcolor=tone(color), ink=True, on_click=pick(color)))
     paint()
     return ft.Row(dots, wrap=True, spacing=8, run_spacing=8)
 
@@ -130,7 +131,7 @@ def open_switcher(page: ft.Page, p: Dict[str, str], t: Translate) -> None:
             ft.OutlinedButton(
                 content=ft.Row(
                     [
-                        ft.Icon(ft.Icons.CHECK_CIRCLE if active else ft.Icons.PERSON, size=18, color=user["color"]),
+                        ft.Icon(ft.Icons.CHECK_CIRCLE if active else ft.Icons.PERSON, size=18, color=tone(user["color"])),
                         ft.Text(_name(t, user), size=13, color=p["text"], expand=True,
                                 max_lines=1, overflow=ft.TextOverflow.ELLIPSIS),
                     ],
@@ -186,7 +187,7 @@ def bar_button(
     return ft.Container(
         content=ft.Row(
             [
-                ft.Icon(ft.Icons.ACCOUNT_CIRCLE if not show_name else ft.Icons.PERSON, color=current["color"], size=size),
+                ft.Icon(ft.Icons.ACCOUNT_CIRCLE if not show_name else ft.Icons.PERSON, color=tone(current["color"]), size=size),
                 *([ft.Text(
                     name, size=font, weight=ft.FontWeight.W_600, color=color, no_wrap=True, max_lines=1,
                     overflow=ft.TextOverflow.ELLIPSIS,

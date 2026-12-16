@@ -6,7 +6,9 @@ Pure view helpers: no app state, no data access. Everything receives plain data 
 from __future__ import annotations
 
 import asyncio
+import colorsys
 import math
+from functools import lru_cache
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 import flet as ft
@@ -17,6 +19,52 @@ CANVAS_RESIZE_INTERVAL_MS = 200
 CANVAS_RESIZE_SETTLE_SEC = 0.25
 
 
+# Calm themes: every colour, also the fixed ones (folders, categories, charts), is toned down to at most this
+# saturation (0..1). None for the other themes, which keep their colours exactly as they are.
+_calm: List[Optional[float]] = [None]
+
+
+def set_calm(cap: Optional[float]) -> None:
+    _calm[0] = cap
+
+
+def calm() -> bool:
+    """Whether a calm theme is on screen."""
+    return _calm[0] is not None
+
+
+def hue(color: str) -> str:
+    """``color`` as the theme on screen shows it: unchanged, or muted under a calm theme."""
+    cap = _calm[0]
+    if cap is None or not isinstance(color, str):
+        return color
+    return _muted(color, cap)
+
+
+@lru_cache(maxsize=4096)
+def _muted(color: str, cap: float) -> str:
+    s = color.strip().lstrip("#")
+    alpha = ""
+    if len(s) == 8:
+        alpha, s = s[:2], s[2:]
+    if len(s) != 6:
+        return color
+    try:
+        r, g, b = (int(s[i : i + 2], 16) / 255 for i in (0, 2, 4))
+    except ValueError:
+        return color
+    h, light, sat = colorsys.rgb_to_hls(r, g, b)
+    if sat <= cap:
+        return color
+    r, g, b = colorsys.hls_to_rgb(h, light, cap)
+    return f"#{alpha}{round(r * 255):02X}{round(g * 255):02X}{round(b * 255):02X}"
+
+
+def paint(color: Optional[str] = None, **kw) -> ft.Paint:
+    """A canvas paint in the colour the theme on screen shows."""
+    return ft.Paint(color=hue(color) if color else color, **kw)
+
+
 def _ink(color: str) -> str:
     from ui_kit import ink  # imported here: ui_kit itself imports this module
 
@@ -25,8 +73,8 @@ def _ink(color: str) -> str:
 
 def blend_hex_colors(hex_a: str, hex_b: str, ratio_b: float) -> str:
     """Blend two '#RRGGBB' hex colors linearly; ratio_b=0 returns hex_a, 1 returns hex_b."""
-    sa = (hex_a or "").strip().lstrip("#")
-    sb = (hex_b or "").strip().lstrip("#")
+    sa = (hue(hex_a) or "").strip().lstrip("#")
+    sb = (hue(hex_b) or "").strip().lstrip("#")
     if len(sa) != 6 or len(sb) != 6:
         return hex_a
     try:
@@ -43,7 +91,7 @@ def blend_hex_colors(hex_a: str, hex_b: str, ratio_b: float) -> str:
 
 def with_alpha(hex_color: str, alpha: float) -> str:
     """Return #AARRGGBB color string for Flet Paint/Container transparency."""
-    s = (hex_color or "#6366F1").strip().lstrip("#")
+    s = (hue(hex_color) or "#6366F1").strip().lstrip("#")
     if len(s) == 8:
         s = s[2:]
     if len(s) != 6:
@@ -129,7 +177,7 @@ def build_donut_chart(
                 start_angle=0.0,
                 sweep_angle=math.tau,
                 use_center=False,
-                paint=ft.Paint(
+                paint=paint(
                     color=p["progress_track"],
                     stroke_width=stroke,
                     style=ft.PaintingStyle.STROKE,
@@ -152,7 +200,7 @@ def build_donut_chart(
                     start_angle=angle,
                     sweep_angle=sweep,
                     use_center=False,
-                    paint=ft.Paint(
+                    paint=paint(
                         color=color,
                         stroke_width=stroke,
                         style=ft.PaintingStyle.STROKE,
@@ -211,7 +259,7 @@ def build_vertical_bar_chart(
         max_v = max([v for _, v, _ in bars] + ([ref_line[0]] if ref_line else []) + [1.0]) * 1.16
 
         # Horizontal gridlines & Y ticks
-        grid_paint = ft.Paint(color=with_alpha(p["border_strong"], 0.2), stroke_width=1.0, style=ft.PaintingStyle.STROKE)
+        grid_paint = paint(color=with_alpha(p["border_strong"], 0.2), stroke_width=1.0, style=ft.PaintingStyle.STROKE)
         for i in range(5):
             frac = i / 4.0
             y = pad_t + ch * (1.0 - frac)
@@ -241,7 +289,7 @@ def build_vertical_bar_chart(
                         width=bar_w,
                         height=bh,
                         border_radius=ft.BorderRadius.only(top_left=4, top_right=4),
-                        paint=ft.Paint(color=color, style=ft.PaintingStyle.FILL),
+                        paint=paint(color=color, style=ft.PaintingStyle.FILL),
                     )
                 )
             shapes.append(
@@ -276,7 +324,7 @@ def build_vertical_bar_chart(
                     ry,
                     pad_l + cw,
                     ry,
-                    paint=ft.Paint(
+                    paint=paint(
                         color=rcolor,
                         stroke_width=1.6,
                         stroke_dash_pattern=[6, 4],
@@ -326,7 +374,7 @@ def build_savings_monthly_chart(
         zero_y = pad_t + (max_pos / span) * ch
 
         # Gridlines
-        grid_paint = ft.Paint(color=with_alpha(p["border_strong"], 0.2), stroke_width=1.0, style=ft.PaintingStyle.STROKE)
+        grid_paint = paint(color=with_alpha(p["border_strong"], 0.2), stroke_width=1.0, style=ft.PaintingStyle.STROKE)
         for frac in (0.0, 0.5, 1.0):
             v = min_neg + span * frac
             y = pad_t + ch - frac * ch
@@ -348,7 +396,7 @@ def build_savings_monthly_chart(
                 zero_y,
                 pad_l + cw,
                 zero_y,
-                paint=ft.Paint(color=p["border_strong"], stroke_width=1.3, style=ft.PaintingStyle.STROKE),
+                paint=paint(color=p["border_strong"], stroke_width=1.3, style=ft.PaintingStyle.STROKE),
             )
         )
 
@@ -368,7 +416,7 @@ def build_savings_monthly_chart(
                             width=bar_w,
                             height=max(2.0, bar_h),
                             border_radius=ft.BorderRadius.only(top_left=4, top_right=4),
-                            paint=ft.Paint(color="#10B981", style=ft.PaintingStyle.FILL),
+                            paint=paint(color="#10B981", style=ft.PaintingStyle.FILL),
                         )
                     )
                 if net > 0:
@@ -389,7 +437,7 @@ def build_savings_monthly_chart(
                         width=bar_w,
                         height=max(2.0, bar_h),
                         border_radius=ft.BorderRadius.only(bottom_left=4, bottom_right=4),
-                        paint=ft.Paint(color="#F43F5E", style=ft.PaintingStyle.FILL),
+                        paint=paint(color="#F43F5E", style=ft.PaintingStyle.FILL),
                     )
                 )
                 shapes.append(
@@ -425,7 +473,7 @@ def build_savings_monthly_chart(
                     ay,
                     pad_l + cw,
                     ay,
-                    paint=ft.Paint(
+                    paint=paint(
                         color=p["primary_text"],
                         stroke_width=1.6,
                         stroke_dash_pattern=[6, 4],
@@ -481,7 +529,7 @@ def build_savings_growth_chart(
             return x, y
 
         # Horizontal gridlines & Y ticks
-        grid_paint = ft.Paint(color=with_alpha(p["border_strong"], 0.2), stroke_width=1.0, style=ft.PaintingStyle.STROKE)
+        grid_paint = paint(color=with_alpha(p["border_strong"], 0.2), stroke_width=1.0, style=ft.PaintingStyle.STROKE)
         for i in range(5):
             frac = i / 4.0
             y = pad_t + ch * (1.0 - frac)
@@ -512,7 +560,7 @@ def build_savings_growth_chart(
             boost_area_elems.append(cv.Path.LineTo(px, py))
         boost_area_elems.append(cv.Path.LineTo(pad_l + cw, pad_t + ch))
         boost_area_elems.append(cv.Path.Close())
-        shapes.append(cv.Path(elements=boost_area_elems, paint=ft.Paint(color=with_alpha("#10B981", 0.14), style=ft.PaintingStyle.FILL)))
+        shapes.append(cv.Path(elements=boost_area_elems, paint=paint(color=with_alpha("#10B981", 0.14), style=ft.PaintingStyle.FILL)))
 
         # Translucent area under Same Pace curve
         same_area_elems: List[Any] = []
@@ -524,7 +572,7 @@ def build_savings_growth_chart(
             same_area_elems.append(cv.Path.LineTo(px, py))
         same_area_elems.append(cv.Path.LineTo(pad_l + cw, pad_t + ch))
         same_area_elems.append(cv.Path.Close())
-        shapes.append(cv.Path(elements=same_area_elems, paint=ft.Paint(color=with_alpha(p["primary_text"], 0.13), style=ft.PaintingStyle.FILL)))
+        shapes.append(cv.Path(elements=same_area_elems, paint=paint(color=with_alpha(p["primary_text"], 0.13), style=ft.PaintingStyle.FILL)))
 
         def _stroke_series(vals: List[float], color: str, stroke_w: float, dashed: bool = False):
             elems: List[Any] = []
@@ -540,7 +588,7 @@ def build_savings_growth_chart(
             }
             if dashed:
                 paint_kw["stroke_dash_pattern"] = [5, 4]
-            shapes.append(cv.Path(elements=elems, paint=ft.Paint(**paint_kw)))
+            shapes.append(cv.Path(elements=elems, paint=paint(**paint_kw)))
 
         _stroke_series(s_no, p["muted"], 1.5, dashed=True)
         _stroke_series(s_same, p["primary"], 2.4, dashed=False)
@@ -556,7 +604,7 @@ def build_savings_growth_chart(
                     gy,
                     pad_l + cw,
                     gy,
-                    paint=ft.Paint(
+                    paint=paint(
                         color="#F59E0B",
                         stroke_width=1.6,
                         stroke_dash_pattern=[6, 4],
@@ -576,10 +624,10 @@ def build_savings_growth_chart(
 
         # Endpoint dots
         ex, ey_same = _xy(total_m, s_same[-1])
-        shapes.append(cv.Circle(ex, ey_same, 4.0, paint=ft.Paint(color=p["primary_text"], style=ft.PaintingStyle.FILL)))
+        shapes.append(cv.Circle(ex, ey_same, 4.0, paint=paint(color=p["primary_text"], style=ft.PaintingStyle.FILL)))
         if proj["extra_monthly"] > 0:
             exb, ey_boost = _xy(total_m, s_boost[-1])
-            shapes.append(cv.Circle(exb, ey_boost, 4.5, paint=ft.Paint(color="#10B981", style=ft.PaintingStyle.FILL)))
+            shapes.append(cv.Circle(exb, ey_boost, 4.5, paint=paint(color="#10B981", style=ft.PaintingStyle.FILL)))
 
         # X-axis year ticks
         tick_step = 1 if years <= 5 else 2
@@ -625,7 +673,7 @@ def build_year_trend_chart(
             [max(float(b["income"]), float(b["spent"])) for b in monthly] + [avg_spent, 10.0]
         ) * 1.15
 
-        grid_paint = ft.Paint(color=with_alpha(p["border_strong"], 0.2), stroke_width=1.0, style=ft.PaintingStyle.STROKE)
+        grid_paint = paint(color=with_alpha(p["border_strong"], 0.2), stroke_width=1.0, style=ft.PaintingStyle.STROKE)
         for i in range(5):
             frac = i / 4.0
             y = pad_t + ch * (1.0 - frac)
@@ -657,7 +705,7 @@ def build_year_trend_chart(
                         width=bar_w,
                         height=max(2.0, ih),
                         border_radius=ft.BorderRadius.only(top_left=4, top_right=4),
-                        paint=ft.Paint(color="#10B981", style=ft.PaintingStyle.FILL),
+                        paint=paint(color="#10B981", style=ft.PaintingStyle.FILL),
                     )
                 )
             if sh > 0.5:
@@ -668,7 +716,7 @@ def build_year_trend_chart(
                         width=bar_w,
                         height=max(2.0, sh),
                         border_radius=ft.BorderRadius.only(top_left=4, top_right=4),
-                        paint=ft.Paint(color="#F43F5E", style=ft.PaintingStyle.FILL),
+                        paint=paint(color="#F43F5E", style=ft.PaintingStyle.FILL),
                     )
                 )
             shapes.append(
@@ -689,7 +737,7 @@ def build_year_trend_chart(
                     ay,
                     pad_l + cw,
                     ay,
-                    paint=ft.Paint(
+                    paint=paint(
                         color="#F59E0B",
                         stroke_width=1.6,
                         stroke_dash_pattern=[6, 4],
@@ -750,7 +798,7 @@ def build_balance_curve_chart(
         def Y(v: float) -> float:
             return pad_t + ch * (1.0 - (v - lo) / span)
 
-        grid = ft.Paint(color=with_alpha(p["border_strong"], 0.2), stroke_width=1.0, style=ft.PaintingStyle.STROKE)
+        grid = paint(color=with_alpha(p["border_strong"], 0.2), stroke_width=1.0, style=ft.PaintingStyle.STROKE)
         for k in range(5):
             frac = k / 4.0
             y = pad_t + ch * (1.0 - frac)
@@ -768,22 +816,22 @@ def build_balance_curve_chart(
             shapes.append(
                 cv.Line(
                     pad_l, Y(0.0), pad_l + cw, Y(0.0),
-                    paint=ft.Paint(color=p["danger_text"], stroke_width=1.4, stroke_dash_pattern=[5, 4], style=ft.PaintingStyle.STROKE),
+                    paint=paint(color=p["danger_text"], stroke_width=1.4, stroke_dash_pattern=[5, 4], style=ft.PaintingStyle.STROKE),
                 )
             )
-        solid = ft.Paint(color=p["primary_text"], stroke_width=2.4, style=ft.PaintingStyle.STROKE)
-        faded = ft.Paint(color=with_alpha(p["primary_text"], 0.38), stroke_width=2.4, style=ft.PaintingStyle.STROKE)
+        solid = paint(color=p["primary_text"], stroke_width=2.4, style=ft.PaintingStyle.STROKE)
+        faded = paint(color=with_alpha(p["primary_text"], 0.38), stroke_width=2.4, style=ft.PaintingStyle.STROKE)
         for i in range(n - 1):
-            paint = solid if i < solid_until else faded
-            shapes.append(cv.Line(X(i), Y(balances[i]), X(i + 1), Y(balances[i]), paint=paint))
+            pen = solid if i < solid_until else faded
+            shapes.append(cv.Line(X(i), Y(balances[i]), X(i + 1), Y(balances[i]), paint=pen))
             if balances[i + 1] != balances[i]:
-                shapes.append(cv.Line(X(i + 1), Y(balances[i]), X(i + 1), Y(balances[i + 1]), paint=paint))
+                shapes.append(cv.Line(X(i + 1), Y(balances[i]), X(i + 1), Y(balances[i + 1]), paint=pen))
         if today_index is not None and 0 <= today_index < n:
             tx = X(today_index)
             shapes.append(
-                cv.Line(tx, pad_t, tx, pad_t + ch, paint=ft.Paint(color=with_alpha(p["muted"], 0.7), stroke_width=1.0, stroke_dash_pattern=[3, 3], style=ft.PaintingStyle.STROKE))
+                cv.Line(tx, pad_t, tx, pad_t + ch, paint=paint(color=with_alpha(p["muted"], 0.7), stroke_width=1.0, stroke_dash_pattern=[3, 3], style=ft.PaintingStyle.STROKE))
             )
-            shapes.append(cv.Circle(tx, Y(balances[today_index]), 4.5, paint=ft.Paint(color=p["primary_text"], style=ft.PaintingStyle.FILL)))
+            shapes.append(cv.Circle(tx, Y(balances[today_index]), 4.5, paint=paint(color=p["primary_text"], style=ft.PaintingStyle.FILL)))
             shapes.append(
                 cv.Text(
                     x=tx, y=pad_t - 9.0, value=today_label, alignment=ft.Alignment.CENTER,

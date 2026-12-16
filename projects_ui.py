@@ -11,6 +11,7 @@ import flet as ft
 
 from budget_data_manager import contrast_text_for_bg, entry_amount
 from translations import nice_date, tr_category
+from charts import hue as tone
 from ui_kit import CATEGORY_COLORS, ink, tag
 
 PROJECT_HUE = "#0EA5E9"
@@ -22,7 +23,7 @@ def project_tag(data_mgr, entry: Dict[str, Any], p: Dict[str, str], size: float,
     project = data_mgr.get_project(entry.get("project"))
     if project is None:
         return None
-    chip = tag("◆ " + project["name"], PROJECT_HUE, p, size)
+    chip = tag("◆ " + project["name"], tone(PROJECT_HUE), p, size)
     if on_click is not None:
         chip.on_click = lambda _e, pid=project["id"]: on_click(pid)
         chip.ink = True
@@ -80,12 +81,12 @@ def build_project_chips(
         on = state["sel"] == project["id"]
         is_default = data_mgr.project_is_default(project)
         label = project["name"] + (f"  ·  {t('proj_default_mark')}" if is_default else "")
-        bg = PROJECT_HUE if on else p["surface_alt"]
-        fg = contrast_text_for_bg(PROJECT_HUE) if on else p["text"]
+        bg = tone(PROJECT_HUE) if on else p["surface_alt"]
+        fg = contrast_text_for_bg(tone(PROJECT_HUE)) if on else p["text"]
         return ft.Container(
             content=ft.Text(label, size=size, weight=ft.FontWeight.W_600 if on else ft.FontWeight.W_500, color=fg),
             bgcolor=bg,
-            border=ft.Border.all(1, PROJECT_HUE if (on or is_default) else p["border"]),
+            border=ft.Border.all(1, tone(PROJECT_HUE) if (on or is_default) else p["border"]),
             border_radius=16,
             padding=ft.Padding(11, 6, 11, 6),
             on_click=None if disabled else (lambda _e, pid=project["id"]: choose(pid)),
@@ -175,7 +176,7 @@ def build_project_view(
         out.append(ft.Row(
             [ft.Text("◆ " + project["name"], size=fs(18), weight=ft.FontWeight.BOLD, color=p["text"], expand=True,
                      max_lines=2, overflow=ft.TextOverflow.ELLIPSIS),
-             *([tag(t("proj_archived"), "#64748B", p, fs(11))] if closed else []),
+             *([tag(t("proj_archived"), tone("#64748B"), p, fs(11))] if closed else []),
              ft.IconButton(icon=ft.Icons.CLOSE_ROUNDED, icon_color=p["muted"], on_click=lambda _e: on_close())],
             vertical_alignment=ft.CrossAxisAlignment.CENTER, spacing=4,
         ))
@@ -188,7 +189,7 @@ def build_project_view(
             out.append(ft.Text(span, size=size, color=p["muted"]))
         if summary["by_category"]:
             out.append(ft.Row(
-                [tag(f"{tr_category(lang, c)}  {fmt_money(v)}", CATEGORY_COLORS.get(c, "#64748B"), p, fs(11))
+                [tag(f"{tr_category(lang, c)}  {fmt_money(v)}", CATEGORY_COLORS.get(c, tone("#64748B")), p, fs(11))
                  for c, v in summary["by_category"]],
                 spacing=5, run_spacing=5, wrap=True,
             ))
@@ -290,7 +291,7 @@ def _project_row(r: Dict[str, Any], p, t, lang, fmt_money, fs, on_edit) -> ft.Co
     cat = item.get("category", "Other")
     meta = ft.Row(
         [ft.Text(nice_date(lang, item.get("date", "")), size=fs(11.5), color=p["muted"]),
-         tag(tr_category(lang, cat), CATEGORY_COLORS.get(cat, "#64748B"), p, fs(10.5))],
+         tag(tr_category(lang, cat), CATEGORY_COLORS.get(cat, tone("#64748B")), p, fs(10.5))],
         spacing=6, wrap=True, run_spacing=3,
     )
     right: List[ft.Control] = [ft.Text(fmt_money(entry_amount(item)), size=fs(14), weight=ft.FontWeight.W_600, color=p["text"])]
@@ -361,7 +362,7 @@ def build_project_list(
             ),
             padding=ft.Padding(12, 10, 12, 10),
             border_radius=10,
-            border=ft.Border.all(1, PROJECT_HUE if default else p["border"]),
+            border=ft.Border.all(1, tone(PROJECT_HUE) if default else p["border"]),
             bgcolor=p["surface_alt"],
             opacity=0.75 if project.get("closed") else 1.0,
             on_click=lambda _e, pid=project["id"]: on_open(pid),

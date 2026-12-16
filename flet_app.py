@@ -21,7 +21,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 
 import flet as ft
 
-from charts import blend_hex_colors, build_balance_curve_chart, build_donut_chart, with_alpha
+from charts import blend_hex_colors, build_balance_curve_chart, build_donut_chart, hue as tone, with_alpha
 from update_ui import build_update_section, notify_if_update
 import profiles
 import salary_check
@@ -74,7 +74,7 @@ from ui_kit import (
     style_popups,
     heading,
     months_picker,
-    color_picker, colored_icon, emoji_choice, emoji_picker, folder_look, header_look, icon_color, readable, refine_palette, strip_emoji, tag, titled,
+    color_picker, logo_mark, section_header_look, colored_icon, emoji_choice, emoji_picker, folder_look, icon_color, readable, refine_palette, strip_emoji, tag, titled,
     toggle_mark, tr_plain, with_emoji,
 )
 
@@ -85,6 +85,7 @@ from budget_data_manager import (
     CATEGORIES,
     clean_notify,
     COLOR_THEMES,
+    CALM_THEMES,
     COLOR_THEME_ORDER,
     CURRENCIES,
     NECESSITY_LEVELS,
@@ -178,6 +179,9 @@ def _salary_today_content(label: str, is_mobile: bool, color: str = "#FFFFFF") -
 def _empty_transactions_message_key(is_mobile: bool) -> str:
     return "empty_trans_none_mobile" if is_mobile else "empty_trans_none"
 
+
+# One height for every list header on the phone (Transactions sections, bill folders, to-do folders).
+HEADER_H = 40
 
 _UI_SCALE_LAYOUT_ATTRS = (
     "width",
@@ -723,7 +727,7 @@ def main(page: ft.Page):
             color=p["text"],
             expand=True,
         )
-        err_txt = ft.Text("", size=11, color=ink("#F43F5E"), visible=False)
+        err_txt = ft.Text("", size=11, color=ink(tone("#F43F5E")), visible=False)
         clear_btn = ft.IconButton(
             icon=ft.Icons.CLOSE_ROUNDED,
             icon_size=19,
@@ -790,7 +794,7 @@ def main(page: ft.Page):
                 if msg:
                     err_txt.value = str(msg)
                     err_txt.visible = True
-                    box.border = ft.Border.all(1.5, "#F43F5E")
+                    box.border = ft.Border.all(1.5, tone("#F43F5E"))
                 else:
                     err_txt.value = ""
                     err_txt.visible = False
@@ -886,6 +890,17 @@ def main(page: ft.Page):
             on_click=on_click,
         )
 
+    def header_button(icon, on_click, tooltip: Optional[str] = None) -> ft.Container:
+        """A small icon button that fits a list header of HEADER_H (an IconButton is 48 px tall)."""
+        return ft.Container(
+            content=ft.Icon(icon, size=20, color=icon_color(icon)),
+            padding=6,
+            border_radius=8,
+            ink=True,
+            tooltip=tooltip,
+            on_click=on_click,
+        )
+
     def make_card(
         content: ft.Control,
         padding: Any = 14,
@@ -900,18 +915,21 @@ def main(page: ft.Page):
         bg = bgcolor or p["surface"]
         bc = border_color or p["border"]
         if accent_left:
-            border = ft.Border(
-                left=ft.BorderSide(2, accent_left),
-                top=ft.BorderSide(1, bc),
-                right=ft.BorderSide(1, bc),
-                bottom=ft.BorderSide(1, bc),
+            # The accent stripe sits inside a rounded box that clips it: a border thicker on one side would
+            # make Flutter drop the rounded corners. The outline takes a touch of the accent too.
+            return ft.Container(
+                content=ft.Container(content=content, padding=padding, border=ft.Border.only(left=ft.BorderSide(4, accent_left))),
+                bgcolor=bg,
+                border=ft.Border.all(1, blend_hex_colors(bc, accent_left, 0.45)),
+                border_radius=radius,
+                clip_behavior=ft.ClipBehavior.ANTI_ALIAS,
+                margin=margin,
+                on_click=on_click,
             )
-        else:
-            border = ft.Border.all(1, bc)
         return ft.Container(
             content=content,
             bgcolor=bg,
-            border=border,
+            border=ft.Border.all(1, bc),
             border_radius=radius,
             padding=padding,
             margin=margin,
@@ -942,6 +960,9 @@ def main(page: ft.Page):
     # -----------------------------------------------------------------------
 
     def update_fab():
+        if getattr(page, "_budget_settings_open", False):  # it would float over the Settings panel
+            page.floating_action_button = None
+            return
         p = pal()
         fab_fg = contrast_text_for_bg(p["primary"])
         if selected_section == "food":
@@ -1063,8 +1084,8 @@ def main(page: ft.Page):
                 ft.TextButton(content=ft.Text(t("mc_btn_cancel")), on_click=lambda e2: page.pop_dialog()),
                 ft.FilledButton(
                     content=ft.Text(t("period_early_btn")),
-                    bgcolor="#10B981",
-                    color=contrast_text_for_bg("#10B981"),
+                    bgcolor=tone("#10B981"),
+                    color=contrast_text_for_bg(tone("#10B981")),
                     on_click=do_confirm,
                 ),
             ],
@@ -1120,7 +1141,7 @@ def main(page: ft.Page):
         # Next to the period there is room for the picture alone; without it the name fits too.
         logo_size = 30 if money and extra_buttons else 40  # smaller when sync or users buttons share the bar
         title_items: List[ft.Control] = [
-            ft.Image(src="logo_mark.png", height=logo_size, width=logo_size, fit=ft.BoxFit.CONTAIN),
+            logo_mark(logo_size),
             month_selector if money else wordmark(p, 28),
         ]
         if money and not data_mgr.view_mode:
@@ -1985,13 +2006,14 @@ def main(page: ft.Page):
             items.append(ft.Text(fmt_money(total), size=11, color=p["muted"]))
         if name and not data_mgr.view_mode:
             items += [
-                ft.IconButton(icon=ft.Icons.EDIT_OUTLINED, icon_size=22, icon_color=icon_color(ft.Icons.EDIT_OUTLINED), on_click=lambda e: rename_todo_folder_dialog(name)),
-                ft.IconButton(icon=ft.Icons.DELETE_OUTLINE_ROUNDED, icon_size=22, icon_color=icon_color(ft.Icons.DELETE_OUTLINE_ROUNDED), tooltip=t("todo_tip_del_folder"), on_click=delete),
+                header_button(ft.Icons.EDIT_OUTLINED, lambda e: rename_todo_folder_dialog(name)),
+                header_button(ft.Icons.DELETE_OUTLINE_ROUNDED, delete, t("todo_tip_del_folder")),
             ]
         return ft.Container(
             **folder_look(data_mgr.folder_color("todo", name), p),
-            border_radius=8,
-            padding=ft.Padding(10, 4, 8, 4),
+            height=HEADER_H,
+            alignment=ft.Alignment.CENTER_LEFT,
+            padding=ft.Padding(10, 0, 4, 0),
             ink=True,
             on_click=toggle,
             content=ft.Row(items, spacing=6, vertical_alignment=ft.CrossAxisAlignment.CENTER),
@@ -2293,7 +2315,7 @@ def main(page: ft.Page):
         # Period income IS set -> Crystal-clear Hero Daily Budget + Burn Progress + 3 mini stats
         burn_clamped = summary["burn_clamped"]
         burn_pct = summary["burn_raw_pct"]
-        burn_col = p["primary"] if burn_clamped < 0.75 else ("#F59E0B" if burn_clamped < 0.95 else "#F43F5E")
+        burn_col = p["primary"] if burn_clamped < 0.75 else (tone("#F59E0B") if burn_clamped < 0.95 else tone("#F43F5E"))
 
         if data_mgr.view_mode:
             hero_val = fmt_money(max(0.0, d_val))
@@ -2506,7 +2528,7 @@ def main(page: ft.Page):
                 padding=ft.Padding(12, 10, 12, 10),
                 radius=12,
                 bgcolor=p["surface_alt"],
-                accent_left=accent if accent in (p["danger"], "#F43F5E") else None,
+                accent_left=accent if accent in (p["danger"], tone("#F43F5E")) else None,
                 on_click=on_click,
                 content=ft.Row(
                     [
@@ -2518,7 +2540,7 @@ def main(page: ft.Page):
                             spacing=2,
                             expand=True,
                         ),
-                        ft.Text(val, size=16, weight=ft.FontWeight.W_600, color=p["danger_text"] if val_col in (p["danger"], "#F43F5E") else p["text"]),
+                        ft.Text(val, size=16, weight=ft.FontWeight.W_600, color=p["danger_text"] if val_col in (p["danger"], tone("#F43F5E")) else p["text"]),
                     ],
                     alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
                     vertical_alignment=ft.CrossAxisAlignment.CENTER,
@@ -2544,41 +2566,41 @@ def main(page: ft.Page):
             sal_sub = t("kpi_salary_sub_unset")
         spent_sub = t("kpi_spent_sub_detail", cur=cur, bills=f"{s['bills_total']:,.0f}", everyday=f"{s['everyday_total']:,.0f}")
         if eff_income > 0 and remaining >= 0:
-            bal_col, bal_sub = "#10B981", t("kpi_balance_sub_rate", rate=f"{(remaining / eff_income) * 100:.1f}")
+            bal_col, bal_sub = tone("#10B981"), t("kpi_balance_sub_rate", rate=f"{(remaining / eff_income) * 100:.1f}")
             if extra_total > 0:
                 bal_sub += " • " + t("kpi_salary_extra_tag", cur=cur, amount=f"{extra_total:,.2f}")
         elif eff_income > 0:
-            bal_col, bal_sub = "#F43F5E", t("kpi_balance_sub_over", cur=cur, over=f"{abs(remaining):,.2f}")
+            bal_col, bal_sub = tone("#F43F5E"), t("kpi_balance_sub_over", cur=cur, over=f"{abs(remaining):,.2f}")
             if extra_total > 0:
                 bal_sub += " • " + t("kpi_salary_extra_tag", cur=cur, amount=f"{extra_total:,.2f}")
         else:
-            bal_col, bal_sub = "#6366F1", t("kpi_balance_sub_unset")
+            bal_col, bal_sub = tone("#6366F1"), t("kpi_balance_sub_unset")
 
         daily_title = t("kpi_daily_title")
         if eff_income > 0 and d["remaining"] > 0:
             daily_val = fmt_money(d["daily_budget"])
-            daily_col = "#0EA5E9"
+            daily_col = tone("#0EA5E9")
             daily_sub = t("kpi_daily_sub_ok", cur=cur, rem=f"{d['remaining']:,.0f}", days=d["days_left"])
             if d["held"] > 0:
                 daily_sub += " • " + t("buy_held_note", cur=cur, amount=f"{d['held']:,.2f}")
             kpi_view = daily_today_view(d, cur, t) if not data_mgr.view_mode else None
             if kpi_view:
                 daily_val, daily_title = fmt_money(kpi_view["left"]), kpi_view["title"]
-                daily_col = "#F43F5E" if kpi_view["over"] else "#0EA5E9"
+                daily_col = tone("#F43F5E") if kpi_view["over"] else tone("#0EA5E9")
                 daily_sub = "\n".join(x for x in (kpi_view["note"], kpi_view["small"], daily_sub) if x)
             tally = days_over_note(d, t)
             if tally:
                 daily_sub += "\n" + tally[0]
         elif eff_income > 0:
             daily_val = fmt_money(0.0)
-            daily_col = "#F43F5E"
+            daily_col = tone("#F43F5E")
             daily_sub = t("kpi_daily_sub_over", cur=cur, over=f"{abs(d['remaining']):,.2f}", days=d["days_left"])
         else:
             daily_val, daily_col, daily_sub = "—", p["muted"], t("kpi_daily_sub_default")
 
         if want_limit > 0:
             w_pct = (want_total / want_limit) * 100.0
-            want_col = "#F43F5E" if want_total > want_limit else ("#F59E0B" if w_pct >= 80 else "#10B981")
+            want_col = tone("#F43F5E") if want_total > want_limit else (tone("#F59E0B") if w_pct >= 80 else tone("#10B981"))
             want_sub = (
                 t("kpi_want_sub_over", cur=cur, cap=f"{want_limit:,.0f}", pct=f"{w_pct:.0f}")
                 if want_total > want_limit
@@ -2586,7 +2608,7 @@ def main(page: ft.Page):
             )
         else:
             share = (want_total / total_spent * 100.0) if total_spent > 0 else 0.0
-            want_col, want_sub = "#F59E0B", t("kpi_want_sub_share", share=f"{share:.0f}")
+            want_col, want_sub = tone("#F59E0B"), t("kpi_want_sub_share", share=f"{share:.0f}")
 
         res_sub = t("kpi_resisted_sub_detail", resisted=s["resisted_count"], wishlist=s["wishlist_count"])
         sav_sub = format_savings_kpi_sub(s)
@@ -2609,23 +2631,23 @@ def main(page: ft.Page):
             )
 
         items: List[ft.Control] = [
-            titled(ft.Icons.INSERT_CHART_OUTLINED_ROUNDED, heading(ft.Icons.INSERT_CHART_OUTLINED_ROUNDED, ft.Text(t("sidebar_overview", month=data_mgr.format_period(compact=True)), size=17, weight=ft.FontWeight.BOLD, color=p["text"])), 22),
+            heading(ft.Icons.INSERT_CHART_OUTLINED_ROUNDED, ft.Text(t("sidebar_overview", month=data_mgr.format_period(compact=True)), size=17, weight=ft.FontWeight.BOLD, color=p["text"])),
             ft.Row(kpi_hdr_actions, spacing=6, wrap=True, run_spacing=6),
-            row_item(daily_title, daily_val, daily_sub, "#0EA5E9", daily_col),
+            row_item(daily_title, daily_val, daily_sub, tone("#0EA5E9"), daily_col),
             row_item(
                 t("kpi_salary_title_initial") if s.get("is_initial_period") else t("kpi_salary_title"),
                 fmt_money(salary),
                 sal_sub,
-                "#10B981",
-                "#10B981",
+                tone("#10B981"),
+                tone("#10B981"),
                 on_click=None if data_mgr.view_mode else (lambda e: (page.pop_dialog(), open_income_sheet())),
             ),
-            row_item(t("kpi_spent_title"), fmt_money(total_spent), spent_sub, "#F43F5E", "#F43F5E"),
+            row_item(t("kpi_spent_title"), fmt_money(total_spent), spent_sub, tone("#F43F5E"), tone("#F43F5E")),
             row_item(
                 t("kpi_balance_title"),
                 fmt_money(remaining),
                 bal_sub,
-                "#6366F1",
+                tone("#6366F1"),
                 bal_col,
                 on_click=None if data_mgr.view_mode else (lambda e: (page.pop_dialog(), open_extra_income_sheet())),
             ),
@@ -2637,8 +2659,8 @@ def main(page: ft.Page):
                 p["primary"],
                 on_click=lambda e: (page.pop_dialog(), switch_to_tab(3)),
             ),
-            row_item(t("kpi_want_title"), fmt_money(want_total), want_sub, "#F59E0B", want_col),
-            row_item(t("kpi_resisted_title"), fmt_money(resisted_total), res_sub, "#8B5CF6", "#8B5CF6"),
+            row_item(t("kpi_want_title"), fmt_money(want_total), want_sub, tone("#F59E0B"), want_col),
+            row_item(t("kpi_resisted_title"), fmt_money(resisted_total), res_sub, tone("#8B5CF6"), tone("#8B5CF6")),
         ]
         open_sheet(ft.Column(items, scroll=ft.ScrollMode.ADAPTIVE, spacing=8, tight=True))
 
@@ -3546,7 +3568,7 @@ def main(page: ft.Page):
             row_no[0] += 1
             item_id = item["id"]
             item_cat = item.get("category", "Other")
-            cat_color = readable(CATEGORY_COLORS.get(item_cat, "#64748B"))
+            cat_color = readable(CATEGORY_COLORS.get(item_cat, tone("#64748B")))
             cat_icon = CATEGORY_ICONS.get(item_cat, ft.Icons.CATEGORY)
             is_want = item.get("necessity") == "Unnecessary"
             is_rec = item.get("recurring_id") is not None
@@ -3573,7 +3595,7 @@ def main(page: ft.Page):
                 tag(tr_category(lang, item_cat), cat_color, p, 11),
             ]
             if is_want:
-                entry_tags.append(tag(t("badge_want"), "#F59E0B", p, 11))
+                entry_tags.append(tag(t("badge_want"), tone("#F59E0B"), p, 11))
             proj_chip = project_tag(data_mgr, item, p, 11, on_click=lambda pid: open_project_view_sheet(pid))
             if proj_chip is not None:
                 entry_tags.append(proj_chip)
@@ -3728,9 +3750,10 @@ def main(page: ft.Page):
                     vertical_alignment=ft.CrossAxisAlignment.CENTER,
                     spacing=8,
                 ),
-                **header_look(icon_color(icon, p["primary"]), p),
-                border_radius=10,
-                padding=ft.Padding(12, 8, 8, 8),
+                **section_header_look(icon, label, p),
+                height=HEADER_H,
+                alignment=ft.Alignment.CENTER_LEFT,
+                padding=ft.Padding(12, 0, 8, 0),
                 ink=True,
                 tooltip=tooltip,
                 on_click=on_toggle,
@@ -3915,8 +3938,9 @@ def main(page: ft.Page):
                                         spacing=6,
                                     ),
                                     **folder_look(data_mgr.folder_color("rec", gname), p),
-                                    border_radius=8,
-                                    padding=ft.Padding(11, 8, 9, 8),
+                                    height=HEADER_H,
+                                    alignment=ft.Alignment.CENTER_LEFT,
+                                    padding=ft.Padding(11, 0, 9, 0),
                                     ink=True,
                                     tooltip=t("tip_rec_group_expand" if g_collapsed else "tip_rec_group_minimize"),
                                     on_click=lambda e, gk=gkey: toggle_recurring_group_mobile(e, gk),
@@ -4076,7 +4100,7 @@ def main(page: ft.Page):
         is_paid = bool(item.get("paid", False))
         is_want = item.get("necessity") == "Unnecessary"
         cat = item.get("category", "Other")
-        cat_color = readable(CATEGORY_COLORS.get(cat, "#64748B"))
+        cat_color = readable(CATEGORY_COLORS.get(cat, tone("#64748B")))
 
         rows: List[ft.Control] = [
             ft.Row(
@@ -4248,7 +4272,7 @@ def main(page: ft.Page):
 
         def build_bill_card(bill: Dict[str, Any]) -> ft.Control:
             cat = bill.get("category", "Housing")
-            cat_color = readable(CATEGORY_COLORS.get(cat, "#3B82F6"))
+            cat_color = readable(CATEGORY_COLORS.get(cat, tone("#3B82F6")))
             status_text, status_color = recurring_bill_status(
                 bill, ref_month, lang, p_s, p_e, paid_now=bool((rec_entries.get(bill["id"]) or {}).get("paid"))
             )
@@ -4354,8 +4378,9 @@ def main(page: ft.Page):
                                 spacing=8,
                             ),
                             **folder_look(data_mgr.folder_color("rec", gname), p),
-                            border_radius=8,
-                            padding=ft.Padding(12, 8, 9, 8),
+                            height=HEADER_H,
+                            alignment=ft.Alignment.CENTER_LEFT,
+                            padding=ft.Padding(12, 0, 9, 0),
                             ink=True,
                             tooltip=t("tip_rec_group_expand" if g_collapsed else "tip_rec_group_minimize"),
                             on_click=lambda e, gk=gkey: toggle_bill_folder(gk),
@@ -4454,7 +4479,7 @@ def main(page: ft.Page):
         # 1. Impulse Shield Hero + Want Cap Progress
         if want_limit > 0:
             w_pct = min(1.0, max(0.0, want_total / want_limit))
-            bar_col = "#10B981" if w_pct < 0.75 else ("#F59E0B" if w_pct < 1.0 else "#F43F5E")
+            bar_col = tone("#10B981") if w_pct < 0.75 else (tone("#F59E0B") if w_pct < 1.0 else tone("#F43F5E"))
             cap_text = (
                 t("cap_ok_msg", cur=cur, spent=f"{want_total:,.2f}", cap=f"{want_limit:,.2f}", pct=f"{(want_total / want_limit) * 100:.0f}", left=f"{want_limit - want_total:,.2f}")
                 if want_total <= want_limit
@@ -4699,9 +4724,9 @@ def main(page: ft.Page):
                     t("sav_withdraw_warn_badge").strip(),
                     size=11,
                     weight=ft.FontWeight.BOLD,
-                    color=contrast_text_for_bg("#F43F5E"),
+                    color=contrast_text_for_bg(tone("#F43F5E")),
                 ),
-                bgcolor="#F43F5E",
+                bgcolor=tone("#F43F5E"),
                 border_radius=8,
                 padding=ft.Padding(10, 5, 10, 5),
             ),
@@ -4715,7 +4740,7 @@ def main(page: ft.Page):
                 padding=ft.Padding(12, 10, 12, 10),
                 radius=10,
                 bgcolor=p["surface_alt"],
-                accent_left="#F43F5E",
+                accent_left=tone("#F43F5E"),
                 content=ft.Text(
                     t(
                         "sav_withdraw_warn_balance",
@@ -4726,7 +4751,7 @@ def main(page: ft.Page):
                     ),
                     size=13,
                     weight=ft.FontWeight.W_600,
-                    color=ink("#F43F5E"),
+                    color=ink(tone("#F43F5E")),
                 ),
             ),
             ft.Text(t("sav_withdraw_warn_note"), size=12, color=p["muted"]),
@@ -4744,7 +4769,7 @@ def main(page: ft.Page):
                     ),
                     size=12,
                     weight=ft.FontWeight.W_600,
-                    color=ink("#F59E0B"),
+                    color=ink(tone("#F59E0B")),
                 )
             )
         body_items.append(
@@ -4787,8 +4812,8 @@ def main(page: ft.Page):
                 ),
                 ft.FilledButton(
                     content=ft.Text(t("sav_withdraw_confirm_btn"), weight=ft.FontWeight.BOLD),
-                    bgcolor="#F43F5E",
-                    color=contrast_text_for_bg("#F43F5E"),
+                    bgcolor=tone("#F43F5E"),
+                    color=contrast_text_for_bg(tone("#F43F5E")),
                     on_click=do_withdraw,
                 ),
             ],
@@ -4826,7 +4851,7 @@ def main(page: ft.Page):
             label=t("sav_lbl_note"),
             hint_text=t("sav_ph_note"),
         )
-        err_txt = ft.Text("", size=12, color=ink("#F43F5E"), visible=False)
+        err_txt = ft.Text("", size=12, color=ink(tone("#F43F5E")), visible=False)
 
         submit_btn = ft.FilledButton(
             content=titled(ft.Icons.ADD_CIRCLE_OUTLINE_ROUNDED, ft.Text(t("sav_btn_deposit"), size=14, weight=ft.FontWeight.BOLD), 18),
@@ -4849,20 +4874,20 @@ def main(page: ft.Page):
                 weight=ft.FontWeight.BOLD,
                 color=contrast_text_for_bg(p["primary"]) if not is_wd else p["muted"],
             )
-            wd_pill.bgcolor = "#F43F5E" if is_wd else p["surface_alt"]
-            wd_pill.border = ft.Border.all(1, "#F43F5E" if is_wd else p["border"])
+            wd_pill.bgcolor = tone("#F43F5E") if is_wd else p["surface_alt"]
+            wd_pill.border = ft.Border.all(1, tone("#F43F5E") if is_wd else p["border"])
             wd_pill.content = ft.Text(
                 t("sav_btn_withdraw"),
                 size=12,
                 weight=ft.FontWeight.BOLD,
-                color=contrast_text_for_bg("#F43F5E") if is_wd else p["muted"],
+                color=contrast_text_for_bg(tone("#F43F5E")) if is_wd else p["muted"],
             )
             submit_btn.content = ft.Text(
                 t("sav_btn_withdraw") if is_wd else t("sav_btn_deposit"),
                 size=14,
                 weight=ft.FontWeight.BOLD,
             )
-            submit_btn.bgcolor = "#F43F5E" if is_wd else p["primary"]
+            submit_btn.bgcolor = tone("#F43F5E") if is_wd else p["primary"]
             err_txt.visible = False
 
         def set_mode(new_mode: str):
@@ -5023,7 +5048,7 @@ def main(page: ft.Page):
         open_sheet(
             ft.Column(
                 [
-                    titled(ft.Icons.TRENDING_UP_ROUNDED, heading(ft.Icons.TRENDING_UP_ROUNDED, ft.Text(t("sav_charts_title"), size=17, weight=ft.FontWeight.BOLD, color=p["text"])), 22),
+                    heading(ft.Icons.TRENDING_UP_ROUNDED, ft.Text(t("sav_charts_title"), size=17, weight=ft.FontWeight.BOLD, color=p["text"])),
                     monthly_in,
                     boost_in,
                     apy_in,
@@ -5081,8 +5106,8 @@ def main(page: ft.Page):
                 ft.TextButton(content=ft.Text(t("mc_btn_cancel")), on_click=lambda e: page.pop_dialog()),
                 ft.FilledButton(
                     content=ft.Text(t("btn_delete")),
-                    bgcolor="#F43F5E",
-                    color=contrast_text_for_bg("#F43F5E"),
+                    bgcolor=tone("#F43F5E"),
+                    color=contrast_text_for_bg(tone("#F43F5E")),
                     on_click=do_del,
                 ),
             ],
@@ -5120,7 +5145,7 @@ def main(page: ft.Page):
             )
 
         month_sign = "+" if this_net >= 0 else "-"
-        month_col = "#10B981" if this_net >= 0 else "#F43F5E"
+        month_col = tone("#10B981") if this_net >= 0 else tone("#F43F5E")
         runway_val = t("sav_kpi_runway_val", months=f"{runway:.1f}") if runway is not None else "—"
         avg_val = fmt_money(avg_m, 0) if avg_m > 0 else "—"
 
@@ -5179,8 +5204,8 @@ def main(page: ft.Page):
                             on_click=lambda e: open_savings_entry_sheet("deposit"),
                         ),
                         ft.OutlinedButton(
-                            content=titled(ft.Icons.WARNING_AMBER_ROUNDED, ft.Text(t("sav_btn_withdraw"), size=13, weight=ft.FontWeight.BOLD, color=ink("#F43F5E")), 18),
-                            style=ft.ButtonStyle(side=ft.BorderSide(1.5, "#F43F5E")),
+                            content=titled(ft.Icons.WARNING_AMBER_ROUNDED, ft.Text(t("sav_btn_withdraw"), size=13, weight=ft.FontWeight.BOLD, color=ink(tone("#F43F5E"))), 18),
+                            style=ft.ButtonStyle(side=ft.BorderSide(1.5, tone("#F43F5E"))),
                             expand=True,
                             height=42,
                             on_click=lambda e: open_savings_entry_sheet("withdraw"),
@@ -5213,7 +5238,7 @@ def main(page: ft.Page):
                 dt_m = parse_iso_date(f"{ym}-01")
                 m_lbl = dt_m.strftime("%b") if dt_m else ym[5:7]
                 bar_h = max(6.0, (abs(net_v) / max_abs) * 82.0) if abs(net_v) > 0.005 else 4.0
-                b_col = p["primary"] if net_v > 0 else ("#F43F5E" if net_v < 0 else p["border"])
+                b_col = p["primary"] if net_v > 0 else (tone("#F43F5E") if net_v < 0 else p["border"])
                 val_lbl = f"+{net_v:,.0f}" if net_v > 0 else (f"-{abs(net_v):,.0f}" if net_v < 0 else "0")
                 bar_cols.append(
                     ft.Column(
@@ -5369,9 +5394,9 @@ def main(page: ft.Page):
             )
 
         proj_bars = [
-            proj_bar(t("sav_chart_growth_now", cur=cur), proj["no_contrib_end"], "#64748B"),
+            proj_bar(t("sav_chart_growth_now", cur=cur), proj["no_contrib_end"], tone("#64748B")),
             proj_bar(t("sav_chart_growth_same", cur=cur, m=f"{proj['monthly_same']:,.0f}"), proj["same_end"], p["primary"]),
-            proj_bar(t("sav_chart_growth_boost", cur=cur, m=f"{proj['monthly_boost']:,.0f}"), proj["boost_end"], "#10B981"),
+            proj_bar(t("sav_chart_growth_boost", cur=cur, m=f"{proj['monthly_boost']:,.0f}"), proj["boost_end"], tone("#10B981")),
         ]
 
         proj_badges: List[ft.Control] = []
@@ -5382,9 +5407,9 @@ def main(page: ft.Page):
                         t("sav_proj_summary_gain", cur=cur, diff=f"{proj['extra_gain']:,.0f}"),
                         size=11,
                         weight=ft.FontWeight.BOLD,
-                        color=ink("#10B981"),
+                        color=ink(tone("#10B981")),
                     ),
-                    bgcolor=ft.Colors.with_opacity(0.14, "#10B981"),
+                    bgcolor=ft.Colors.with_opacity(0.14, tone("#10B981")),
                     border_radius=10,
                     padding=ft.Padding(10, 4, 10, 4),
                 )
@@ -5396,9 +5421,9 @@ def main(page: ft.Page):
                         t("sav_proj_summary_interest", cur=cur, interest=f"{proj['boost_interest']:,.0f}"),
                         size=11,
                         weight=ft.FontWeight.W_600,
-                        color=ink("#0EA5E9"),
+                        color=ink(tone("#0EA5E9")),
                     ),
-                    bgcolor=ft.Colors.with_opacity(0.12, "#0EA5E9"),
+                    bgcolor=ft.Colors.with_opacity(0.12, tone("#0EA5E9")),
                     border_radius=10,
                     padding=ft.Padding(10, 4, 10, 4),
                 )
@@ -5426,7 +5451,7 @@ def main(page: ft.Page):
                         t("sav_proj_summary_boost", cur=cur, extra=f"{extra_m:,.0f}", m=f"{proj['monthly_boost']:,.0f}", total=f"{proj['boost_end']:,.0f}"),
                         size=12,
                         weight=ft.FontWeight.W_600,
-                        color=ink("#10B981"),
+                        color=ink(tone("#10B981")),
                     ),
                     *(
                         [ft.Row(proj_badges, spacing=6, wrap=True)]
@@ -5458,7 +5483,7 @@ def main(page: ft.Page):
         def make_sav_history_card(item: Dict[str, Any]) -> ft.Control:
             is_wd = item.get("type") == "withdraw"
             amt = float(item.get("amount", 0.0))
-            accent = "#F43F5E" if is_wd else p["primary"]
+            accent = tone("#F43F5E") if is_wd else p["primary"]
             sign = "-" if is_wd else "+"
             badge_txt = t("sav_badge_withdraw") if is_wd else t("sav_badge_deposit")
             src_loc = tr_savings_source(lang, item.get("source", "General"))
@@ -5739,7 +5764,7 @@ def main(page: ft.Page):
                 )
 
             net_sign = "+" if tot_net > 0 else ("-" if tot_net < 0 else "")
-            net_col = "#10B981" if tot_net >= 0 else "#F43F5E"
+            net_col = tone("#10B981") if tot_net >= 0 else tone("#F43F5E")
             if sr_pct is not None and tot_net >= 0:
                 net_sub = t("ana_yr_kpi_net_rate", rate=f"{sr_pct:.1f}")
             elif sr_pct is not None:
@@ -5765,13 +5790,13 @@ def main(page: ft.Page):
                                     t("ana_yr_kpi_income"),
                                     fmt_money(tot_inc, 0),
                                     t("ana_yr_kpi_income_sub", count=yr_data["tracked_months"]),
-                                    "#10B981",
+                                    tone("#10B981"),
                                 ),
                                 yr_kpi_tile(
                                     t("ana_yr_kpi_spent"),
                                     fmt_money(tot_spent, 0),
                                     t("ana_yr_kpi_spent_sub", cur=cur, avg=f"{yr_data['avg_monthly_spent']:,.0f}"),
-                                    "#F43F5E",
+                                    tone("#F43F5E"),
                                 ),
                             ],
                             spacing=8,
@@ -5783,7 +5808,7 @@ def main(page: ft.Page):
                                     t("ana_yr_kpi_vault", year=yr),
                                     f"{v_sign}{cur}{abs(v_net):,.0f}",
                                     v_sub,
-                                    p["primary"] if v_net >= 0 else "#F43F5E",
+                                    p["primary"] if v_net >= 0 else tone("#F43F5E"),
                                 ),
                             ],
                             spacing=8,
@@ -5815,7 +5840,7 @@ def main(page: ft.Page):
                     m_cols.append(
                         ft.Column(
                             [
-                                ft.Text(top_lbl, size=9, weight=ft.FontWeight.W_600, color=ink("#F43F5E") if sp_v > 0 else p["muted"]),
+                                ft.Text(top_lbl, size=9, weight=ft.FontWeight.W_600, color=ink(tone("#F43F5E")) if sp_v > 0 else p["muted"]),
                                 ft.Container(
                                     height=90,
                                     alignment=ft.Alignment.BOTTOM_CENTER,
@@ -5824,13 +5849,13 @@ def main(page: ft.Page):
                                             ft.Container(
                                                 width=10,
                                                 height=inc_h,
-                                                bgcolor="#10B981" if inc_v > 0 else p["border"],
+                                                bgcolor=tone("#10B981") if inc_v > 0 else p["border"],
                                                 border_radius=ft.BorderRadius(4, 4, 2, 2),
                                             ),
                                             ft.Container(
                                                 width=10,
                                                 height=sp_h,
-                                                bgcolor="#F43F5E" if sp_v > 0 else p["border"],
+                                                bgcolor=tone("#F43F5E") if sp_v > 0 else p["border"],
                                                 border_radius=ft.BorderRadius(4, 4, 2, 2),
                                             ),
                                         ],
@@ -5849,14 +5874,14 @@ def main(page: ft.Page):
                     [
                         ft.Row(
                             [
-                                ft.Container(width=10, height=10, bgcolor="#10B981", border_radius=3),
+                                ft.Container(width=10, height=10, bgcolor=tone("#10B981"), border_radius=3),
                                 ft.Text(t("ana_yr_chart_income"), size=11, color=p["muted"]),
                             ],
                             spacing=4,
                         ),
                         ft.Row(
                             [
-                                ft.Container(width=10, height=10, bgcolor="#F43F5E", border_radius=3),
+                                ft.Container(width=10, height=10, bgcolor=tone("#F43F5E"), border_radius=3),
                                 ft.Text(t("ana_yr_chart_spent"), size=11, color=p["muted"]),
                             ],
                             spacing=4,
@@ -5866,9 +5891,9 @@ def main(page: ft.Page):
                                 t("ana_yr_chart_avg_line", cur=cur, avg=f"{yr_data['avg_monthly_spent']:,.0f}"),
                                 size=10,
                                 weight=ft.FontWeight.W_600,
-                                color=ink("#0EA5E9"),
+                                color=ink(tone("#0EA5E9")),
                             ),
-                            bgcolor=ft.Colors.with_opacity(0.12, "#0EA5E9"),
+                            bgcolor=ft.Colors.with_opacity(0.12, tone("#0EA5E9")),
                             border_radius=8,
                             padding=ft.Padding(8, 3, 8, 3),
                         ),
@@ -5911,7 +5936,7 @@ def main(page: ft.Page):
                 rows: List[ft.Control] = []
                 for cat, amt in sorted_cats:
                     pct = (amt / tot_spent) * 100.0
-                    cc = readable(CATEGORY_COLORS.get(cat, "#64748B"))
+                    cc = readable(CATEGORY_COLORS.get(cat, tone("#64748B")))
                     rows.append(
                         ft.Row(
                             [
@@ -5948,7 +5973,7 @@ def main(page: ft.Page):
                             vertical_alignment=ft.CrossAxisAlignment.CENTER,
                         )
                     )
-                year_slices = [(c, a, readable(CATEGORY_COLORS.get(c, "#64748B"))) for c, a in sorted(cat_totals.items(), key=lambda kv: kv[1], reverse=True)]
+                year_slices = [(c, a, readable(CATEGORY_COLORS.get(c, tone("#64748B")))) for c, a in sorted(cat_totals.items(), key=lambda kv: kv[1], reverse=True)]
                 yr_cat_body = ft.Column(
                     [
                         ft.Row(
@@ -6039,11 +6064,11 @@ def main(page: ft.Page):
             yr_insights_block = ft.Column(
                 [
                     titled(ft.Icons.LIGHTBULB_OUTLINE_ROUNDED, ft.Text(t("ana_yr_insights_header", year=yr), size=15, weight=ft.FontWeight.BOLD, color=p["text"]), 22),
-                    ins_card(t("ins_yr_rate_title"), y_ins1, "#10B981"),
-                    ins_card(t("ins_yr_avg_title"), y_ins2, "#6366F1"),
-                    ins_card(t("ins_yr_extremes_title"), y_ins3, "#F59E0B"),
-                    ins_card(t("ins_yr_top_cat_title"), y_ins4, "#0EA5E9"),
-                    ins_card(t("ins_yr_ratio_title"), y_ins5, "#8B5CF6"),
+                    ins_card(t("ins_yr_rate_title"), y_ins1, tone("#10B981")),
+                    ins_card(t("ins_yr_avg_title"), y_ins2, tone("#6366F1")),
+                    ins_card(t("ins_yr_extremes_title"), y_ins3, tone("#F59E0B")),
+                    ins_card(t("ins_yr_top_cat_title"), y_ins4, tone("#0EA5E9")),
+                    ins_card(t("ins_yr_ratio_title"), y_ins5, tone("#8B5CF6")),
                     ins_card(t("ins_yr_impulse_title", year=yr), y_ins6, p["primary"]),
                 ],
                 spacing=8,
@@ -6090,7 +6115,7 @@ def main(page: ft.Page):
             )
         else:
             sorted_cats = sorted(cat_totals.items(), key=lambda kv: kv[1], reverse=True)
-            month_slices = [(c, a, colours.get(c, "#64748B")) for c, a in sorted_cats]
+            month_slices = [(c, a, colours.get(c, tone("#64748B"))) for c, a in sorted_cats]
             chart = ft.Row(
                 [build_donut_chart(month_slices, fmt_money(total_spent, 0), t("chart_total_spent"), p, scale=data_mgr.ui_scale, size=184.0)],
                 alignment=ft.MainAxisAlignment.CENTER,
@@ -6113,12 +6138,12 @@ def main(page: ft.Page):
         nwr_max = max(essential_total, want_total, resisted_total, want_limit, 1.0)
         nwr_rows: List[ft.Control] = [
             ft.Text(t("chart_nwr_title"), size=15, weight=ft.FontWeight.BOLD, color=p["text"]),
-            build_bar_row(t("chart_lbl_essential"), essential_total, nwr_max, "#6366F1", decimals=0),
-            build_bar_row(t("chart_lbl_unnecessary"), want_total, nwr_max, "#F59E0B", decimals=0),
-            build_bar_row(t("chart_lbl_resisted"), resisted_total, nwr_max, "#10B981", decimals=0),
+            build_bar_row(t("chart_lbl_essential"), essential_total, nwr_max, tone("#6366F1"), decimals=0),
+            build_bar_row(t("chart_lbl_unnecessary"), want_total, nwr_max, tone("#F59E0B"), decimals=0),
+            build_bar_row(t("chart_lbl_resisted"), resisted_total, nwr_max, tone("#10B981"), decimals=0),
         ]
         if want_limit > 0:
-            nwr_rows.append(ft.Text(t("chart_want_cap", cur=cur, cap=f"{want_limit:,.0f}"), size=12, weight=ft.FontWeight.W_600, color=ink("#F43F5E")))
+            nwr_rows.append(ft.Text(t("chart_want_cap", cur=cur, cap=f"{want_limit:,.0f}"), size=12, weight=ft.FontWeight.W_600, color=ink(tone("#F43F5E"))))
         nwr_card = make_card(padding=16, radius=12, content=ft.Column(nwr_rows, spacing=10))
 
         # Chart 3: balance through the period (what is left after each day, incl. planned bills & dues)
@@ -6201,11 +6226,11 @@ def main(page: ft.Page):
         insights_block = ft.Column(
             [
                 titled(ft.Icons.LIGHTBULB_OUTLINE_ROUNDED, ft.Text(t("insights_header"), size=15, weight=ft.FontWeight.BOLD, color=p["text"]), 22),
-                ins_card(t("ins_top_cat_title"), ins1, "#6366F1"),
-                ins_card(t("ins_top_want_title"), ins2, "#F59E0B"),
-                ins_card(t("ins_resist_title"), ins3, "#10B981"),
-                ins_card(t("ins_ratio_title"), ins4, "#0EA5E9"),
-                ins_card(t("ins_avg_title"), ins5, "#8B5CF6"),
+                ins_card(t("ins_top_cat_title"), ins1, tone("#6366F1")),
+                ins_card(t("ins_top_want_title"), ins2, tone("#F59E0B")),
+                ins_card(t("ins_resist_title"), ins3, tone("#10B981")),
+                ins_card(t("ins_ratio_title"), ins4, tone("#0EA5E9")),
+                ins_card(t("ins_avg_title"), ins5, tone("#8B5CF6")),
                 ins_card(t("ins_daily_title"), ins6, p["primary"]),
             ],
             spacing=8,
@@ -7156,7 +7181,7 @@ def main(page: ft.Page):
         open_sheet(
             ft.Column(
                 [
-                    titled(ft.Icons.HOURGLASS_EMPTY_ROUNDED, heading(ft.Icons.HOURGLASS_EMPTY_ROUNDED, ft.Text(t("wish_add_header"), size=18, weight=ft.FontWeight.BOLD, color=p["text"])), 22),
+                    heading(ft.Icons.HOURGLASS_EMPTY_ROUNDED, ft.Text(t("wish_add_header"), size=18, weight=ft.FontWeight.BOLD, color=p["text"])),
                     price_in,
                     desc_in,
                     cat_dd,
@@ -7421,14 +7446,21 @@ def main(page: ft.Page):
         itself on the phone's back button before the app hears of it; this panel gets the back button first,
         so on a subpage back steps to the list like the arrow, and on the list it slides the panel down."""
         if getattr(page, "_budget_settings_open", False):
+            page._budget_settings_close()  # the settings button again: close
             return
         # "" is the list of settings, otherwise the open subpage. direct: opened straight on a page by a shortcut
         # elsewhere in the app, so finishing there closes the panel instead of going back to the list
         at = {"page": start, "direct": bool(start), "closing": False, "drag": 0.0}
-        height = int((page.height or 800) * 0.88)  # one height for the list and every subpage: no jumping
+        # The overlay lies under the app bar, between it and the bottom tabs. The panel fills that space from a
+        # small gap down, so it never slides under the bar (a height worked out from the whole screen did), and
+        # the settings button in the bar stays free to close it again. One size for the list and every subpage.
+        top = 10
+        bar = getattr(page.appbar, "toolbar_height", None)
+        bar = bar if isinstance(bar, (int, float)) and bar > 0 else 64
+        height = max(200, int((page.height or 800) - bar - top))  # about the panel's height, for dragging it
         slide = ft.Animation(SETTINGS_SLIDE_MS, ft.AnimationCurve.EASE_OUT_CUBIC)
         box = ft.Container(
-            left=0, right=0, bottom=0, height=height, padding=ft.Padding(18, 0, 18, 0),
+            left=0, right=0, top=top, bottom=0, padding=ft.Padding(18, 0, 18, 0),
             offset=ft.Offset(0, 1), animate_offset=slide,  # starts below the screen
         )
         scrim = ft.Container(
@@ -7517,6 +7549,8 @@ def main(page: ft.Page):
                 view.can_pop, view.on_confirm_pop = (False, back_pressed) if on else (True, None)
             page.on_keyboard_event = key if on else keys_before
             page._budget_settings_open = on
+            page._budget_settings_close = close
+            update_fab()  # the + button: away while Settings is open, back after
 
         def close() -> None:
             if at["closing"]:
@@ -7640,6 +7674,7 @@ def main(page: ft.Page):
             light_txt = tr_theme(lang, 'Light')
             dark_txt = tr_theme(lang, 'Dark')
             swatch_tiles: List[ft.Control] = []
+            calm_tiles: List[ft.Control] = []
             for tk in COLOR_THEME_ORDER:
                 meta = COLOR_THEMES[tk]
                 tpal = meta["palette"]
@@ -7664,7 +7699,7 @@ def main(page: ft.Page):
                         ),
                     )
 
-                swatch_tiles.append(
+                (calm_tiles if tk in CALM_THEMES else swatch_tiles).append(
                     ft.Container(
                         col={"xs": 6, "sm": 6},
                         bgcolor=p["surface_alt"],
@@ -7769,7 +7804,13 @@ def main(page: ft.Page):
                 "food": (t("food_section"), lambda: [panel(
                     [build_food_settings(food, t, refresh_settings_in_place, p, page=page, lang=data_mgr.language,
                                          on_time=lambda: reminders.sync(page, data_mgr, t))], t("food_section"))]),
-                "look": (t("settings_cat_look"), lambda: [scale_card, panel([ft.ResponsiveRow(swatch_tiles, spacing=8, run_spacing=8)], t("settings_sec_theme"))]),
+                "look": (t("settings_cat_look"), lambda: [scale_card, panel([
+                    ft.Text(t("theme_group_standard"), size=12, weight=ft.FontWeight.BOLD, color=p["muted"]),
+                    ft.ResponsiveRow(swatch_tiles, spacing=8, run_spacing=8),
+                    ft.Container(height=6),
+                    ft.Text(t("theme_group_calm"), size=12, weight=ft.FontWeight.BOLD, color=p["muted"]),
+                    ft.ResponsiveRow(calm_tiles, spacing=8, run_spacing=8),
+                ], t("settings_sec_theme"))]),
                 "reminders": (t("rem_title"), lambda: [panel([reminders.build_reminder_section(page, data_mgr, t, mobile=True, p=p)])]),
                 "users": (t("users_section"), lambda: [panel([users_ui.build_users_section(page, p, t, mobile=True)])]),
                 "sync": (t("sync_section"), lambda: [panel([sync_ui.build_sync_section(page, p, t, mobile=True)])]),

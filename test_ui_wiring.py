@@ -338,6 +338,19 @@ def test_phone_settings_back_steps_to_the_list_and_closes_from_it(storage_dir, m
     assert box.offset.y == 1 and not page._budget_settings_open  # dragged down far enough: closed
 
 
+def test_phone_settings_button_closes_settings_again_and_the_panel_leaves_the_bar_free(storage_dir, monkeypatch):
+    monkeypatch.setattr(ft.BaseControl, "update", lambda self: None)
+    page = fake_page()
+    flet_app.main(page)
+    panel = open_phone_settings(page)
+    scrim, box = panel.controls
+    assert box.top is not None and box.bottom == 0 and box.height is None  # fits the space under the app bar
+    assert page.floating_action_button is None  # no + button floating over Settings
+    open_phone_settings(page)  # the same button again
+    assert not page._budget_settings_open and box.offset.y == 1
+    assert page.floating_action_button is not None  # and back once Settings is closed
+
+
 def test_popup_fields_use_the_current_users_colours_after_a_user_switch():
     """Restarting the app for another user must not leave the previous user's field colours behind."""
     from ui_kit import style_popups

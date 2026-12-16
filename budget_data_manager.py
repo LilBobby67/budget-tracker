@@ -346,6 +346,70 @@ def _make_theme_palette(overrides: Dict[str, Tuple[str, str]], soft_light: bool 
     return palette
 
 
+def _mix(a: str, b: str, t: float) -> str:
+    x = [int(a[i : i + 2], 16) for i in (1, 3, 5)]
+    y = [int(b[i : i + 2], 16) for i in (1, 3, 5)]
+    return "#" + "".join(f"{round(p + (q - p) * t):02X}" for p, q in zip(x, y))
+
+
+def _calm_palette(accent: Tuple[str, str], light: Tuple[str, str, str, str, str],
+                  dark: Tuple[str, str, str, str, str], sections: Dict[str, Tuple[str, str]]) -> Dict[str, Tuple[str, str]]:
+    """A calm theme: paper-like ground, white boxes, dark ink and one quiet accent. The "calm" entry tells the
+    screens to mute every other colour too (folders, categories, charts, tags) to at most that saturation.
+
+    ``light`` and ``dark`` are (ground, box, line, ink, muted); ``sections`` the Transactions tab's header
+    colours (income, bills, dues, other), picked to go with the accent."""
+    la, da = accent
+    lg, lc, ll, li, lm = light
+    dg, dc, dl, di, dm = dark
+    lsoft, dsoft = _mix(la, "#FFFFFF", 0.86), _mix(dc, da, 0.22)
+    lsoft2, dsoft2 = _mix(la, "#FFFFFF", 0.76), _mix(dc, da, 0.32)
+    ltrack, dtrack = _mix(lg, ll, 0.45), _mix(dc, dl, 0.6)
+    pairs = {
+        "bg": (lg, dg),
+        "surface": (lc, dc),
+        "surface_alt": (_mix(lg, lc, 0.5), _mix(dg, dc, 0.5)),
+        "surface_hover": (ltrack, _mix(dc, dl, 0.5)),
+        "border": (ll, dl),
+        "border_strong": (_mix(ll, li, 0.15), _mix(dl, di, 0.15)),
+        "text": (li, di),
+        "muted": (lm, dm),
+        "primary": (la, da),
+        "primary_hover": (_mix(la, "#000000", 0.25), _mix(da, "#000000", 0.15)),
+        "secondary": (lsoft, dsoft),
+        "secondary_hover": (lsoft2, dsoft2),
+        "secondary_text": (_mix(la, li, 0.5), di),
+        "entry_bg": (lc, _mix(dg, dc, 0.5)),
+        "entry_border": (ll, dl),
+        "option_bg": (lg, dc),
+        "option_btn": (ltrack, dtrack),
+        "option_btn_hover": (ll, dl),
+        "seg_bg": (ltrack, dg),
+        "seg_unselected": (ltrack, dg),
+        "seg_unselected_hover": (ll, dc),
+        "progress_track": (ltrack, dtrack),
+        "ghost_hover": (ltrack, dtrack),
+        "chip_need_bg": (lsoft, dsoft),
+        "chip_need_hover": (lsoft2, dsoft2),
+        "chip_need_fg": (_mix(la, li, 0.4), _mix(da, di, 0.4)),
+        "chip_need_border": (_mix(la, "#FFFFFF", 0.6), _mix(dc, da, 0.45)),
+        "toast_info_bg": (lsoft, dsoft),
+        "toast_info_fg": (_mix(la, li, 0.4), di),
+        "success": ("#3D7A5F", "#7DBA9C"),
+        "success_hover": ("#2F6049", "#6AA88A"),
+        "teal": ("#3A7470", "#7AB3AE"),
+        "teal_hover": ("#2E5C59", "#679F9A"),
+        "warning": ("#B0652A", "#DDA36C"),
+        "warning_btn": ("#B0652A", "#B97A45"),
+        "warning_btn_hover": ("#8F5222", "#A0683A"),
+        "danger": ("#A84848", "#DE8A80"),
+        "danger_hover": ("#8A3A3A", "#C9766C"),
+        "calm": ("0.34", "0.38"),
+        **{"sec_" + name: pair for name, pair in sections.items()},
+    }
+    return _make_theme_palette(pairs, soft_light=True)
+
+
 COLOR_THEME_ORDER = [
     "classic",
     "mint_light",
@@ -354,7 +418,21 @@ COLOR_THEME_ORDER = [
     "lavender_light",
     "rose_dark",
     "gold_dark",
+    # Calm themes, each a quiet partner of the standard theme in the same place above.
+    "calm_slate",
+    "calm_forest",
+    "calm_clay",
+    "calm_ocean",
+    "calm_plum",
+    "calm_rose",
+    "calm_brass",
 ]
+
+# What someone starting fresh sees. Settings saved before keep their own theme (a missing one stays "classic").
+DEFAULT_COLOR_THEME = "calm_slate"
+
+# Themes that mute the whole app, not only its main surfaces. The theme pickers list them as a group of their own.
+CALM_THEMES = ("calm_slate", "calm_forest", "calm_clay", "calm_ocean", "calm_plum", "calm_rose", "calm_brass")
 
 LEGACY_THEME_ALIASES = {
     "ocean_dark": "sky_light",
@@ -600,6 +678,90 @@ COLOR_THEMES: Dict[str, Dict[str, Any]] = {
                 "toast_info_fg": ("#6B4A04", "#FDE68A"),
             },
             soft_light=True,
+        ),
+    },
+    "calm_forest": {
+        "label_key": "theme_calm_forest",
+        "default_appearance": "Light",
+        "swatches": ("#F2F1EC", "#2F5D50", "#141815"),
+        "palette": _calm_palette(
+            ("#2F5D50", "#6FB89D"),
+            ("#F2F1EC", "#FFFFFF", "#DDD9D0", "#1C1B19", "#6B6860"),
+            ("#121513", "#1D2320", "#303832", "#EEF0EC", "#9AA39C"),
+            dict(income=("#5F8A6B", "#8DB89A"), bills=("#9A8450", "#C9B27C"), dues=("#A8705A", "#D49C86"),
+                 other=("#7C8278", "#A6ADA2")),
+        ),
+    },
+    "calm_slate": {
+        "label_key": "theme_calm_slate",
+        "default_appearance": "Light",
+        "swatches": ("#EFF1F3", "#3B4A57", "#111417"),
+        "palette": _calm_palette(
+            ("#3B4A57", "#9DB0C0"),
+            ("#EFF1F3", "#FFFFFF", "#D8DDE2", "#1A1D21", "#646B73"),
+            ("#111417", "#1C2026", "#2E343C", "#ECEFF2", "#99A2AC"),
+            dict(income=("#4F8580", "#86B5B0"), bills=("#6C7699", "#9DA6C8"), dues=("#A3845A", "#CFAF82"),
+                 other=("#78818B", "#A5AEB8")),
+        ),
+    },
+    "calm_clay": {
+        "label_key": "theme_calm_clay",
+        "default_appearance": "Light",
+        "swatches": ("#F4F0EA", "#8E4E33", "#171311"),
+        "palette": _calm_palette(
+            ("#8E4E33", "#D9A084"),
+            ("#F4F0EA", "#FFFFFF", "#E0D8CD", "#211B17", "#6F665E"),
+            ("#171311", "#231E1A", "#38302A", "#F2EDE8", "#A89D94"),
+            dict(income=("#7A8656", "#A9B57F"), bills=("#8A6470", "#BB929D"), dues=("#B58A55", "#DDB37E"),
+                 other=("#8A7E73", "#B5A99E")),
+        ),
+    },
+    "calm_ocean": {
+        "label_key": "theme_calm_ocean",
+        "default_appearance": "Light",
+        "swatches": ("#EEF2F5", "#2F5F8A", "#0F1419"),
+        "palette": _calm_palette(
+            ("#2F5F8A", "#7FB0DD"),
+            ("#EEF2F5", "#FFFFFF", "#D6DEE6", "#18202A", "#5F6B78"),
+            ("#0F1419", "#1A2129", "#2C3641", "#EAF0F5", "#96A3B0"),
+            dict(income=("#4C8577", "#82B5A8"), bills=("#6F6A9A", "#A29DC9"), dues=("#A9825A", "#D3AD84"),
+                 other=("#76808A", "#A3ADB7")),
+        ),
+    },
+    "calm_plum": {
+        "label_key": "theme_calm_plum",
+        "default_appearance": "Light",
+        "swatches": ("#F3F0F4", "#6C4E86", "#151217"),
+        "palette": _calm_palette(
+            ("#6C4E86", "#B79BD2"),
+            ("#F3F0F4", "#FFFFFF", "#DFD8E3", "#1F1A24", "#6A6170"),
+            ("#151217", "#211C24", "#352D39", "#F0ECF2", "#A69BAB"),
+            dict(income=("#5C8770", "#8CB59E"), bills=("#7E5F86", "#B394BA"), dues=("#A57E5C", "#D0A985"),
+                 other=("#827A88", "#AEA6B3")),
+        ),
+    },
+    "calm_rose": {
+        "label_key": "theme_calm_rose",
+        "default_appearance": "Dark",
+        "swatches": ("#171113", "#B56F88", "#241B1F"),
+        "palette": _calm_palette(
+            ("#8E4A63", "#D59AAF"),
+            ("#F5F0F1", "#FFFFFF", "#E3D7DA", "#231A1D", "#6F6266"),
+            ("#171113", "#241B1F", "#3A2D32", "#F3ECEE", "#AC9CA2"),
+            dict(income=("#5F8770", "#8FB59F"), bills=("#86647A", "#B997AC"), dues=("#B07D5F", "#D8A888"),
+                 other=("#887B80", "#B3A6AB")),
+        ),
+    },
+    "calm_brass": {
+        "label_key": "theme_calm_brass",
+        "default_appearance": "Dark",
+        "swatches": ("#121212", "#B39A5E", "#1C1C1D"),
+        "palette": _calm_palette(
+            ("#7A6430", "#C9AE6E"),
+            ("#F2F1ED", "#FFFFFF", "#DCD9D0", "#1E1D1A", "#68655D"),
+            ("#121212", "#1C1C1D", "#2F2F31", "#EEEDE9", "#A3A19B"),
+            dict(income=("#5E8569", "#8DB396"), bills=("#6E7290", "#A0A4C0"), dues=("#A07A4E", "#CCA678"),
+                 other=("#7E7C76", "#ABA9A3")),
         ),
     },
 }
@@ -1821,7 +1983,7 @@ class BudgetDataManager:
         self.planned_next_payday: str = ""
         self.currency: str = "€"
         self.language: str = "en"
-        self.color_theme: str = "classic"
+        self.color_theme: str = DEFAULT_COLOR_THEME
         self.theme_mode: str = "System"
         self.ui_scale: float = UI_SCALE_DEFAULT
         self.fx_url: str = ""  # where exchange rates come from; empty = the default address
@@ -2352,7 +2514,7 @@ class BudgetDataManager:
             "planned_next_payday": (cur_e + timedelta(days=1)).isoformat(),
             "currency": currency,
             "language": "en",
-            "color_theme": "classic",
+            "color_theme": DEFAULT_COLOR_THEME,
             "theme_mode": "System",
             "mindful_check": mindful_check,
             "presets": presets,
@@ -2707,7 +2869,7 @@ class BudgetDataManager:
         self.planned_next_payday = p_next.isoformat()
         self.currency = "€"
         self.language = "en"
-        self.color_theme = "classic"
+        self.color_theme = DEFAULT_COLOR_THEME
         self.theme_mode = "System"
         self.ui_scale = UI_SCALE_DEFAULT
         self.fx_url = ""

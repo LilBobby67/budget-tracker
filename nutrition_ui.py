@@ -15,7 +15,7 @@ import flet as ft
 import flet.canvas as cv
 
 from budget_data_manager import contrast_text_for_bg, parse_amount
-from charts import build_vertical_bar_chart, make_responsive_canvas, with_alpha
+from charts import build_vertical_bar_chart, hue as tone, make_responsive_canvas, paint, with_alpha
 from nutrition_data import (
     ACTIVITY, ADULT_AGE, BREAK_WEEKS, FLOOR, KINDS, MAX_PORTIONS, MEALS, MOOD_TAGS, WORKOUTS, Nutrition, bmi, bmi_body_fat, bmi_category, healthy_weights, meal_for_hour, recipe_per100,
     recipe_totals, scaled, tape_body_fat, waist_category, eating_out,
@@ -865,7 +865,7 @@ class _Screen:
         return ft.Column(
             [
                 ft.Row([self.muted(label, expand=True), self.text(amount, 11.5)]),
-                ft.ProgressBar(value=min(1.0, value / target) if target else 0, color=hue, bgcolor=with_alpha(hue, 0.18),
+                ft.ProgressBar(value=min(1.0, value / target) if target else 0, color=tone(hue), bgcolor=with_alpha(hue, 0.18),
                                bar_height=14 if thick else 7, border_radius=8 if thick else 4),
             ],
             spacing=5 if thick else 3, tight=True,
@@ -873,7 +873,7 @@ class _Screen:
 
     def macro_bars(self, eaten: Dict[str, float], targets: Dict[str, float]) -> List[ft.Control]:
         """Protein, carbs and fat against their targets."""
-        return [self.bar(self.t(f"food_{k}"), eaten[k], targets[k], _HUES[k])
+        return [self.bar(self.t(f"food_{k}"), eaten[k], targets[k], tone(_HUES[k]))
                 for k in ("protein", "carbs", "fat")]
 
     def ring(self, share: float, hue: str, big: str, caption: str, below: str, points: float) -> ft.Control:
@@ -888,7 +888,7 @@ class _Screen:
                 ft.Stack(
                     [
                         ft.ProgressRing(value=min(1.0, share), width=side, height=side, stroke_width=side * 0.09,
-                                        color=hue, bgcolor=with_alpha(hue, 0.18)),
+                                        color=tone(hue), bgcolor=with_alpha(hue, 0.18)),
                         ft.Container(middle, width=side, height=side, alignment=ft.Alignment(0, 0)),
                     ],
                     width=side, height=side,
@@ -913,7 +913,7 @@ class _Screen:
         if protein:
             goal = targets["protein"]
             gauges.append(self.ring(
-                eaten["protein"] / goal if goal else 0, _HUES["protein"], f"{_num(eaten['protein'])} g",
+                eaten["protein"] / goal if goal else 0, tone(_HUES["protein"]), f"{_num(eaten['protein'])} g",
                 self.t("food_protein"), f"{_num(eaten['protein'])} / {_num(goal)} g" if goal else "", points,
             ))
         return ft.Row(gauges, alignment=ft.MainAxisAlignment.SPACE_EVENLY, vertical_alignment=ft.CrossAxisAlignment.START)
@@ -962,7 +962,7 @@ class _Screen:
             return handler
 
         return self.card([
-            self.bar(self.t("food_water"), ml, goal, WATER_HUE, "ml", thick=self.store.simple()),
+            self.bar(self.t("food_water"), ml, goal, tone(WATER_HUE), "ml", thick=self.store.simple()),
             ft.Row(
                 [self.button("+250 ml", add(250)), self.button("+500 ml", add(500)),
                  *([self.icon_button(ft.Icons.UNDO, add(-250), "-250 ml")] if ml else [])],
@@ -1282,7 +1282,7 @@ class _Screen:
             self.text(self.t("food_this_week"), 14, bold=True),
             build_vertical_bar_chart(
                 bars, self.p, scale=self.data_mgr.ui_scale, cur="",
-                ref_line=(target, self.t("food_target_line", kcal=_num(target)), CARBS_HUE) if target else None,
+                ref_line=(target, self.t("food_target_line", kcal=_num(target)), tone(CARBS_HUE)) if target else None,
                 height=170, blank_zero=True,
             ),
         ])
@@ -1312,7 +1312,7 @@ class _Screen:
             faces.append(ft.Container(
                 content=ft.Icon(icon, size=self.size(30), color=ink(hue) if on or not score else self.p["muted"]),
                 bgcolor=with_alpha(hue, 0.18) if on else None,
-                border=ft.Border.all(1.5, hue if on else "transparent"),
+                border=ft.Border.all(1.5, tone(hue) if on else "transparent"),
                 border_radius=10, padding=6, ink=True, on_click=rate(value), tooltip=self.t(f"mood_{value}"),
             ))
         row = ft.Row(faces, alignment=ft.MainAxisAlignment.SPACE_BETWEEN if self.mobile else ft.MainAxisAlignment.START, spacing=10,
@@ -1511,7 +1511,7 @@ class _Screen:
                         height=tall + self.size(22), alignment=ft.Alignment.BOTTOM_CENTER,
                         content=ft.Column(
                             [*([ft.Icon(icon, size=self.size(16), color=ink(hue))] if icon else []),
-                             ft.Container(height=height, width=self.size(14), bgcolor=hue, border_radius=4)],
+                             ft.Container(height=height, width=self.size(14), bgcolor=tone(hue), border_radius=4)],
                             spacing=3, tight=True, horizontal_alignment=ft.CrossAxisAlignment.CENTER,
                         ),
                     ),
@@ -2040,7 +2040,7 @@ class _Screen:
             controls.append(ft.Column(
                 [
                     ft.Row([self.muted(label, expand=True), self.text(f"{share * 100:.0f} %", 11.5)]),
-                    ft.ProgressBar(value=share, color=hue, bgcolor=with_alpha(hue, 0.18), bar_height=7, border_radius=4),
+                    ft.ProgressBar(value=share, color=tone(hue), bgcolor=with_alpha(hue, 0.18), bar_height=7, border_radius=4),
                 ],
                 spacing=3, tight=True,
             ))
@@ -2077,7 +2077,7 @@ class _Screen:
     def breakdowns(self, stats: Dict[str, Any]) -> List[ft.Control]:
         cards: List[ft.Control] = []
         if stats["split"] and not self.store.simple():
-            cards.append(self.shares_card("food_st_split", [(self.t(f"food_{k}"), v, _HUES[k]) for k, v in stats["split"].items()]))
+            cards.append(self.shares_card("food_st_split", [(self.t(f"food_{k}"), v, tone(_HUES[k])) for k, v in stats["split"].items()]))
         if stats["meals"]:
             cards.append(self.shares_card("food_st_meals", [(self.t(f"food_meal_{k}"), stats["meals"][k], self.p["primary"]) for k in MEALS]))
         if stats["top"]:
@@ -2114,7 +2114,7 @@ class _Screen:
             self.stepper(title, span if title != span else "", go(-1), go(1) if offset < 0 else None),
             build_vertical_bar_chart(
                 bars, self.p, scale=self.data_mgr.ui_scale, cur="",
-                ref_line=(target, self.t("food_target_line", kcal=_num(target)), CARBS_HUE) if target else None,
+                ref_line=(target, self.t("food_target_line", kcal=_num(target)), tone(CARBS_HUE)) if target else None,
                 height=210, blank_zero=True,
             ),
         ])
@@ -2153,22 +2153,22 @@ class _Screen:
             if healthy:
                 bottom_edge, top_edge = max(low, healthy[0]), min(high, healthy[1])
                 if top_edge > bottom_edge:
-                    band = ft.Paint(color=with_alpha(BMI_HUES["normal"], 0.16), style=ft.PaintingStyle.FILL)
+                    band = paint(color=with_alpha(tone(BMI_HUES["normal"]), 0.16), style=ft.PaintingStyle.FILL)
                     shapes.append(cv.Rect(x=left, y=y(top_edge), width=cw, height=y(bottom_edge) - y(top_edge), paint=band))
-            grid = ft.Paint(color=with_alpha(p["muted"], 0.25), stroke_width=1, style=ft.PaintingStyle.STROKE)
+            grid = paint(color=with_alpha(p["muted"], 0.25), stroke_width=1, style=ft.PaintingStyle.STROKE)
             for step in range(4):
                 value = low + (high - low) * step / 3
                 shapes.append(cv.Line(left, y(value), left + cw, y(value), paint=grid))
                 shapes.append(cv.Text(x=left - 6, y=y(value), value=f"{value:.1f}", alignment=ft.Alignment.CENTER_RIGHT, style=style))
             if goal:
-                mark = ft.Paint(color=BMI_HUES["normal"], stroke_width=1.6, style=ft.PaintingStyle.STROKE, stroke_dash_pattern=[6, 4])
+                mark = paint(color=tone(BMI_HUES["normal"]), stroke_width=1.6, style=ft.PaintingStyle.STROKE, stroke_dash_pattern=[6, 4])
                 shapes.append(cv.Line(left, y(goal), left + cw, y(goal), paint=mark))
                 shapes.append(cv.Text(x=left + cw, y=y(goal) - 8, value=self.t("food_goal_line", kg=f"{goal:g}"),
-                                      alignment=ft.Alignment.CENTER_RIGHT, style=ft.TextStyle(size=round(size(9.5), 1), color=BMI_HUES["normal"])))
-            line = ft.Paint(color=p["primary_text"], stroke_width=2.4, style=ft.PaintingStyle.STROKE)
+                                      alignment=ft.Alignment.CENTER_RIGHT, style=ft.TextStyle(size=round(size(9.5), 1), color=tone(BMI_HUES["normal"]))))
+            line = paint(color=p["primary_text"], stroke_width=2.4, style=ft.PaintingStyle.STROKE)
             for (day_a, _v, avg_a), (day_b, _v2, avg_b) in zip(series, series[1:]):
                 shapes.append(cv.Line(x(day_a), y(avg_a), x(day_b), y(avg_b), paint=line))
-            dot = ft.Paint(color=with_alpha(p["muted"], 0.9), style=ft.PaintingStyle.FILL)
+            dot = paint(color=with_alpha(p["muted"], 0.9), style=ft.PaintingStyle.FILL)
             shapes += [cv.Circle(x(day), y(value), 3, paint=dot) for day, value, _avg in series]
             for day, align in ((series[0][0], ft.Alignment.CENTER_LEFT), (series[-1][0], ft.Alignment.CENTER_RIGHT)):
                 at = left if align == ft.Alignment.CENTER_LEFT else left + cw
@@ -2191,9 +2191,9 @@ class _Screen:
 
             shapes: List[cv.Shape] = []
             for name, start, end in zip(BMI_HUES, edges, edges[1:]):
-                fill = ft.Paint(color=BMI_HUES[name], style=ft.PaintingStyle.FILL)
+                fill = paint(color=tone(BMI_HUES[name]), style=ft.PaintingStyle.FILL)
                 shapes.append(cv.Rect(x=x(start) + 1, y=14, width=max(0.0, x(end) - x(start) - 2), height=12, border_radius=3, paint=fill))
-            ink = ft.Paint(color=p["text"], style=ft.PaintingStyle.FILL)
+            ink = paint(color=p["text"], style=ft.PaintingStyle.FILL)
             at = x(value)
             shapes.append(cv.Path([cv.Path.MoveTo(at - 7, 2), cv.Path.LineTo(at + 7, 2), cv.Path.LineTo(at, 13), cv.Path.Close()], paint=ink))
             shapes.append(cv.Rect(x=at - 1.5, y=12, width=3, height=16, paint=ink))
@@ -2229,7 +2229,7 @@ class _Screen:
             else:
                 gap = t("food_bmi_above", kg=f"{max(0.1, kg - high):.1f}")
             controls += [
-                ft.Row([number, self.text(t(f"food_bmi_{category}"), 14, BMI_HUES[category], True)],
+                ft.Row([number, self.text(t(f"food_bmi_{category}"), 14, tone(BMI_HUES[category]), True)],
                        spacing=10, vertical_alignment=ft.CrossAxisAlignment.CENTER),
                 self.bmi_scale(value),
                 self.text(t("food_bmi_range", cm=cm, low=f"{low:.1f}", high=f"{high:.1f}"), 12.5),
@@ -2247,7 +2247,7 @@ class _Screen:
         if body["waist"]:
             ratio = body["waist"] / cm
             kind = waist_category(ratio)
-            controls.append(measure(t("food_waist_ratio"), f"{ratio:.2f}", t(f"food_waist_{kind}"), WAIST_HUES[kind]))
+            controls.append(measure(t("food_waist_ratio"), f"{ratio:.2f}", t(f"food_waist_{kind}"), tone(WAIST_HUES[kind])))
         else:
             missing.append(t("food_need_waist"))
         fat = tape_body_fat(body["sex"], cm, body["waist"], body["neck"], body["hip"]) if adult else None
@@ -2339,7 +2339,7 @@ class _Screen:
                 when = format_short_date(lang, date.today() + timedelta(days=days), include_year=True)
                 out.append(self.muted(self.t("food_goal_eta", kg=f"{goal:g}", date=when)))
         if per_day * 7 < -0.01 * kg:
-            out.append(self.text(self.t("food_too_fast"), 11.5, BMI_HUES["over"]))
+            out.append(self.text(self.t("food_too_fast"), 11.5, tone(BMI_HUES["over"])))
         return out
 
     def weight_card(self) -> ft.Control:
