@@ -136,21 +136,21 @@ from translations import (
 )
 
 CATEGORY_ICONS = {
-    "Food": ft.Icons.RESTAURANT,
-    "Gaming": ft.Icons.SPORTS_ESPORTS,
-    "Housing": ft.Icons.HOME,
-    "Utilities": ft.Icons.BOLT,
-    "Subscriptions": ft.Icons.SUBSCRIPTIONS,
-    "Transport": ft.Icons.DIRECTIONS_CAR,
-    "Shopping": ft.Icons.SHOPPING_BAG,
-    "Entertainment": ft.Icons.THEATERS,
-    "Health": ft.Icons.FITNESS_CENTER,
-    "Education": ft.Icons.SCHOOL,
-    "Medicine": ft.Icons.MEDICATION,
-    "Alcohol": ft.Icons.LOCAL_BAR,
-    "Addictions": ft.Icons.SMOKING_ROOMS,
+    "Food": ft.Icons.RESTAURANT_OUTLINED,
+    "Gaming": ft.Icons.SPORTS_ESPORTS_OUTLINED,
+    "Housing": ft.Icons.HOME_OUTLINED,
+    "Utilities": ft.Icons.BOLT_OUTLINED,
+    "Subscriptions": ft.Icons.SUBSCRIPTIONS_OUTLINED,
+    "Transport": ft.Icons.DIRECTIONS_BUS_OUTLINED,
+    "Shopping": ft.Icons.SHOPPING_BAG_OUTLINED,
+    "Entertainment": ft.Icons.MOVIE_OUTLINED,
+    "Health": ft.Icons.FAVORITE_BORDER,
+    "Education": ft.Icons.SCHOOL_OUTLINED,
+    "Medicine": ft.Icons.MEDICAL_SERVICES_OUTLINED,
+    "Alcohol": ft.Icons.LOCAL_BAR_OUTLINED,
+    "Addictions": ft.Icons.SMOKING_ROOMS_OUTLINED,
     "Tasks": ft.Icons.CHECKLIST,
-    "Other": ft.Icons.CATEGORY,
+    "Other": ft.Icons.MORE_HORIZ,
 }
 
 MOBILE_NAV_LABELS = {
