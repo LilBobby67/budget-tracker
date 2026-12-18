@@ -1990,6 +1990,8 @@ class BudgetDataManager:
         self.mindful_check: bool = True
         self.recurring_bills_collapsed: bool = False
         self.extra_income_collapsed: bool = False
+        self.dues_collapsed: bool = False  # Transactions: the upcoming-dues section
+        self.todo_strip_collapsed: bool = False  # To-Do: the folder tiles
         self.recurring_groups: List[str] = []
         self.collapsed_recurring_groups: List[str] = []
         self.todo_folders: List[str] = []
@@ -2703,6 +2705,8 @@ class BudgetDataManager:
             "mindful_check",
             "recurring_bills_collapsed",
             "extra_income_collapsed",
+            "dues_collapsed",
+            "todo_strip_collapsed",
             "recurring_groups",
             "collapsed_recurring_groups",
             "todo_folders",
@@ -2766,6 +2770,8 @@ class BudgetDataManager:
                     self.mindful_check = bool(cfg.get("mindful_check", True))
                     self.recurring_bills_collapsed = bool(cfg.get("recurring_bills_collapsed", False))
                     self.extra_income_collapsed = bool(cfg.get("extra_income_collapsed", False))
+                    self.dues_collapsed = bool(cfg.get("dues_collapsed", False))
+                    self.todo_strip_collapsed = bool(cfg.get("todo_strip_collapsed", False))
                     for name in ("todo_folders", "collapsed_todo_folders", "hidden_panels"):
                         raw = cfg.get(name, [])
                         setattr(self, name, [str(x) for x in raw if str(x).strip()] if isinstance(raw, list) else [])
@@ -2876,6 +2882,8 @@ class BudgetDataManager:
         self.mindful_check = True
         self.recurring_bills_collapsed = False
         self.extra_income_collapsed = False
+        self.dues_collapsed = False
+        self.todo_strip_collapsed = False
         self.recurring_groups = []
         self.collapsed_recurring_groups = []
         self.todo_folders = []
@@ -3018,6 +3026,8 @@ class BudgetDataManager:
             "mindful_check": self.mindful_check,
             "recurring_bills_collapsed": self.recurring_bills_collapsed,
             "extra_income_collapsed": self.extra_income_collapsed,
+            "dues_collapsed": self.dues_collapsed,
+            "todo_strip_collapsed": self.todo_strip_collapsed,
             "recurring_groups": self.recurring_groups,
             "collapsed_recurring_groups": self.collapsed_recurring_groups,
             "todo_folders": self.todo_folders,
@@ -4731,6 +4741,19 @@ class BudgetDataManager:
         return True
 
     @_transaction()
+    def move_todo_folder(self, name: str, step: int) -> bool:
+        """Move a folder ``step`` places along (negative: towards the front). False when it cannot move."""
+        if name not in self.todo_folders:
+            return False
+        at = self.todo_folders.index(name)
+        to = at + step
+        if not 0 <= to < len(self.todo_folders) or to == at:
+            return False
+        self.todo_folders.insert(to, self.todo_folders.pop(at))
+        self.save_config()
+        return True
+
+    @_transaction()
     def delete_todo_folder(self, name: str) -> bool:
         """Remove the folder; its tasks are kept, outside any folder."""
         if name not in self.todo_folders:
@@ -5275,6 +5298,16 @@ class BudgetDataManager:
     @_transaction()
     def set_extra_income_collapsed(self, collapsed: bool):
         self.extra_income_collapsed = bool(collapsed)
+        self.save_config()
+
+    @_transaction()
+    def set_dues_collapsed(self, collapsed: bool):
+        self.dues_collapsed = bool(collapsed)
+        self.save_config()
+
+    @_transaction()
+    def set_todo_strip_collapsed(self, collapsed: bool):
+        self.todo_strip_collapsed = bool(collapsed)
         self.save_config()
 
     @_transaction("continue")

@@ -1416,8 +1416,9 @@ def main(page: ft.Page):
 
     todo_ui: Dict[str, Any] = {
         "open_collapsed": False,
+        "view": "open",  # which tasks the list shows: "open" or "done"
+        "folder": None,  # folder picked in the strip above the list: None = all, "" = no folder
         "done_collapsed": False,
-        "due_collapsed": False,
         "cal_year": date.today().year,
         "cal_month": date.today().month,
         "cal_selected": date.today().isoformat(),
@@ -1915,7 +1916,7 @@ def main(page: ft.Page):
             ),
         )
 
-    def todo_section_header(label: str, key: str) -> ft.Control:
+    def todo_section_header(label: str, key: str, trailing: Optional[ft.Control] = None) -> ft.Control:
         p = pal()
         collapsed = bool(todo_ui.get(key))
 
@@ -1932,27 +1933,61 @@ def main(page: ft.Page):
             content=ft.Row(
                 [
                     toggle_mark(collapsed, p),
-                    ft.Text(label, size=12, weight=ft.FontWeight.BOLD, color=p["muted"]),
+                    ft.Text(label, size=12, weight=ft.FontWeight.BOLD, color=p["muted"], expand=True),
+                    *([trailing] if trailing else []),
                 ],
                 spacing=4,
             ),
         )
 
-    def rename_todo_folder_dialog(name: str):
+    def delete_todo_folder_dialog(name: str):
         p = pal()
-        name_in = ft.TextField(label=t("todo_lbl_folder"), value=name, autofocus=True, expand=True)
 
-        picked = [data_mgr.folder_color("todo", name)]
-        emoji_box, emoji_grid, emoji = emoji_choice(page, p, data_mgr.folder_emoji("todo", name), t("folder_emoji"), 18)
+        def do_delete(_e):
+            page.pop_dialog()
+            data_mgr.delete_todo_folder(name)
+            if todo_ui["folder"] == name:
+                todo_ui["folder"] = None
+            refresh_all()
+
+        page.show_dialog(
+            ft.AlertDialog(
+                bgcolor=p["surface"],
+                title=heading(ft.Icons.DELETE_OUTLINE_ROUNDED, ft.Text(t("todo_folder_del_title"), color=p["text"])),
+                content=ft.Text(t("todo_folder_del_msg", name=name), color=p["text"]),
+                actions=[
+                    ft.TextButton(content=ft.Text(t("todo_btn_cancel")), on_click=lambda _e: page.pop_dialog()),
+                    ft.FilledButton(content=ft.Text(t("btn_delete")), bgcolor=p["danger"], color=contrast_text_for_bg(p["danger"]), on_click=do_delete),
+                ],
+            )
+        )
+
+    def rename_todo_folder_dialog(name: Optional[str]):
+        """Edit a folder; with name None, make a new one (and show it)."""
+        p = pal()
+        name_in = ft.TextField(label=t("todo_lbl_folder"), value=name or "", autofocus=True, expand=True)
+
+        picked = [data_mgr.folder_color("todo", name) if name else ""]
+        emoji_box, emoji_grid, emoji = emoji_choice(page, p, data_mgr.folder_emoji("todo", name) if name else "", t("folder_emoji"), 18)
 
         def save(e):
             new_name = (name_in.value or "").strip()
-            if not data_mgr.rename_todo_folder(name, new_name):
+            if not (data_mgr.add_todo_folder(new_name) if name is None else data_mgr.rename_todo_folder(name, new_name)):
                 return
             data_mgr.set_folder_color("todo", new_name, picked[0])
             data_mgr.set_folder_emoji("todo", new_name, emoji["emoji"])
+            if name is None or todo_ui["folder"] == name:
+                todo_ui["folder"] = new_name
             page.pop_dialog()
             refresh_all()
+
+        def ask_delete(e):
+            page.pop_dialog()
+            delete_todo_folder_dialog(name)
+
+        def shift(step: int):
+            if data_mgr.move_todo_folder(name, step):
+                refill_todo_list()  # the tiles behind the dialog follow at once
 
         page.show_dialog(
             ft.AlertDialog(
@@ -1962,8 +1997,14 @@ def main(page: ft.Page):
                     ft.Row([emoji_box, name_in], spacing=8, vertical_alignment=ft.CrossAxisAlignment.CENTER),
                     emoji_grid,
                     color_picker(picked[0], lambda c: picked.__setitem__(0, c), p, 30),
+                    *([ft.Row([
+                        ft.Text(t("todo_folder_move"), size=12, color=p["muted"], expand=True),
+                        ft.IconButton(ft.Icons.ARROW_BACK_ROUNDED, tooltip=t("todo_tip_move_left"), icon_color=p["text"], on_click=lambda e: shift(-1)),
+                        ft.IconButton(ft.Icons.ARROW_FORWARD_ROUNDED, tooltip=t("todo_tip_move_right"), icon_color=p["text"], on_click=lambda e: shift(1)),
+                    ], spacing=0, vertical_alignment=ft.CrossAxisAlignment.CENTER)] if name else []),
                 ], spacing=12, tight=True),
                 actions=[
+                    *([ft.TextButton(content=ft.Icon(ft.Icons.DELETE_OUTLINE_ROUNDED, color=p["danger"]), tooltip=t("todo_tip_del_folder"), on_click=ask_delete)] if name else []),
                     ft.TextButton(content=ft.Text(t("cal_cancel")), on_click=lambda e: page.pop_dialog()),
                     ft.FilledButton(content=ft.Text(t("todo_btn_save")), bgcolor=p["primary"], color=contrast_text_for_bg(p["primary"]), on_click=save),
                 ],
@@ -1981,22 +2022,7 @@ def main(page: ft.Page):
             refresh_all()
 
         def delete(e):
-            def do_delete(_e):
-                page.pop_dialog()
-                data_mgr.delete_todo_folder(name)
-                refresh_all()
-
-            page.show_dialog(
-                ft.AlertDialog(
-                    bgcolor=p["surface"],
-                    title=heading(ft.Icons.DELETE_OUTLINE_ROUNDED, ft.Text(t("todo_folder_del_title"), color=p["text"])),
-                    content=ft.Text(t("todo_folder_del_msg", name=name), color=p["text"]),
-                    actions=[
-                        ft.TextButton(content=ft.Text(t("todo_btn_cancel")), on_click=lambda _e: page.pop_dialog()),
-                        ft.FilledButton(content=ft.Text(t("btn_delete")), bgcolor=p["danger"], color=contrast_text_for_bg(p["danger"]), on_click=do_delete),
-                    ],
-                )
-            )
+            delete_todo_folder_dialog(name)
 
         emoji = data_mgr.folder_emoji("todo", name) if name else ""
         items: List[ft.Control] = [
@@ -2085,32 +2111,145 @@ def main(page: ft.Page):
             auto=todo_auto,
         )
 
+    def todo_folder_strip(open_tasks: List[Dict[str, Any]], chosen: Optional[str]) -> ft.Control:
+        """Folders as small tiles that wrap over as many rows as they need: nothing to scroll sideways.
+        A tile filters the list; a task dragged onto one moves into that folder."""
+        p = pal()
+
+        def pick(name: Optional[str]):
+            todo_ui["folder"] = name
+            refill_todo_list()
+
+        def tile(name: Optional[str], label: str, count: int, glyph: ft.Control, color: str) -> ft.Control:
+            on = chosen == name
+            look = folder_look(color, p)
+            box = ft.Container(
+                width=50, height=50, alignment=ft.Alignment.CENTER, bgcolor=look["bgcolor"], border_radius=14,
+                border=ft.Border.all(2.5 if on else 1.2, p["primary"] if on else (look["border"].top.color if color else p["border"])),
+                content=glyph,
+            )
+            badge = ft.Container(
+                content=ft.Text(str(count), size=10, weight=ft.FontWeight.BOLD, color=contrast_text_for_bg(p["primary"] if on else p["muted"])),
+                bgcolor=p["primary"] if on else p["muted"], border_radius=9, height=18, padding=ft.Padding(6, 0, 6, 0),
+                alignment=ft.Alignment.CENTER, right=0, top=0,
+            )
+            editable = bool(name) and not data_mgr.view_mode
+            pencil = ft.Container(
+                content=ft.Icon(ft.Icons.EDIT_OUTLINED, size=12, color=p["text"]),
+                width=22, height=22, border_radius=11, bgcolor=p["surface"], border=ft.Border.all(1, p["border"]),
+                alignment=ft.Alignment.CENTER, right=0, bottom=0, ink=True, tooltip=t("todo_tip_edit_folder"),
+                on_click=lambda e: rename_todo_folder_dialog(name),
+            )
+            cell = ft.Container(
+                ink=True, border_radius=12, padding=ft.Padding(0, 4, 0, 2),
+                on_click=lambda e: pick(name),
+                on_long_press=(lambda e: rename_todo_folder_dialog(name)) if name and not data_mgr.view_mode else None,
+                content=ft.Column([
+                    ft.Stack([ft.Container(box, padding=ft.Padding(4, 8, 4, 0)), badge, *([pencil] if on and editable else [])], width=58, height=60),
+                    ft.Text(label, size=11, max_lines=1, overflow=ft.TextOverflow.ELLIPSIS, text_align=ft.TextAlign.CENTER,
+                            weight=ft.FontWeight.BOLD if on else ft.FontWeight.W_500, color=p["text"] if on else p["muted"]),
+                ], spacing=2, tight=True, horizontal_alignment=ft.CrossAxisAlignment.CENTER),
+            )
+            if name is not None and not data_mgr.view_mode:
+                cell = drop_here(cell, lambda tid, n=name: drop_task(tid, folder=n), p, auto=todo_auto)
+            return ft.Container(content=cell, expand=True, alignment=ft.Alignment.TOP_CENTER)  # every tile the same share of the row
+
+        def glyph_for(name: str, color: str) -> ft.Control:
+            emoji = data_mgr.folder_emoji("todo", name) if name else ""
+            if emoji:
+                return ft.Text(emoji, size=22)
+            return ft.Icon(ft.Icons.FOLDER_OUTLINED if name else ft.Icons.FOLDER_OFF_OUTLINED, size=24, color=ink(color) if color else p["muted"])
+
+        tiles = [tile(None, t("todo_folder_all"), len(open_tasks), ft.Icon(ft.Icons.APPS_ROUNDED, size=24, color=p["muted"]), "")]
+        for name, items in data_mgr.todo_folder_buckets(open_tasks):
+            color = data_mgr.folder_color("todo", name) if name else ""
+            tiles.append(tile(name, name or t("todo_no_folder"), len(items), glyph_for(name, color), color))
+        if not data_mgr.view_mode:
+            plus = ft.Container(
+                width=50, height=50, alignment=ft.Alignment.CENTER, border_radius=14, ink=True,
+                border=ft.Border.all(1.2, p["border"]), on_click=lambda e: rename_todo_folder_dialog(None),
+                content=ft.Icon(ft.Icons.ADD, size=24, color=p["muted"]),
+            )
+            tiles.append(ft.Container(expand=True, alignment=ft.Alignment.TOP_CENTER, content=ft.Column([
+                ft.Container(plus, padding=ft.Padding(0, 12, 0, 0)),
+                ft.Text(t("todo_new_folder_tile"), size=11, color=p["muted"], max_lines=1, overflow=ft.TextOverflow.ELLIPSIS),
+            ], spacing=2, tight=True, horizontal_alignment=ft.CrossAxisAlignment.CENTER)))
+
+        def set_collapsed(value: bool):
+            data_mgr.set_todo_strip_collapsed(value)
+            refill_todo_list()
+
+        if data_mgr.todo_strip_collapsed:
+            # one slim line: which folder is showing, and a way to open the tiles again
+            shown = next(((n or t("todo_no_folder"), len(items)) for n, items in data_mgr.todo_folder_buckets(open_tasks) if n == chosen), None) if chosen is not None else None
+            label, count = shown or (t("todo_folder_all"), len(open_tasks))
+            return make_card(padding=ft.Padding(12, 0, 8, 0), radius=12, content=ft.Container(
+                height=44, ink=True, border_radius=12, on_click=lambda e: set_collapsed(False), tooltip=t("todo_tip_folders_show"),
+                content=ft.Row([
+                    ft.Icon(ft.Icons.FOLDER_OUTLINED, size=20, color=p["muted"]),
+                    ft.Text(f"{label} · {count}", size=13, weight=ft.FontWeight.BOLD, color=p["text"], expand=True),
+                    ft.Icon(ft.Icons.KEYBOARD_ARROW_DOWN_ROUNDED, size=24, color=p["muted"]),
+                ], spacing=8, vertical_alignment=ft.CrossAxisAlignment.CENTER),
+            ))
+        per_row = max(3, min(6, int((min(page.width or 400, 480) - 56) // 68)))  # as many as fit edge to edge, then a new row
+        rows = [ft.Row(row + [ft.Container(expand=True) for _ in range(per_row - len(row))], spacing=2)
+                for row in (tiles[i:i + per_row] for i in range(0, len(tiles), per_row))]
+        rows.append(ft.Container(
+            height=22, ink=True, border_radius=8, alignment=ft.Alignment.CENTER, on_click=lambda e: set_collapsed(True), tooltip=t("todo_tip_folders_hide"),
+            content=ft.Icon(ft.Icons.KEYBOARD_ARROW_UP_ROUNDED, size=22, color=p["muted"]),
+        ))
+        return make_card(padding=ft.Padding(10, 8, 10, 2), radius=12, content=ft.Column(rows, spacing=4))
+
     def build_todo_view() -> ft.Control:
         p = pal()
         open_tasks, done_tasks = data_mgr.todo_sections()
-        pending = data_mgr.todo_pending_total()
-        head_items: List[ft.Control] = [
-            ft.Text(t("todo_tab"), size=15, weight=ft.FontWeight.BOLD, color=p["text"], expand=True),
-        ]
-        if pending > 0:
-            head_items.append(make_pill(t("todo_pending", amount=fmt_money(pending)), ft.Colors.with_opacity(0.15, p["warning"]), p["warning"]))
-        controls: List[ft.Control] = [make_card(padding=14, radius=12, content=ft.Row(head_items, vertical_alignment=ft.CrossAxisAlignment.CENTER))]
+        chosen = todo_ui["folder"]
+        if chosen is not None and chosen not in data_mgr.todo_folders and not (chosen == "" and any(x.get("folder") not in data_mgr.todo_folders for x in open_tasks)):
+            chosen = todo_ui["folder"] = None  # that folder is gone, or has no loose tasks any more
+        def in_chosen(tk):
+            return chosen is None or (tk.get("folder") if tk.get("folder") in data_mgr.todo_folders else "") == chosen
+        all_open, all_done = open_tasks, done_tasks
+        open_tasks = [tk for tk in open_tasks if in_chosen(tk)]
+        if data_mgr.todo_folders:  # folder by folder, as the order is kept: what is dragged lands where it is shown
+            open_tasks = [tk for _n, items in data_mgr.todo_folder_buckets(open_tasks) for tk in items]
+        done_tasks = [tk for tk in done_tasks if in_chosen(tk)]
+        # no title card: the tab already says "To-Do"; what is still to pay sits on the Open line
+        pending = round(sum(float(x.get("amount", 0.0) or 0.0) for x in open_tasks), 2)  # of the picked folder, or of all
+        owed = make_pill(t("todo_pending", amount=fmt_money(pending)), ft.Colors.with_opacity(0.15, p["warning"]), p["warning"]) if pending > 0 else None
+        controls: List[ft.Control] = []
         if not data_mgr.todo_tasks and not data_mgr.todo_folders:
             controls.append(make_card(padding=22, radius=12, content=ft.Text(t("todo_empty"), color=p["muted"], size=13, text_align=ft.TextAlign.CENTER)))
         else:
-            controls.append(todo_section_header(t("todo_open_hdr", count=len(open_tasks)), "open_collapsed"))
-            if not todo_ui["open_collapsed"]:
-                if data_mgr.todo_folders:
-                    for name, items in data_mgr.todo_folder_buckets(open_tasks):
-                        controls.append(drop_here(todo_folder_header(name, items), lambda tid, n=name: drop_task(tid, folder=n), p, auto=todo_auto))
-                        if name not in data_mgr.collapsed_todo_folders:
-                            controls.extend(movable_card(tk) for tk in items)
-                else:
-                    controls.extend(movable_card(tk) for tk in open_tasks)
-            if done_tasks:
-                controls.append(todo_section_header(t("todo_done_hdr", count=len(done_tasks)), "done_collapsed"))
-                if not todo_ui["done_collapsed"]:
-                    controls.extend(build_task_card(tk) for tk in done_tasks)
+            show_open = todo_ui["view"] != "done"
+
+            def view_button(key: str, label: str) -> ft.Control:
+                on = (todo_ui["view"] == key) or (key == "open" and todo_ui["view"] not in ("open", "done"))
+
+                def go(e):
+                    todo_ui["view"] = key
+                    refill_todo_list()
+
+                return ft.Container(
+                    expand=True, height=38, border_radius=12, ink=True, on_click=go, alignment=ft.Alignment.CENTER,
+                    bgcolor=p["primary"] if on else None,
+                    content=ft.Text(label, size=13, weight=ft.FontWeight.BOLD, color=contrast_text_for_bg(p["primary"]) if on else p["muted"]),
+                )
+
+            controls.append(ft.Container(
+                padding=3, border_radius=15, bgcolor=p["surface_alt"], border=ft.Border.all(1, p["border"]),
+                content=ft.Row([view_button("open", t("todo_open_hdr", count=len(open_tasks))),
+                                view_button("done", t("todo_done_hdr", count=len(done_tasks)))], spacing=3),
+            ))
+            if data_mgr.todo_folders or not data_mgr.view_mode:
+                controls.append(todo_folder_strip(all_open if show_open else all_done, chosen))
+            if show_open:
+                if owed:
+                    controls.append(ft.Row([owed], alignment=ft.MainAxisAlignment.END))
+                # dragging needs one folder picked; under All (with folders) the cards stay put
+                fixed = chosen is None and bool(data_mgr.todo_folders)
+                controls.extend((build_task_card if fixed else movable_card)(tk) for tk in open_tasks)
+            else:
+                controls.extend(build_task_card(tk) for tk in done_tasks)
         controls.append(ft.Container(height=80))
         todo_list = ft.Column(controls, scroll=ft.ScrollMode.ADAPTIVE, expand=True, spacing=10)
         todo_live["list"] = todo_list
@@ -3963,12 +4102,12 @@ def main(page: ft.Page):
                 if due_items:
                     if recurring_items:
                         cards.append(ft.Container(height=4))
-                    due_collapsed = bool(todo_ui.get("due_collapsed"))
+                    due_collapsed = bool(data_mgr.dues_collapsed)
                     due_paid = sum(1 for x in due_items if x.get("paid"))
                     due_sum = sum(float(x.get("price", 0.0)) for x in due_items)
 
                     def toggle_due_section(e):
-                        todo_ui["due_collapsed"] = not bool(todo_ui.get("due_collapsed"))
+                        data_mgr.set_dues_collapsed(not data_mgr.dues_collapsed)
                         if refresh_tx_hook:
                             refresh_tx_hook[0]()
                         else:
@@ -5194,24 +5333,32 @@ def main(page: ft.Page):
             ),
         ]
         if not data_mgr.view_mode:
+            def hero_action(icon: str, label: str, mode: str) -> ft.Control:
+                """A tinted, outlined button in the theme's accent, so both actions look alike."""
+                accent = p["primary"]
+                text_col = ink(accent)
+                return ft.Container(
+                    expand=True,
+                    height=44,
+                    border_radius=12,
+                    bgcolor=ft.Colors.with_opacity(0.12, accent),
+                    border=ft.Border.all(1.5, accent),
+                    alignment=ft.Alignment.CENTER,
+                    ink=True,
+                    on_click=lambda e: open_savings_entry_sheet(mode),
+                    content=ft.Row(
+                        [ft.Icon(icon, size=18, color=text_col), ft.Text(label, size=13, weight=ft.FontWeight.BOLD, color=text_col)],
+                        spacing=8,
+                        tight=True,
+                        alignment=ft.MainAxisAlignment.CENTER,
+                    ),
+                )
+
             hero_controls.append(
                 ft.Row(
                     [
-                        ft.FilledButton(
-                            content=titled(ft.Icons.ADD_CIRCLE_OUTLINE_ROUNDED, ft.Text(t("sav_btn_deposit"), size=13, weight=ft.FontWeight.BOLD), 18),
-                            bgcolor=p["primary"],
-                            color=contrast_text_for_bg(p["primary"]),
-                            expand=True,
-                            height=42,
-                            on_click=lambda e: open_savings_entry_sheet("deposit"),
-                        ),
-                        ft.OutlinedButton(
-                            content=titled(ft.Icons.WARNING_AMBER_ROUNDED, ft.Text(t("sav_btn_withdraw"), size=13, weight=ft.FontWeight.BOLD, color=ink(tone("#F43F5E"))), 18),
-                            style=ft.ButtonStyle(side=ft.BorderSide(1.5, tone("#F43F5E"))),
-                            expand=True,
-                            height=42,
-                            on_click=lambda e: open_savings_entry_sheet("withdraw"),
-                        ),
+                        hero_action(ft.Icons.ADD, t("sav_hero_deposit"), "deposit"),
+                        hero_action(ft.Icons.REMOVE, t("sav_hero_withdraw"), "withdraw"),
                     ],
                     spacing=8,
                 )

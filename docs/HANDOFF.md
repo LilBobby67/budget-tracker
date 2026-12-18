@@ -1,6 +1,6 @@
 # Continuing work on another PC
 
-State as of 2026-12-16: `main` is the working branch and v2.20.2 is the latest tag (v2.18.1 only makes the data folder
+State as of 2026-12-18: `main` is the working branch and v2.21.0 is the latest tag (v2.18.1 only makes the data folder
 before its lock file, which crashed a fresh folder). Older `feature/*`, `fix/*` and `ui/*` branches are finished work.
 
 **Redesign work lives on the branch `daylo-new`** (not in `main`): a separate phone-layout app on the real data layer,
@@ -255,6 +255,18 @@ Commit to `main`, then push a `v*` tag. GitHub tests, builds, signs and publishe
 
 - Nothing else is needed: exchange rates use a public address without a key (`API.env` is no longer read).
 - Personal data (`budget_data.json`, `budget_config.json`, `monthly_data/`, `backups/`) is git-ignored too.
+
+## v2.21.0: folder tiles on To-Do, outline category icons, Savings buttons
+
+- To-Do (phone): an Open / Done toggle across the top, then the folders as wrapping tiles (no sideways scroll) with
+  counts. A tile filters the list; a "+ New" tile makes a folder; the selected tile has a pencil (long-press also edits)
+  and the edit dialog moves a folder left/right (`move_todo_folder`). A chevron collapses the tiles to one line
+  (`todo_strip_collapsed`). The title card is gone; "Still to pay" follows the picked folder. Under All the cards are
+  listed folder by folder (the order that is stored) and cannot be dragged; drag inside one folder or onto a tile.
+- Transactions: the upcoming-dues section remembers being minimized (`dues_collapsed`; it was kept in memory only and
+  reset on every launch). Both new flags are device-local (`sync_merge.LOCAL_ONLY`).
+- Category icons are outlined (colours unchanged). Savings hero: tinted Deposit / Withdraw buttons.
+- Not confirmed on the phone. Folder order across synced devices was not tested. The PC app is unchanged.
 
 ## v2.20.2: lighter Settings slide on the phone
 

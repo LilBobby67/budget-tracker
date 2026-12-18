@@ -17,6 +17,7 @@ Snapshot = Dict[str, Any]
 # Settings that belong to one screen or one device. They are never overwritten by the other side.
 LOCAL_ONLY = {
     "ui_scale", "fx_url", "theme_mode", "recurring_bills_collapsed", "extra_income_collapsed",
+    "dues_collapsed", "todo_strip_collapsed",
     "collapsed_recurring_groups", "collapsed_todo_folders", "hidden_panels", "tx_side_view",
     "sidebar_card_order", "sidebar_card_heights", "reminders_on", "reminder_time",
 }
