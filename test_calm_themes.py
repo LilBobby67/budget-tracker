@@ -75,3 +75,12 @@ def test_people_starting_fresh_get_a_calm_theme(tmp_path):
     from budget_data_manager import BudgetDataManager, DEFAULT_COLOR_THEME
     assert DEFAULT_COLOR_THEME in CALM_THEMES
     assert BudgetDataManager(base_dir=str(tmp_path)).color_theme == DEFAULT_COLOR_THEME
+
+
+def test_other_themes_get_four_different_section_colours_of_their_own():
+    icons = (ft.Icons.PAYMENTS_OUTLINED, ft.Icons.AUTORENEW_ROUNDED, ft.Icons.CALENDAR_MONTH_OUTLINED, ft.Icons.RECEIPT_LONG_OUTLINED)
+    for theme in ("classic", "mint_light", "peach_light", "sky_light", "lavender_light", "rose_dark", "gold_dark"):
+        for dark in (False, True):
+            p = refine_palette(resolve_theme_palette(theme, dark))
+            hues = [section_hue(icon, p) for icon in icons]
+            assert len(set(hues)) == 4, (theme, dark, hues)

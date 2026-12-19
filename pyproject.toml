@@ -1,3 +1,7 @@
 [tool.flet.android]
 # Small status-bar icon for notifications: white-on-transparent logo from tools/make_notification_icon.py
 res_dir = "android_res"
+
+# Camera permission, so a task can take a picture straight away (the phone asks the first time)
+[tool.flet.android.permission]
+"android.permission.CAMERA" = true

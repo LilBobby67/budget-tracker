@@ -1,4 +1,5 @@
 flet==1.1.4
 flet-notifications==1.1.4
+flet-camera==1.1.4
 # Sync encryption. Not pinned here: Android only has the versions Flet has built wheels for.
 cryptography>=43

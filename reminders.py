@@ -194,11 +194,18 @@ def _dismissed(data_mgr: Any) -> Set[str]:
         return set()
 
 
+KEPT = "|kept"  # marks a task reminder cleared by hand: it stays cleared until the task's date or time moves
+
+
 def dismiss(data_mgr: Any, key: str) -> None:
-    """Clear a bell entry that has no action of its own. The list keeps only today's keys, which hold the day."""
+    """Clear a bell entry without doing anything about it. Other entries are cleared for today only (the list keeps
+    just today's keys, which hold the day). A task's reminder stays cleared until its date or time changes (the key
+    holds both), and the task itself is left as it was."""
     today = date.today().isoformat()
-    keep = {k for k in _dismissed(data_mgr) if k.endswith("|" + today)}
-    write_atomic(os.path.join(data_mgr.base_dir, DISMISSED_FILE), json.dumps(sorted(keep | {f"{key}|{today}"})))
+    live = {f"task|{_key(x)}" for x in data_mgr.todo_tasks if task_moment(x) is not None}
+    keep = {k for k in _dismissed(data_mgr) if k.endswith("|" + today) or (k.endswith(KEPT) and k[: -len(KEPT)] in live)}
+    mark = f"{key}{KEPT}" if key.startswith("task|") else f"{key}|{today}"
+    write_atomic(os.path.join(data_mgr.base_dir, DISMISSED_FILE), json.dumps(sorted(keep | {mark})))
 
 
 def inbox(data_mgr: Any, t: Callable[..., str], now: datetime) -> List[Item]:
@@ -206,9 +213,10 @@ def inbox(data_mgr: Any, t: Callable[..., str], now: datetime) -> List[Item]:
     it is done or its dates move; the evening check-in until what it asks about is filled in; the rest until
     cleared by hand (or the day is over)."""
     found: List[Item] = []
+    cleared = {k[: -len(KEPT)] for k in _dismissed(data_mgr) if k.endswith(KEPT)}
     for task in data_mgr.todo_tasks:
         moment = task_moment(task)
-        if moment is None:
+        if moment is None or f"task|{_key(task)}" in cleared:
             continue
         when = datetime.combine(moment[0], moment[1] or time.min)
         if when <= now:

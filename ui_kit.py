@@ -13,6 +13,7 @@ import re
 from datetime import date, time
 from typing import List, Callable, Dict, Optional, Tuple
 
+import colorsys
 import flet as ft
 
 from storage import write_atomic
@@ -120,6 +121,14 @@ def days_over_note(daily: Dict[str, object], t: Callable[..., str]) -> Optional[
     if days is None:
         return None
     return (t("kpi_days_over", n=days), False) if days else (t("kpi_days_over_none"), True)
+
+
+def weeks_over_note(daily: Dict[str, object], t: Callable[..., str]) -> Optional[Tuple[str, bool]]:
+    """The weekly counterpart of ``days_over_note``."""
+    weeks = daily.get("weeks_over")
+    if weeks is None:
+        return None
+    return (t("kpi_weeks_over", n=weeks), False) if weeks else (t("kpi_weeks_over_none"), True)
 
 
 def day_gap(p: Dict[str, str]) -> ft.Control:
@@ -358,12 +367,39 @@ def folder_look(color: str, p: Dict[str, str]) -> Dict[str, object]:
 _SECTIONS = {"PAYMENTS": "sec_income", "AUTORENEW": "sec_bills", "CALENDAR": "sec_dues", "RECEIPT": "sec_other"}
 
 
+# Section colours of the themes that have none of their own, worked out from the theme's colour.
+# Each section keeps the meaning its old colour had (income green, bills violet, dues amber, other grey), but is
+# drawn the way Material 3 "harmonizes" a fixed colour with a brand colour: its hue is turned up to 15 degrees
+# towards the theme's hue, and its saturation and lightness follow the theme, so the four sit in one family.
+_SECTION_HUES = {"sec_income": 152.0, "sec_bills": 265.0, "sec_dues": 36.0, "sec_other": None}
+
+
+@lru_cache(maxsize=256)
+def _section_tint(key: str, primary: str, dark: bool) -> str:
+    r, g, b = (int(primary.lstrip("#")[i : i + 2], 16) / 255 for i in (0, 2, 4))
+    ph, _pl, ps = colorsys.rgb_to_hls(r, g, b)
+    ph *= 360
+    sat = min(0.5, max(0.26, ps * 0.62))  # as colourful as the theme, but never loud
+    light = 0.68 if dark else 0.42
+    anchor = _SECTION_HUES[key]
+    if anchor is None:  # "other": the theme's own hue, nearly grey
+        hue_deg, sat = ph, 0.10
+    else:
+        gap = (ph - anchor + 180) % 360 - 180  # signed distance to the theme's hue, -180..180
+        hue_deg = (anchor + max(-15.0, min(15.0, gap * 0.5))) % 360
+    r, g, b = colorsys.hls_to_rgb(hue_deg / 360, light, sat)
+    return "#%02X%02X%02X" % (round(r * 255), round(g * 255), round(b * 255))
+
+
 def section_hue(icon, p: Dict[str, str]) -> str:
-    """Colour of a Transactions section header: the calm theme's own, or the icon's colour."""
+    """Colour of a Transactions section header: the theme's own, worked out from its colour when it has none."""
     name = getattr(icon, "name", str(icon))
     for prefix, key in _SECTIONS.items():
-        if name.startswith(prefix) and key in p:
-            return p[key]
+        if name.startswith(prefix):
+            if key in p:
+                return p[key]
+            dark = _luminance(p["bg"]) < 0.18
+            return _section_tint(key, hue(p["primary"]), dark)
     return icon_color(icon, p["primary"])
 
 
@@ -378,8 +414,8 @@ def header_look(tint: str, p: Dict[str, str]) -> Dict[str, object]:
     """Main section headers: a clearly tinted rounded band, stronger than the folders below."""
     tint = hue(tint)
     return {
-        "bgcolor": blend_hex_colors(p["surface"], tint, 0.18 if calm() else 0.24),
-        "border": ft.Border.all(1.4, with_alpha(tint, 0.5 if calm() else 0.7)),
+        "bgcolor": blend_hex_colors(p["surface"], tint, 0.28 if calm() else 0.36),
+        "border": ft.Border.all(1.4, with_alpha(tint, 0.65 if calm() else 0.85)),
         "border_radius": HEADER_RADIUS,
     }
 

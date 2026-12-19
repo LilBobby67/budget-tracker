@@ -10,6 +10,7 @@ import copy
 import csv
 from calendar_spans import MAX_SPAN_DAYS, days_of
 import functools
+import io
 import uuid
 from datetime import date, datetime, timedelta
 from functools import lru_cache
@@ -21,7 +22,7 @@ import shutil
 import tempfile
 import time
 import sys
-from typing import Any, Dict, List, Optional, Tuple, Union
+from typing import Any, Callable, Dict, List, Optional, Tuple, Union
 
 import nutrition_data
 from storage import BudgetError, DamagedFile, Store, parse_amount, parse_document, write_atomic, next_id
@@ -1056,6 +1057,45 @@ def clean_subtasks(raw: Any) -> List[Dict[str, Any]]:
     return out
 
 
+PHOTO_DIR = "task_photos"  # pictures attached to tasks, kept on this device beside the data
+PHOTO_MAX_SIDE = 1600  # a picked picture is shrunk to at most this many pixels on its longer side
+MAX_TASK_PHOTOS = 8
+_PHOTO_NAME = re.compile(r"^[A-Za-z0-9_-]{1,40}\.(jpg|png)$")  # plain file names only: nothing can point outside the folder
+
+
+def clean_photos(raw: Any) -> List[str]:
+    """A task's picture file names: plain names, no repeats, a handful at most."""
+    out: List[str] = []
+    for name in raw if isinstance(raw, list) else []:
+        if isinstance(name, str) and _PHOTO_NAME.match(name) and name not in out:
+            out.append(name)
+    return out[:MAX_TASK_PHOTOS]
+
+
+def shrink_photo(raw: bytes) -> Optional[Tuple[bytes, str]]:
+    """(bytes, extension) of a picture made at most PHOTO_MAX_SIDE pixels on its longer side, turned upright as
+    its camera meant. None when it is not a picture. Without Pillow (an install that lacks it) the picture is
+    kept as it is, when it is a JPEG or PNG."""
+    try:
+        from PIL import Image, ImageOps
+    except ImportError:
+        if raw[:3] == b"\xff\xd8\xff":
+            return raw, "jpg"
+        return (raw, "png") if raw[:8] == b"\x89PNG\r\n\x1a\n" else None
+    try:
+        with Image.open(io.BytesIO(raw)) as src:
+            image = ImageOps.exif_transpose(src)
+            image.thumbnail((PHOTO_MAX_SIDE, PHOTO_MAX_SIDE))
+            out = io.BytesIO()
+            if image.mode in ("RGBA", "LA", "P") and "transparency" in image.info or image.mode in ("RGBA", "LA"):
+                image.convert("RGBA").save(out, "PNG", optimize=True)
+                return out.getvalue(), "png"
+            image.convert("RGB").save(out, "JPEG", quality=85, optimize=True)
+            return out.getvalue(), "jpg"
+    except Exception:
+        return None
+
+
 def clean_notify(data: Dict[str, Any]) -> Tuple[str, str]:
     """A task's own notification as (YYYY-MM-DD, HH:MM), or ('', '') when none is set."""
     day = str(data.get("notify_date") or "").strip()
@@ -1156,9 +1196,11 @@ def recurring_bill_status(
     period_start: Optional[date] = None,
     period_end: Optional[date] = None,
     paid_now: bool = False,
+    money: Optional[Callable[[float], str]] = None,
 ) -> Tuple[str, str]:
     """Return localized (status_text, hex_color) matching budget_app.py.
-    ``paid_now``: this period's payment is already marked paid, so it no longer counts as "left"."""
+    ``paid_now``: this period's payment is already marked paid, so it no longer counts as "left".
+    ``money``: formats an amount; with it a bill that has an end date also says how much is left to pay."""
     start_dt = parse_iso_date(bill.get("start_date", ""))
     if start_dt is None:
         return tr(lang, "rec_status_invalid"), "#EF4444"
@@ -1183,9 +1225,10 @@ def recurring_bill_status(
             months_left = (end_dt.year - m_start.year) * 12 + (end_dt.month - m_start.month) + 1 - int(paid_now)
             if months_left <= 0:
                 return tr(lang, "rec_status_paid_off"), "#10B981"
+            left = money(round(float(bill.get("price", 0.0) or 0.0) * months_left, 2)) if money else ""
             if months_left == 1:
-                return tr(lang, "rec_status_active_1"), "#10B981"
-            return tr(lang, "rec_status_active_n", n=months_left), "#10B981"
+                return tr(lang, "rec_status_active_1_sum" if left else "rec_status_active_1", amount=left), "#10B981"
+            return tr(lang, "rec_status_active_n_sum" if left else "rec_status_active_n", n=months_left, amount=left), "#10B981"
     return tr(lang, "rec_status_ongoing"), "#10B981"
 
 
@@ -1999,6 +2042,7 @@ class BudgetDataManager:
         self.hidden_panels: List[str] = []
         self.tx_side_view: str = "calendar"
         self.hold_planned: bool = False
+        self.spend_mode: str = "daily"  # the big spendable figure: "daily" or "weekly"
         self.reminders_on: bool = False
         self.reminder_time: str = DEFAULT_REMINDER_TIME
         self.category_limits: Dict[str, float] = {}
@@ -2713,6 +2757,7 @@ class BudgetDataManager:
             "collapsed_todo_folders",
             "hidden_panels",
             "hold_planned",
+            "spend_mode",
             "category_limits",
             "reminders_on",
             "reminder_time",
@@ -2777,6 +2822,7 @@ class BudgetDataManager:
                         setattr(self, name, [str(x) for x in raw if str(x).strip()] if isinstance(raw, list) else [])
                     self.tx_side_view = "categories" if cfg.get("tx_side_view") == "categories" else "calendar"
                     self.hold_planned = bool(cfg.get("hold_planned", False))
+                    self.spend_mode = "weekly" if cfg.get("spend_mode") == "weekly" else "daily"
                     self.reminders_on = bool(cfg.get("reminders_on", False))
                     self.reminder_time = clock_time(cfg.get("reminder_time"))
                     raw_limits = cfg.get("category_limits", {})
@@ -2891,6 +2937,7 @@ class BudgetDataManager:
         self.hidden_panels = []
         self.tx_side_view = "calendar"
         self.hold_planned = False
+        self.spend_mode = "daily"
         self.reminders_on = False
         self.reminder_time = DEFAULT_REMINDER_TIME
         self.category_limits = {}
@@ -3035,6 +3082,7 @@ class BudgetDataManager:
             "hidden_panels": self.hidden_panels,
             "tx_side_view": self.tx_side_view,
             "hold_planned": self.hold_planned,
+            "spend_mode": self.spend_mode,
             "reminders_on": self.reminders_on,
             "reminder_time": self.reminder_time,
             "category_limits": self.category_limits,
@@ -4486,6 +4534,7 @@ class BudgetDataManager:
             "entry_month": "",
             "folder": self._register_todo_folder(data.get("folder", "")),
             "subtasks": clean_subtasks(data.get("subtasks")),
+            "photos": clean_photos(data.get("photos")),
         }
         if data.get("category") in CATEGORIES:
             task["category"] = data["category"]  # where its expense goes instead of "Tasks"
@@ -4493,6 +4542,58 @@ class BudgetDataManager:
         self._sync_todo_bill(task)
         self.save_config()
         return task
+
+    # --- Pictures on tasks: files in task_photos, only their names live in the task ---
+
+    @property
+    def photo_dir(self) -> str:
+        return os.path.join(self.base_dir, PHOTO_DIR)
+
+    def photo_path(self, name: str) -> str:
+        """Where a picture is kept; "" for anything that is not a plain picture name."""
+        return os.path.join(self.photo_dir, name) if _PHOTO_NAME.match(str(name)) else ""
+
+    def save_task_photo(self, raw: bytes) -> Optional[str]:
+        """Shrink and keep a picked picture; its file name, or None when it is not a picture. It belongs to no
+        task yet: the task that is saved with this name owns it from then on."""
+        shrunk = shrink_photo(bytes(raw))
+        if shrunk is None:
+            return None
+        data, ext = shrunk
+        name = f"{uuid.uuid4().hex[:16]}.{ext}"
+        path = self.photo_path(name)
+        os.makedirs(self.photo_dir, exist_ok=True)
+        tmp = f"{path}.tmp"
+        with open(tmp, "wb") as f:
+            f.write(data)
+        os.replace(tmp, path)
+        return name
+
+    def delete_photo_files(self, names: Any) -> None:
+        """Remove picture files; one that is already gone is no error."""
+        for name in clean_photos(names):
+            try:
+                os.remove(self.photo_path(name))
+            except OSError:
+                pass
+
+    def sweep_task_photos(self) -> int:
+        """Remove picture files no task points to (left by a task that went elsewhere, or a sheet closed without
+        saving). Run once at start-up, never while a sheet may hold pictures not yet saved. Returns how many."""
+        try:
+            files = os.listdir(self.photo_dir)
+        except OSError:
+            return 0
+        used = {n for task in self.todo_tasks for n in clean_photos(task.get("photos"))}
+        gone = [n for n in files if _PHOTO_NAME.match(n) and n not in used]
+        self.delete_photo_files(gone)
+        for n in files:  # half-written files of a crashed save
+            if n.endswith(".tmp"):
+                try:
+                    os.remove(os.path.join(self.photo_dir, n))
+                except OSError:
+                    pass
+        return len(gone)
 
     @staticmethod
     def _start_for(task: Dict[str, Any], data: Dict[str, Any]) -> str:
@@ -4519,6 +4620,11 @@ class BudgetDataManager:
             kept = {sub["id"] for sub in subtasks}
             removed = sum(float(sub.get("price", 0) or 0) for sub in task.get("subtasks", []) if sub["id"] not in kept)
             task["subtasks"] = subtasks
+        dropped: List[str] = []
+        if "photos" in data:
+            kept_photos = clean_photos(data["photos"])
+            dropped = [n for n in clean_photos(task.get("photos")) if n not in kept_photos]
+            task["photos"] = kept_photos
         if "folder" in data:
             task["folder"] = self._register_todo_folder(data["folder"])
         # Money settings are locked once a task is done (the payment already happened / was marked paid).
@@ -4534,6 +4640,7 @@ class BudgetDataManager:
             task["start_date"] = self._start_for(task, data)
         self._sync_todo_bill(task)
         self.save_config()
+        self.delete_photo_files(dropped)  # the saved task no longer points at them
         return task
 
     @_transaction("continue")
@@ -4700,6 +4807,7 @@ class BudgetDataManager:
             self.delete_recurring_bill(task["bill_id"], remove_from_month=not task.get("done"))
         self.todo_tasks = [t for t in self.todo_tasks if t.get("id") != task_id]
         self.save_config()
+        self.delete_photo_files(task.get("photos"))  # after the task is saved away: its pictures go with it
         return task
 
     # --- To-Do folders & collapsible panels ---
@@ -4795,6 +4903,11 @@ class BudgetDataManager:
     @_transaction()
     def set_tx_side_view(self, view: str):
         self.tx_side_view = "categories" if view == "categories" else "calendar"
+        self.save_config()
+
+    @_transaction()
+    def set_spend_mode(self, mode: str):
+        self.spend_mode = "weekly" if mode == "weekly" else "daily"
         self.save_config()
 
     @_transaction()
@@ -5460,6 +5573,8 @@ class BudgetDataManager:
         # out again from the entries: what was spendable before that day's purchases, over the days left then.
         over_days: set = set()
         days_over = None
+        week = None
+        weeks_over = None
         if not self.view_mode and eff_income > 0:
             bought: Dict[date, float] = {}
             for e in self.entries:
@@ -5478,7 +5593,35 @@ class BudgetDataManager:
                 if bought[day] > share + 0.005:
                     over_days.add(day.isoformat())
             days_over = len(over_days)
+
+            # The week (Monday to Sunday, cut off by the period): its share is the money left at the week's start,
+            # spread over the days left then, times the days this week has in the period. A short first or last
+            # week gets its fair share that way, with nothing to merge.
+            def week_span(day: date) -> Tuple[date, date]:
+                monday = day - timedelta(days=day.weekday())
+                return max(monday, self.period_start), min(monday + timedelta(days=6), self.period_end)
+
+            def week_share(first: date, last: date, bought_since: float) -> float:
+                left_then = spendable + bought_since
+                return left_then / max(1, (self.period_end - first).days + 1) * ((last - first).days + 1)
+
+            first, last = week_span(max(date.today(), self.period_start))
+            spent_week = round(sum(v for d, v in bought.items() if d >= first), 2)
+            budget = week_share(first, last, spent_week)
+            week = {"start": first, "end": last, "days": (last - first).days + 1, "budget": budget,
+                    "spent": spent_week, "left": budget - spent_week}
+            by_week: Dict[date, float] = {}
+            for d, v in bought.items():
+                by_week[week_span(d)[0]] = by_week.get(week_span(d)[0], 0.0) + v
+            since = 0.0
+            weeks_over = 0
+            for first_day in sorted(by_week, reverse=True):
+                since += by_week[first_day]
+                if by_week[first_day] > week_share(first_day, week_span(first_day)[1], since) + 0.005:
+                    weeks_over += 1
         return {
+            "week": week,
+            "weeks_over": weeks_over,
             "over_days": over_days,
             "days_over": days_over,
             "spent_today": spent_today,

@@ -1,6 +1,6 @@
 # Continuing work on another PC
 
-State as of 2026-12-18: `main` is the working branch and v2.21.0 is the latest tag (v2.18.1 only makes the data folder
+State as of 2026-12-18: `main` is the working branch and v2.22.0 is the latest tag (v2.18.1 only makes the data folder
 before its lock file, which crashed a fresh folder). Older `feature/*`, `fix/*` and `ui/*` branches are finished work.
 
 **Redesign work lives on the branch `daylo-new`** (not in `main`): a separate phone-layout app on the real data layer,
@@ -255,6 +255,15 @@ Commit to `main`, then push a `v*` tag. GitHub tests, builds, signs and publishe
 
 - Nothing else is needed: exchange rates use a public address without a key (`API.env` is no longer read).
 - Personal data (`budget_data.json`, `budget_config.json`, `monthly_data/`, `backups/`) is git-ignored too.
+
+## v2.22.0: weekly spendable, task photos, view sheet, What's new popup
+
+- Weekly/daily spendable toggle in Settings (`spend_mode`, local-only); Monday weeks prorated by day count.
+- To-Do: read-only task view sheet (Edit button opens the editor); local-only photos in `task_photos/` (1600px, max 8, camera via `flet_camera` on phone, swept at start-up, not synced/backed up).
+- Bell: Clear button dismisses a task reminder until its date/time moves.
+- Coloured gradient hero card, harmonised section colours, new filter panel, outlined rows, bill sums left.
+- `whats_new.py`: one-time popup after update; add a `NOTES` entry (en/et/ru) per release, keyed by version.
+- Unverified on device: camera/picker, APK build with `flet-camera`.
 
 ## v2.21.0: folder tiles on To-Do, outline category icons, Savings buttons
 

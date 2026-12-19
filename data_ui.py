@@ -16,6 +16,7 @@ from flet.messaging.session import Session
 
 import reminders
 import updater
+import whats_new
 from storage import BudgetError
 
 Translate = Callable[..., str]
@@ -77,9 +78,15 @@ def attach(page: ft.Page, data_mgr: Any, t: Translate, toast: Callable, refresh:
 
     data_mgr.error_listener = on_refused
     data_mgr.auto_backup()
+    try:
+        data_mgr.sweep_task_photos()  # pictures no task points to any more
+    except Exception:
+        pass
     reminders.startup(page, data_mgr, t, toast, reminder_actions, popup)
     if data_mgr.damaged:
         show_recovery(page, data_mgr, t, toast, refresh)
+    elif whats_new.show_once(page, getattr(page, "_budget_root", None) or data_mgr.base_dir, data_mgr, t):
+        pass  # the note after an update takes the place of the warnings below for this one start
     elif data_mgr.backup_failed:
         toast(t("data_backup_warning"), kind="warn")
     if updater.can_self_update() and updater.take_failed_update():

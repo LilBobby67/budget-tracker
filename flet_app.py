@@ -5,6 +5,7 @@ feature, formula, theme, translation, and storage parity with budget_app.py.
 """
 
 import asyncio
+import importlib.util
 import calendar
 from datetime import date, datetime, timedelta
 import os
@@ -42,6 +43,7 @@ from ui_kit import (
     SubtaskEditor,
     daily_today_view,
     days_over_note,
+    weeks_over_note,
     OVER_DAYS_HUE,
     day_changes,
     day_gap,
@@ -74,7 +76,7 @@ from ui_kit import (
     style_popups,
     heading,
     months_picker,
-    color_picker, logo_mark, section_header_look, colored_icon, emoji_choice, emoji_picker, folder_look, icon_color, readable, refine_palette, strip_emoji, tag, titled,
+    color_picker, logo_mark, section_header_look, colored_icon, emoji_choice, emoji_picker, contrast_ratio, folder_look, hue, icon_color, readable, refine_palette, strip_emoji, tag, titled,
     toggle_mark, tr_plain, with_emoji,
 )
 
@@ -84,6 +86,8 @@ from budget_data_manager import (
     BudgetDataManager,
     CATEGORIES,
     clean_notify,
+    clean_photos,
+    MAX_TASK_PHOTOS,
     COLOR_THEMES,
     CALM_THEMES,
     COLOR_THEME_ORDER,
@@ -910,6 +914,7 @@ def main(page: ft.Page):
         radius: int = 16,
         margin: Any = None,
         on_click=None,
+        border_width: float = 1,
     ) -> ft.Container:
         p = pal()
         bg = bgcolor or p["surface"]
@@ -931,7 +936,7 @@ def main(page: ft.Page):
         return ft.Container(
             content=content,
             bgcolor=bg,
-            border=ft.Border.all(1, bc),
+            border=ft.Border.all(border_width, bc),
             border_radius=radius,
             padding=padding,
             margin=margin,
@@ -1141,10 +1146,13 @@ def main(page: ft.Page):
         if money and extra_buttons and width < 430:
             month_selector.content.controls.pop(0)  # the chart icon: the dates need the room
         # Next to the period there is room for the picture alone; without it the name fits too.
-        logo_size = 30 if money and extra_buttons else 40  # smaller when sync or users buttons share the bar
+        logo_size = 30  # the same on every tab, so the picture does not jump when you switch
+        # The letters sit above the middle of their picture (the "y" hangs below): lower it so the letters, not
+        # the picture, line up with the triangle. A margin above a centred item moves it by half its size.
+        name_mark = ft.Container(content=wordmark(p, 28), margin=ft.Margin(0, 0.206 * 28, 0, 0))
         title_items: List[ft.Control] = [
             logo_mark(logo_size),
-            month_selector if money else wordmark(p, 28),
+            month_selector if money else name_mark,
         ]
         if money and not data_mgr.view_mode:
             salary_today_pill = scale_control_tree(
@@ -1528,7 +1536,7 @@ def main(page: ft.Page):
         task = next((x for x in data_mgr.todo_tasks if x.get("id") == task_id), None)
         switch_section("todo")
         if task is not None:
-            open_todo_sheet(task)
+            open_todo_view_sheet(task_id)
 
     def reminder_food(view: str):
         nonlocal selected_section, selected_food_tab
@@ -1563,6 +1571,113 @@ def main(page: ft.Page):
                 ],
             )
         )
+
+    def show_photo_large(raw: bytes) -> None:
+        page.show_dialog(ft.AlertDialog(
+            bgcolor=pal()["surface"], content_padding=8,
+            content=ft.Image(src=raw, fit=ft.BoxFit.CONTAIN, width=min(page.width or 400, 520) - 60, border_radius=10),
+            actions=[ft.TextButton(content=ft.Text(t("sync_tip_close")), on_click=lambda _e: page.pop_dialog())],
+        ))
+
+    def read_photo(name: str) -> Optional[bytes]:
+        try:
+            with open(data_mgr.photo_path(name), "rb") as fh:
+                return fh.read()
+        except OSError:
+            return None  # a task that came from another device: the picture did not
+
+    def open_todo_view_sheet(task_id: int) -> None:
+        """What a task holds, read only: tapping a task shows this, and Edit leads on to the form."""
+        task = next((x for x in data_mgr.todo_tasks if x.get("id") == task_id), None)
+        if task is None:
+            return
+        p = pal()
+        lang = data_mgr.language
+        today = date.today()
+        done = bool(task.get("done"))
+        amount = float(task.get("amount", 0.0) or 0.0)
+        mode = task.get("pay_mode", TODO_PAY_NONE)
+        due_dt = parse_iso_date(task.get("due_date", ""))
+        overdue = bool(due_dt and not done and due_dt < today)
+
+        def info(icon: str, label: str, body: ft.Control) -> ft.Control:
+            return ft.Row([
+                ft.Container(content=ft.Icon(icon, size=18, color=p["primary_text"]), width=34, height=34, border_radius=10,
+                             bgcolor=ft.Colors.with_opacity(0.14, p["primary"]), alignment=ft.Alignment.CENTER),
+                ft.Column([ft.Text(label, size=11, color=p["muted"]), body], spacing=1, expand=True, tight=True),
+            ], spacing=12, vertical_alignment=ft.CrossAxisAlignment.START)
+
+        def words(text: str, color: Optional[str] = None, bold: bool = False) -> ft.Text:
+            return ft.Text(text, size=14, color=color or p["text"], weight=ft.FontWeight.W_600 if bold else None, selectable=True)
+
+        rows: List[ft.Control] = []
+        state = t("todo_view_done", date=nice_date(lang, task["done_date"])) if done and task.get("done_date") else t("todo_view_done_plain" if done else "todo_view_open")
+        rows.append(info(ft.Icons.CHECK_CIRCLE_OUTLINE_ROUNDED if done else ft.Icons.RADIO_BUTTON_UNCHECKED_ROUNDED, t("todo_view_status"),
+                         words(state, p["success_text"] if done else None, True)))
+        if due_dt:
+            span = span_of(task)
+            when = (f"{nice_date(lang, span[0])} → {nice_date(lang, due_dt)}" if span else nice_date(lang, due_dt))
+            rows.append(info(ft.Icons.EVENT_BUSY_ROUNDED if overdue else ft.Icons.EVENT_ROUNDED, t("todo_lbl_due"),
+                             words(when + (" · " + t("todo_view_overdue") if overdue else ""), p["danger_text"] if overdue else None)))
+        notify_dt = parse_iso_date(task.get("notify_date", ""))
+        if notify_dt:
+            rows.append(info(ft.Icons.NOTIFICATIONS_ACTIVE_OUTLINED, t("todo_chip_remind"),
+                             words(f"{nice_date(lang, notify_dt)} {task.get('notify_time', '')}".strip())))
+        folder = str(task.get("folder", "") or "")
+        if folder:
+            emoji = data_mgr.folder_emoji("todo", folder)
+            rows.append(info(ft.Icons.FOLDER_OUTLINED, t("todo_lbl_folder"), words(f"{emoji} {folder}".strip())))
+        if amount > 0:
+            how = {TODO_PAY_SCHEDULED: t("todo_view_pay_scheduled"), TODO_PAY_ON_COMPLETE: t("todo_badge_complete")}.get(mode, "")
+            if done and mode == TODO_PAY_SCHEDULED:
+                how = t("todo_badge_paid")
+            elif done and mode == TODO_PAY_ON_COMPLETE:
+                how = t("todo_badge_spent")
+            rows.append(info(ft.Icons.PAYMENTS_OUTLINED, t("todo_view_price"), words(fmt_money(amount) + (f" · {how}" if how else ""), bold=True)))
+        note = str(task.get("note", "") or "").strip()
+        if note:
+            rows.append(info(ft.Icons.NOTES_ROUNDED, t("todo_view_note"), words(note)))
+        subs = task.get("subtasks") or []
+        if subs:
+            lines: List[ft.Control] = []
+            for sub in subs:
+                sub_done = bool(sub.get("done"))
+                price = float(sub.get("price", 0) or 0)
+                lines.append(ft.Row([
+                    ft.Icon(ft.Icons.CHECK_BOX_OUTLINED if sub_done else ft.Icons.CHECK_BOX_OUTLINE_BLANK_ROUNDED, size=18,
+                            color=p["success"] if sub_done else p["muted"]),
+                    ft.Text(str(sub.get("title", "")), size=14, color=p["muted"] if sub_done else p["text"], expand=True,
+                            style=ft.TextStyle(decoration=ft.TextDecoration.LINE_THROUGH) if sub_done else None),
+                    *([ft.Text(fmt_money(price), size=12, color=p["muted"])] if price > 0 else []),
+                ], spacing=8))
+            rows.append(info(ft.Icons.CHECKLIST_ROUNDED, t("todo_subtasks"), ft.Column(lines, spacing=4, tight=True)))
+        names = clean_photos(task.get("photos"))
+        if names:
+            tiles: List[ft.Control] = []
+            for name in names:
+                raw = read_photo(name)
+                tiles.append(
+                    ft.Container(ft.Image(src=raw, fit=ft.BoxFit.COVER, width=84, height=84, border_radius=12, cache_width=240),
+                                 ink=True, border_radius=12, on_click=lambda e, r=raw: show_photo_large(r)) if raw is not None else
+                    ft.Container(width=84, height=84, border_radius=12, bgcolor=p["surface_alt"], alignment=ft.Alignment.CENTER,
+                                 border=ft.Border.all(1, p["border"]), tooltip=t("todo_photo_missing"),
+                                 content=ft.Icon(ft.Icons.IMAGE_NOT_SUPPORTED_OUTLINED, color=p["muted"], size=28)))
+            rows.append(info(ft.Icons.PHOTO_CAMERA_OUTLINED, t("todo_chip_photos"), ft.Row(tiles, spacing=8, run_spacing=8, wrap=True)))
+        created = parse_iso_date(task.get("created", ""))
+        if created:
+            rows.append(ft.Text(t("todo_view_created", date=nice_date(lang, created)), size=11, color=p["muted"]))
+
+        def edit_it(_e=None):
+            page.pop_dialog()
+            open_todo_sheet(next(x for x in data_mgr.todo_tasks if x.get("id") == task_id))
+
+        open_sheet(ft.Column([
+            heading(ft.Icons.CHECKLIST_ROUNDED, ft.Text(str(task.get("title", "")), size=18, weight=ft.FontWeight.BOLD, color=p["text"])),
+            *rows,
+            *([ft.FilledButton(content=ft.Text(t("todo_view_edit"), size=14, weight=ft.FontWeight.W_600), icon=ft.Icons.EDIT_OUTLINED,
+                               bgcolor=p["primary"], color=contrast_text_for_bg(p["primary"]), height=48, on_click=edit_it)]
+              if not data_mgr.view_mode else []),
+        ], scroll=ft.ScrollMode.ADAPTIVE, spacing=14, tight=True, horizontal_alignment=ft.CrossAxisAlignment.STRETCH))
 
     def open_todo_sheet(task: Optional[Dict[str, Any]] = None, due: str = "", start: str = ""):
         if data_mgr.view_mode:
@@ -1635,6 +1750,155 @@ def main(page: ft.Page):
             style=scale_control_tree,
         )
 
+        # Pictures: each is kept in task_photos as soon as it is picked. One picked here and taken off again goes at
+        # once; one that belonged to the task goes when the task is saved. Closing the sheet without saving drops
+        # what was picked in it.
+        photos: List[str] = list(clean_photos((task or {}).get("photos")))
+        picked_here: List[str] = []
+        saved_ok = {"v": False}
+        photo_bytes: Dict[str, Optional[bytes]] = {}
+        photo_box = ft.Column([], spacing=8, tight=True, horizontal_alignment=ft.CrossAxisAlignment.STRETCH)
+
+        def photo_data(name: str) -> Optional[bytes]:
+            if name not in photo_bytes:
+                photo_bytes[name] = read_photo(name)
+            return photo_bytes[name]
+
+        def view_photo(name: str):
+            raw = photo_data(name)
+            if raw is not None:
+                show_photo_large(raw)
+
+        def drop_photo(name: str):
+            photos.remove(name)
+            if name in picked_here:  # never saved on a task: nothing else uses it
+                picked_here.remove(name)
+                data_mgr.delete_photo_files([name])
+            paint_photos()
+            page.update()
+
+        def paint_photos():
+            tiles: List[ft.Control] = []
+            for name in photos:
+                raw = photo_data(name)
+                face: ft.Control = (
+                    ft.Image(src=raw, fit=ft.BoxFit.COVER, width=84, height=84, border_radius=12, cache_width=240)
+                    if raw is not None else
+                    ft.Container(width=84, height=84, border_radius=12, bgcolor=p["surface_alt"], alignment=ft.Alignment.CENTER,
+                                 border=ft.Border.all(1, p["border"]), tooltip=t("todo_photo_missing"),
+                                 content=ft.Icon(ft.Icons.IMAGE_NOT_SUPPORTED_OUTLINED, color=p["muted"], size=28))
+                )
+                stack: List[ft.Control] = [ft.Container(face, on_click=lambda e, n=name: view_photo(n), ink=raw is not None, border_radius=12, padding=ft.Padding(0, 8, 8, 0))]
+                if not data_mgr.view_mode:
+                    stack.append(ft.Container(
+                        content=ft.Icon(ft.Icons.CLOSE_ROUNDED, size=14, color=contrast_text_for_bg(p["muted"])), width=22, height=22,
+                        border_radius=11, bgcolor=p["muted"], alignment=ft.Alignment.CENTER, right=0, top=0, ink=True,
+                        tooltip=t("btn_delete"), on_click=lambda e, n=name: drop_photo(n),
+                    ))
+                tiles.append(ft.Stack(stack, width=92, height=92))
+            if not data_mgr.view_mode and len(photos) < MAX_TASK_PHOTOS:
+                def add_tile(icon: str, label: str, action) -> ft.Control:
+                    return ft.Container(
+                        width=84, height=84, border_radius=12, ink=True, alignment=ft.Alignment.CENTER, margin=ft.Margin(0, 8, 8, 0),
+                        border=ft.Border.all(1.2, p["border"]), on_click=action, tooltip=label,
+                        content=ft.Column([ft.Icon(icon, size=24, color=p["muted"]), ft.Text(label, size=10, color=p["muted"])], spacing=2, tight=True,
+                                          horizontal_alignment=ft.CrossAxisAlignment.CENTER, alignment=ft.MainAxisAlignment.CENTER),
+                    )
+
+                if has_camera:  # on the phone: straight from the camera, or from the gallery
+                    tiles.append(add_tile(ft.Icons.PHOTO_CAMERA_OUTLINED, t("todo_photo_camera"), take_photo))
+                    tiles.append(add_tile(ft.Icons.PHOTO_LIBRARY_OUTLINED, t("todo_photo_gallery"), pick_photos))
+                else:
+                    tiles.append(add_tile(ft.Icons.ADD_A_PHOTO_OUTLINED, t("todo_photo_add"), pick_photos))
+            photo_box.controls = [ft.Row(tiles, spacing=0, run_spacing=0, wrap=True)]
+
+        has_camera = is_mobile and importlib.util.find_spec("flet_camera") is not None
+
+        def keep_photos(raws: List[Optional[bytes]]) -> None:
+            refused = False
+            for raw in raws:
+                if len(photos) >= MAX_TASK_PHOTOS:
+                    break
+                name = data_mgr.save_task_photo(raw) if raw else None
+                if name is None:
+                    refused = True
+                    continue
+                photos.append(name)
+                picked_here.append(name)
+            if refused:
+                show_toast(t("todo_photo_bad"), kind="warn")
+            paint_photos()
+            page.update()
+
+        async def take_photo(_e=None):
+            import flet_camera as fc  # only the phone build has it
+
+            camera = fc.Camera(expand=True)
+            status = ft.Text("", size=12, color=p["danger_text"])
+
+            async def shoot(_ev=None):
+                try:
+                    raw = await camera.take_picture()
+                except Exception as err:
+                    status.value = str(err)
+                    page.update()
+                    return
+                page.pop_dialog()
+                keep_photos([raw])
+
+            async def start():
+                try:
+                    found = await camera.get_available_cameras()
+                    if not found:
+                        raise RuntimeError(t("todo_photo_no_camera"))
+                    back = next((c for c in found if c.lens_direction == fc.CameraLensDirection.BACK), found[0])
+                    await camera.initialize(back, fc.ResolutionPreset.HIGH, enable_audio=False)
+                except Exception as err:
+                    status.value = str(err)
+                    page.update()
+
+            page.show_dialog(ft.AlertDialog(
+                bgcolor=p["surface"], content_padding=8,
+                content=ft.Column([
+                    ft.Container(camera, width=min(page.width or 400, 520) - 60, height=min((page.height or 800) * 0.55, 480),
+                                 border_radius=10, clip_behavior=ft.ClipBehavior.HARD_EDGE, bgcolor="#000000"),
+                    status,
+                ], tight=True, spacing=6),
+                actions=[ft.TextButton(content=ft.Text(t("cal_cancel")), on_click=lambda _ev: page.pop_dialog()),
+                         ft.FilledButton(content=ft.Text(t("todo_photo_take")), icon=ft.Icons.CAMERA_ALT_OUTLINED, bgcolor=p["primary"],
+                                         color=contrast_text_for_bg(p["primary"]), on_click=shoot)],
+            ))
+            page.run_task(start)
+
+        async def pick_photos(_e=None):
+            picker = getattr(page, "_budget_photo_picker", None)
+            if picker is None:
+                picker = ft.FilePicker()
+                page.services.append(picker)
+                page._budget_photo_picker = picker
+            try:
+                files = await picker.pick_files(file_type=ft.FilePickerFileType.IMAGE, allow_multiple=True, with_data=True)
+            except Exception as err:
+                show_toast(str(err), kind="warn")
+                return
+            raws: List[Optional[bytes]] = []
+            for item in files or []:
+                raw = item.bytes
+                if raw is None and item.path:
+                    try:
+                        with open(item.path, "rb") as fh:
+                            raw = fh.read()
+                    except OSError:
+                        raw = None
+                raws.append(raw)
+            keep_photos(raws)
+
+        def sheet_closed(_e=None):
+            if not saved_ok["v"]:  # closed without saving: what was picked in this sheet belongs to nothing
+                data_mgr.delete_photo_files(picked_here)
+
+        paint_photos()
+
         overdue_note: Optional[ft.Control] = None
         if task and not locked and data_mgr.is_todo_overdue(task):
             def move_to_today(_e=None):
@@ -1704,7 +1968,7 @@ def main(page: ft.Page):
                 elif folder_dd.value not in (None, "-"):
                     folder = folder_dd.value
             payload = {"title": title, "note": note_in.value or "", "amount": amount, "due_date": due_v, "start_date": start_v,
-                       "folder": folder, "subtasks": subs.values() if shown["subtasks"] else []}
+                       "folder": folder, "subtasks": subs.values() if shown["subtasks"] else [], "photos": list(photos)}
             notify_d = (notify_date_in.value or "") if shown["remind"] else ""
             notify_t = (notify_time_in.value or "") if shown["remind"] else ""
             try:
@@ -1725,6 +1989,7 @@ def main(page: ft.Page):
                 title_in.error = str(err)
                 page.update()
                 return
+            saved_ok["v"] = True
             page.pop_dialog()
             show_toast(t("todo_toast_added"), kind="ok")
             refresh_all()
@@ -1760,6 +2025,7 @@ def main(page: ft.Page):
             ("folder", ft.Icons.FOLDER_OUTLINED, t("todo_lbl_folder"), folder_box, None),
             ("price", ft.Icons.PAYMENTS_OUTLINED, t("todo_chip_price", cur=cur), price_box, None),
             ("subtasks", ft.Icons.CHECKLIST_ROUNDED, t("todo_subtasks"), subs.control, None),
+            ("photos", ft.Icons.PHOTO_CAMERA_OUTLINED, t("todo_chip_photos"), photo_box, None),
         ]
         shown = {
             "due": bool(due_in.value or start_in.value),
@@ -1767,6 +2033,7 @@ def main(page: ft.Page):
             "folder": has_folder,
             "price": init_amt > 0,
             "subtasks": bool((task or {}).get("subtasks")),
+            "photos": bool(photos),
         }
         fixed = {"due": due_locked, "price": locked}  # a completed task keeps its money settings
         chip_row = ft.Row(spacing=8, run_spacing=8, wrap=True)
@@ -1826,7 +2093,8 @@ def main(page: ft.Page):
                 spacing=10,
                 tight=True,
                 horizontal_alignment=ft.CrossAxisAlignment.STRETCH,
-            )
+            ),
+            on_dismiss=sheet_closed,
         )
 
     def build_task_card(task: Dict[str, Any], grip: Optional[ft.Control] = None) -> ft.Control:
@@ -1857,6 +2125,10 @@ def main(page: ft.Page):
                 badges.append(date_badge(ft.Icons.DATE_RANGE_ROUNDED, t("todo_badge_span", start=first, end=due_txt), DUE_HUE, p, 11))
             else:
                 badges.append(date_badge(ft.Icons.EVENT_ROUNDED, t("todo_badge_due", date=due_txt), DUE_HUE, p, 11))
+        n_photos = len(clean_photos(task.get("photos")))
+        if n_photos:
+            badges.append(ft.Row([ft.Icon(ft.Icons.PHOTO_CAMERA_OUTLINED, size=14, color=p["muted"]),
+                                  ft.Text(str(n_photos), size=11, weight=ft.FontWeight.W_600, color=p["muted"])], spacing=3, tight=True))
         notify_dt = parse_iso_date(task.get("notify_date", ""))
         if notify_dt and not done:
             when = f"{nice_date(lang, notify_dt)} {task.get('notify_time', '')}"
@@ -1896,7 +2168,7 @@ def main(page: ft.Page):
             padding=ft.Padding(6, 8, 6, 8),
             radius=12,
             accent_left=p["danger"] if overdue else None,
-            on_click=None if vm else (lambda e, tk=task: open_todo_sheet(tk)),
+            on_click=lambda e, tid=task["id"]: open_todo_view_sheet(tid),
             content=ft.Row(
                 [
                     *([grip] if grip is not None else []),
@@ -2210,8 +2482,8 @@ def main(page: ft.Page):
             return chosen is None or (tk.get("folder") if tk.get("folder") in data_mgr.todo_folders else "") == chosen
         all_open, all_done = open_tasks, done_tasks
         open_tasks = [tk for tk in open_tasks if in_chosen(tk)]
-        if data_mgr.todo_folders:  # folder by folder, as the order is kept: what is dragged lands where it is shown
-            open_tasks = [tk for _n, items in data_mgr.todo_folder_buckets(open_tasks) for tk in items]
+        if data_mgr.todo_folders and chosen is None:  # All cannot be dragged: newest first, whatever the folder (display only, nothing stored)
+            open_tasks = sorted(open_tasks, key=lambda tk: int(tk.get("id", 0) or 0), reverse=True)
         done_tasks = [tk for tk in done_tasks if in_chosen(tk)]
         # no title card: the tab already says "To-Do"; what is still to pay sits on the Open line
         pending = round(sum(float(x.get("amount", 0.0) or 0.0) for x in open_tasks), 2)  # of the picked folder, or of all
@@ -2454,9 +2726,47 @@ def main(page: ft.Page):
             )
 
         # Period income IS set -> Crystal-clear Hero Daily Budget + Burn Progress + 3 mini stats
+        # The card is painted in a deep shade of the theme's own colour, with light text on it
+        def _bright(c: str) -> float:
+            r, g, b = (int(c.lstrip("#")[i : i + 2], 16) for i in (0, 2, 4))
+            return 0.299 * r + 0.587 * g + 0.114 * b
+
+        # Softer than a solid block: on a light theme a mid tone of the colour, eased towards the page;
+        # on a dark theme the box colour with a little of the theme colour in it
+        hero_fg = "#F5F6F2"
+        if _bright(p["bg"]) < 128:
+            hero_bg = blend_hex_colors(p["surface"], hue(p["primary"]), 0.14)
+        else:
+            hero_bg = hue(p["primary"])
+            for _k in range(0, 19):
+                hero_bg = blend_hex_colors(hue(p["primary"]), "#000000", _k * 0.05)
+                if _bright(hero_bg) <= 96:
+                    break
+            hero_bg = blend_hex_colors(hero_bg, p["bg"], 0.22)
+        for _k in range(0, 12):  # light text must still read on it
+            if contrast_ratio(hero_fg, hero_bg) >= 5.5:
+                break
+            hero_bg = blend_hex_colors(hero_bg, "#000000", 0.08)
+
+        def lift(color: str, *_a) -> str:
+            """A colour made light enough to read on the card."""
+            return blend_hex_colors(hue(color), "#FFFFFF", 0.38) if isinstance(color, str) and color.startswith("#") and len(color) == 7 else color
+
+        p = dict(p)
+        p.update(
+            text=hero_fg,
+            muted=blend_hex_colors(hero_fg, hero_bg, 0.34),
+            border=blend_hex_colors(hero_bg, hero_fg, 0.16),
+            progress_track=blend_hex_colors(hero_bg, hero_fg, 0.22),
+            danger=lift(p["danger"]), danger_text=lift(p["danger"]),
+            success=lift(p["success"]), success_text=lift(p["success"]),
+            warning=lift(p["warning"]),
+            btn_paid_bg=blend_hex_colors(hero_bg, hero_fg, 0.12), btn_paid_fg=lift(p["success"]),
+            rec_paid_border=blend_hex_colors(hero_bg, hero_fg, 0.26),
+        )
         burn_clamped = summary["burn_clamped"]
         burn_pct = summary["burn_raw_pct"]
-        burn_col = p["primary"] if burn_clamped < 0.75 else (tone("#F59E0B") if burn_clamped < 0.95 else tone("#F43F5E"))
+        burn_col = blend_hex_colors(hue(p["primary"]), "#FFFFFF", 0.72) if burn_clamped < 0.75 else (tone("#F59E0B") if burn_clamped < 0.95 else tone("#F43F5E"))
 
         if data_mgr.view_mode:
             hero_val = fmt_money(max(0.0, d_val))
@@ -2515,7 +2825,10 @@ def main(page: ft.Page):
             )
         hero_top_right.extend(
             [
-                make_pill(f"{burn_pct:.0f}%", ft.Colors.with_opacity(0.15, burn_col), burn_col),
+                ft.Container(  # not make_pill: that would darken the text for the theme's light boxes
+                    content=ft.Text(f"{burn_pct:.0f}%", size=11, weight=ft.FontWeight.W_600, color=burn_col),
+                    bgcolor=ft.Colors.with_opacity(0.18, burn_col), border_radius=8, padding=ft.Padding(9, 4, 9, 4),
+                ),
                 ft.Icon(
                     ft.Icons.EXPAND_MORE_ROUNDED if "hero" in data_mgr.hidden_panels else ft.Icons.EXPAND_LESS_ROUNDED,
                     size=22,
@@ -2547,14 +2860,35 @@ def main(page: ft.Page):
             if today_view["note"]:
                 today_note.append(ft.Text(today_view["note"], size=12, weight=ft.FontWeight.W_600, color=p["danger_text"]))
             today_note.append(ft.Text(today_view["small"], size=12, weight=ft.FontWeight.W_600, color=p["text"]))
-        tally = days_over_note(daily_stats, t)
+        # Daily or weekly figure big, the other one as the small line; the tally follows the one in front
+        week = daily_stats.get("week") if not data_mgr.view_mode and eff_income > 0 else None
+        if week is not None and data_mgr.spend_mode == "weekly":
+            week_left = week["left"]
+            hero_title, hero_val = t("kpi_week_title"), fmt_money(max(0.0, week_left))
+            hero_col = p["danger"] if week_left < 0 else p["text"]
+            over_note.clear()
+            today_note = []
+            if week_left < 0:
+                today_note.append(ft.Text(t("kpi_week_over", cur=cur, over=f"{-week_left:,.2f}"), size=12, weight=ft.FontWeight.W_600, color=p["danger_text"]))
+            share = daily_stats.get("daily_start")  # today's share, and what is left of it
+            small = (t("kpi_daily_of", cur=cur, left=f"{max(0.0, share - daily_stats['spent_today']):,.2f}", of=f"{share:,.2f}")
+                     if share else t("kpi_daily_small", cur=cur, daily=f"{d_val:,.2f}"))
+            today_note.append(ft.Text(small, size=12, weight=ft.FontWeight.W_600, color=p["text"]))
+            tally = weeks_over_note(daily_stats, t)
+        else:
+            if week is not None:
+                today_note.append(ft.Text(t("kpi_week_of", cur=cur, left=f"{max(0.0, week['left']):,.2f}", of=f"{week['budget']:,.2f}"),
+                                          size=12, weight=ft.FontWeight.W_600, color=p["text"]))
+            tally = days_over_note(daily_stats, t)
         if tally:
             today_note.append(ft.Text(tally[0], size=11, weight=ft.FontWeight.W_600,
-                                      color=p["success_text"] if tally[1] else ink(OVER_DAYS_HUE)))
+                                      color=p["success_text"] if tally[1] else lift(OVER_DAYS_HUE)))
 
         card = make_card(
             padding=18,
-            radius=12,
+            radius=20,
+            bgcolor=hero_bg,
+            border_color=blend_hex_colors(hero_bg, hero_fg, 0.12),
             on_click=toggle_hero,
             content=ft.Column(
                 [
@@ -2570,7 +2904,7 @@ def main(page: ft.Page):
                         ],
                         alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
                     ),
-                    ft.Text(hero_val, size=34, weight=ft.FontWeight.BOLD, color=ink(hero_col)),
+                    ft.Text(hero_val, size=34, weight=ft.FontWeight.BOLD, color=lift(hero_col)),
                     *over_note,
                     *today_note,
                     ft.Container(height=2),
@@ -2591,11 +2925,16 @@ def main(page: ft.Page):
                 spacing=4,
             ),
         )
+        # a slight fall from the top to the bottom: the coloured figures down there stand out better on the darker end
+        card.gradient = ft.LinearGradient(
+            begin=ft.Alignment.TOP_CENTER, end=ft.Alignment.BOTTOM_CENTER,
+            colors=[blend_hex_colors(hero_bg, hero_fg, 0.05), blend_hex_colors(hero_bg, "#000000", 0.28)],
+        )
         if "hero" in data_mgr.hidden_panels:
             # Daily amount with the remaining balance beside it; underneath at large UI sizes
-            amount = ft.Text(hero_val, size=34, weight=ft.FontWeight.BOLD, color=ink(hero_col))
+            amount = ft.Text(hero_val, size=34, weight=ft.FontWeight.BOLD, color=lift(hero_col))
             bal_label = ft.Text(t("kpi_balance_title"), size=10, color=p["muted"])
-            bal_value = ft.Text(fmt_money(remaining, 0), size=18, weight=ft.FontWeight.BOLD, color=ink(bal_col))
+            bal_value = ft.Text(fmt_money(remaining, 0), size=18, weight=ft.FontWeight.BOLD, color=lift(bal_col))
             if data_mgr.ui_scale > 1.15:
                 bal_label.expand = True
                 card.content.controls[1:] = [
@@ -3406,7 +3745,8 @@ def main(page: ft.Page):
             page.update()
 
         def reset_filters(e):
-            nonlocal search_query, filter_type, filter_necessity, filter_category, sort_option
+            nonlocal search_query, filter_type, filter_necessity, filter_category, sort_option, show_filters_panel
+            show_filters_panel = False  # clearing the filters also puts the box away
             cancel_search_debounce()
             search_query = ""
             filter_type = "All"
@@ -3614,16 +3954,6 @@ def main(page: ft.Page):
                 search_debounce_state["timer"] = timer
                 timer.start()
 
-            def on_type_sel(e):
-                nonlocal filter_type
-                filter_type = list(e.control.selected)[0] if e.control.selected else "All"
-                _update_tx_live()
-
-            def on_nec_sel(e):
-                nonlocal filter_necessity
-                filter_necessity = e.control.value or "All Needs/Wants"
-                _update_tx_live()
-
             def on_cat_sel(e):
                 nonlocal filter_category
                 filter_category = e.control.value or "All Categories"
@@ -3634,49 +3964,74 @@ def main(page: ft.Page):
                 sort_option = e.control.value or "Newest Date"
                 _update_tx_live()
 
+            def choose(setter, value) -> None:
+                setter(value)
+                render_active_tab()  # these buttons show the choice themselves: draw the panel again
+                page.update()
+
+            def set_type(v: str) -> None:
+                nonlocal filter_type
+                filter_type = v
+
+            def set_need(v: str) -> None:
+                nonlocal filter_necessity
+                filter_necessity = v
+
+            def soft_box(**kw) -> Dict[str, Any]:
+                """One look for the search field and the two lists: a filled, softly rounded box."""
+                return dict(dense=True, bgcolor=p["surface_alt"], filled=True, border_radius=14,
+                            border_color=p["border"], focused_border_color=p["primary"], color=p["text"], **kw)
+
+            type_toggle = ft.Container(
+                padding=3, border_radius=14, bgcolor=p["surface_alt"], border=ft.Border.all(1, p["border"]),
+                content=ft.Row([
+                    ft.Container(
+                        expand=True, height=34, border_radius=11, ink=True, alignment=ft.Alignment.CENTER,
+                        bgcolor=p["primary"] if filter_type == key else None,
+                        on_click=lambda e, k=key: choose(set_type, k),
+                        content=ft.Text(tr_type(lang, key), size=12, weight=ft.FontWeight.BOLD, max_lines=1, overflow=ft.TextOverflow.ELLIPSIS,
+                                        color=contrast_text_for_bg(p["primary"]) if filter_type == key else p["muted"]),
+                    )
+                    for key in ("All", "Monthly Bill", "Everyday Expense")
+                ], spacing=3),
+            )
+
+            def need_chip(key: str, label: str) -> ft.Control:
+                on = filter_necessity == key
+                return ft.Container(
+                    height=34, border_radius=17, ink=True, padding=ft.Padding(14, 0, 14, 0), alignment=ft.Alignment.CENTER,
+                    bgcolor=ft.Colors.with_opacity(0.14, p["primary"]) if on else None,
+                    border=ft.Border.all(1.5 if on else 1, p["primary"] if on else p["border"]),
+                    on_click=lambda e, k=key: choose(set_need, k),
+                    content=ft.Text(label, size=12, weight=ft.FontWeight.BOLD if on else ft.FontWeight.W_500, color=p["text"] if on else p["muted"]),
+                )
+
+            need_row = ft.Row([
+                need_chip("All Needs/Wants", tr_type(lang, "All")),
+                need_chip("Essential", tr_necessity(lang, "Essential")),
+                need_chip("Unnecessary", tr_necessity(lang, "Unnecessary")),
+            ], spacing=8)
+
             filter_panel_list.append(
                 make_card(
                     padding=12,
-                    radius=12,
+                    radius=14,
                     bgcolor=p["surface"],
                     content=ft.Column(
                         [
                             ft.TextField(
                                 hint_text=t("ph_search_short"),
                                 prefix_icon=ft.Icons.SEARCH,
-                                dense=True,
                                 value=search_query,
-                                bgcolor=p["entry_bg"],
-                                border=field_border(p["entry_border"], p["primary"], 4),
-                                color=p["text"],
                                 on_change=on_search_change,
+                                **soft_box(),
                             ),
-                            ft.SegmentedButton(
-                                segments=[
-                                    ft.Segment(value="All", label=ft.Text(tr_type(lang, "All"), size=11)),
-                                    ft.Segment(value="Monthly Bill", label=ft.Text(tr_type(lang, "Monthly Bill"), size=11)),
-                                    ft.Segment(value="Everyday Expense", label=ft.Text(tr_type(lang, "Everyday Expense"), size=11)),
-                                ],
-                                selected=[filter_type],
-                                on_change=on_type_sel,
-                            ),
-                            ft.ResponsiveRow(
+                            type_toggle,
+                            need_row,
+                            ft.Row(
                                 [
                                     ft.Dropdown(
-                                        col={"xs": 6, "sm": 4},
-                                        dense=True,
-                                        label=t("lbl_necessity"),
-                                        value=filter_necessity,
-                                        options=[
-                                            ft.DropdownOption(key="All Needs/Wants", text=tr_type(lang, "All")),
-                                            ft.DropdownOption(key="Essential", text=tr_necessity(lang, "Essential")),
-                                            ft.DropdownOption(key="Unnecessary", text=tr_necessity(lang, "Unnecessary")),
-                                        ],
-                                        on_select=on_nec_sel,
-                                    ),
-                                    ft.Dropdown(
-                                        col={"xs": 6, "sm": 4},
-                                        dense=True,
+                                        expand=True,
                                         label=t("csv_cat"),
                                         value=filter_category,
                                         options=[
@@ -3684,20 +4039,21 @@ def main(page: ft.Page):
                                             *[ft.DropdownOption(key=c, text=tr_category(lang, c)) for c in CATEGORIES],
                                         ],
                                         on_select=on_cat_sel,
+                                        **soft_box(),
                                     ),
                                     ft.Dropdown(
-                                        col={"xs": 12, "sm": 4},
-                                        dense=True,
+                                        expand=True,
                                         value=sort_option,
                                         options=[ft.DropdownOption(key=s, text=tr_sort(lang, s)) for s in SORT_OPTIONS],
                                         on_select=on_sort_sel,
+                                        **soft_box(),
                                     ),
                                 ],
                                 spacing=8,
-                                run_spacing=8,
                             ),
                         ],
                         spacing=10,
+                        horizontal_alignment=ft.CrossAxisAlignment.STRETCH,
                     ),
                 )
             )
@@ -3715,16 +4071,18 @@ def main(page: ft.Page):
             is_rec = item.get("recurring_id") is not None
             is_paid = bool(item.get("paid", False))
 
+            # one faint outline for every row, a little darker than the usual hairline, so a row does not melt into the page
+            row_outline = blend_hex_colors(p["border"], p["text"], 0.24)
             if is_rec and is_paid:
-                card_bg, card_border = p["rec_paid_bg"], p["rec_paid_border"]
+                card_bg, card_border = p["rec_paid_bg"], row_outline
                 price_col, sub_col = p["rec_paid_accent"], p["rec_paid_accent"]
                 prefix = ""
             elif is_rec:
-                card_bg, card_border = p["rec_bg"], p["rec_border"]
+                card_bg, card_border = p["rec_bg"], row_outline
                 price_col, sub_col = p["rec_accent"], p["rec_accent"]
                 prefix = ""
             else:
-                card_bg, card_border = p["surface"], p["border"]
+                card_bg, card_border = p["surface"], row_outline
                 price_col, sub_col = p["text"], p["muted"]
                 prefix = ""
 
@@ -3800,6 +4158,7 @@ def main(page: ft.Page):
             return make_card(
                 bgcolor=card_bg,
                 border_color=card_border,
+                border_width=1.5,
                 padding=ft.Padding(12, 11, 12, 11),
                 radius=12,
                 on_click=lambda e, it=item: open_entry_detail_sheet(it),
@@ -4415,7 +4774,7 @@ def main(page: ft.Page):
             cat = bill.get("category", "Housing")
             cat_color = readable(CATEGORY_COLORS.get(cat, tone("#3B82F6")))
             status_text, status_color = recurring_bill_status(
-                bill, ref_month, lang, p_s, p_e, paid_now=bool((rec_entries.get(bill["id"]) or {}).get("paid"))
+                bill, ref_month, lang, p_s, p_e, paid_now=bool((rec_entries.get(bill["id"]) or {}).get("paid")), money=fmt_money
             )
             status_text = strip_emoji(status_text)
             end_disp = nice_date(data_mgr.language, (bill.get("end_date") or "").strip()) or t("rec_ongoing_word")
@@ -4545,7 +4904,7 @@ def main(page: ft.Page):
         lang = data_mgr.language
         ref_month = data_mgr.active_display_month if data_mgr.view_mode else data_mgr.current_month
         status_text, status_color = recurring_bill_status(
-            bill, ref_month, lang, data_mgr.period_start, data_mgr.period_end, paid_now=data_mgr.bill_entry_paid(bill["id"])
+            bill, ref_month, lang, data_mgr.period_start, data_mgr.period_end, paid_now=data_mgr.bill_entry_paid(bill["id"]), money=fmt_money
         )
         status_text = strip_emoji(status_text)
         end_disp = nice_date(data_mgr.language, (bill.get("end_date") or "").strip()) or t("rec_ongoing_word")
@@ -7943,6 +8302,25 @@ def main(page: ft.Page):
             language = LANGUAGE_LABELS.get(data_mgr.language, data_mgr.language)
             look = f"{t(COLOR_THEMES[data_mgr.color_theme]['label_key'])} · {tr_theme(lang, cur_mode)} · {int(round(data_mgr.ui_scale * 100))}%"
 
+            def pick_spend(mode: str) -> None:
+                data_mgr.set_spend_mode(mode)
+                refresh_all()
+                refresh_settings_in_place()
+
+            def spend_button(mode: str, label: str) -> ft.Control:
+                on = data_mgr.spend_mode == mode
+                return ft.Container(
+                    width=68, height=32, border_radius=10, ink=True, alignment=ft.Alignment.CENTER,
+                    bgcolor=p["primary"] if on else None,
+                    on_click=None if view_only else (lambda e, m=mode: pick_spend(m)),
+                    content=ft.Text(label, size=12, weight=ft.FontWeight.BOLD, color=contrast_text_for_bg(p["primary"]) if on else p["muted"]),
+                )
+
+            spend_toggle = ft.Container(
+                padding=3, border_radius=13, bgcolor=p["surface"], border=ft.Border.all(1, p["border"]),
+                content=ft.Row([spend_button("daily", t("spend_mode_daily")), spend_button("weekly", t("spend_mode_weekly"))], spacing=2, tight=True),
+            )
+
             subpages = {
                 "income": (t("settings_sec_income"), lambda: [panel(
                     build_income_form(lambda: finish(""), at["direct"]), t("settings_sec_income"))]),
@@ -7992,6 +8370,7 @@ def main(page: ft.Page):
                 *group(t("settings_cat_budget"), [
                     row(ft.Icons.PAYMENTS_OUTLINED, t("settings_sec_income"), income,
                         None if view_only else (lambda e: go("income"))),
+                    row(ft.Icons.CALENDAR_VIEW_WEEK_ROUNDED, t("spend_mode_title"), "", None, trailing=spend_toggle),
                     row(ft.Icons.EVENT_REPEAT_ROUNDED, t("period_sec_title"),
                         f"{t('period_summary_tag', day=data_mgr.salary_day)} • {data_mgr.format_period(compact=True)}",
                         None if view_only else (lambda e: go("period"))),

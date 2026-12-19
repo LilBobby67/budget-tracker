@@ -107,7 +107,7 @@ def test_the_bell_counts_entries_and_the_panel_acts_on_them(tmp_path, monkeypatc
     button.on_click(None)
     dialog = page.dialogs[-1]
     labels = [c.content.value for c in _walk(dialog.content) if isinstance(c, (ft.FilledTonalButton, ft.TextButton))]
-    assert labels == ["rem_done", "rem_tomorrow", "rem_open"]
+    assert labels == ["rem_done", "rem_tomorrow", "rem_open", "inbox_clear"]
     next(c for c in _walk(dialog.content) if isinstance(c, ft.FilledTonalButton)).on_click(None)  # Done
     assert done == [task["id"]]
     assert [c.value for c in _walk(dialog.content) if isinstance(c, ft.Text)] == ["inbox_empty"]
@@ -161,3 +161,16 @@ def test_phone_notifications_go_to_a_channel_with_sound_and_vibration(tmp_path, 
         assert channel.play_sound and channel.enable_vibration
     styles = {kw["title"]: kw["options"].android.style for kw in tasks}
     assert styles["Bare task"] is None and styles["With a note"] is not None
+
+
+def test_a_task_reminder_can_be_cleared_without_touching_the_task(tmp_path):
+    m = _manager(tmp_path)
+    yesterday = (date.today() - timedelta(days=1)).isoformat()
+    task = m.add_todo({"title": "Call", "notify_date": yesterday, "notify_time": "09:00"})
+    assert ("task", "") in _kinds(m)
+    (item,) = [i for i in reminders.inbox(m, _t, datetime.now()) if i.kind == "task"]
+    reminders.dismiss(m, item.key)
+    assert ("task", "") not in _kinds(m)
+    assert not m.todo_tasks[0].get("done") and m.todo_tasks[0]["notify_date"] == yesterday  # left as it was
+    m.snooze_todo(task["id"], yesterday, "10:00")  # its time moved: it reminds again
+    assert ("task", "") in _kinds(m)

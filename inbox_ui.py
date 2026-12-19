@@ -99,6 +99,7 @@ def open_inbox(
                         lambda x=task: (reminders.snooze_tomorrow(data_mgr, x), actions.changed()))),
                 ]
             buttons.append(ft.TextButton(content=ft.Text(t("rem_open")), on_click=leave(lambda i=item.task_id: actions.open(i))))
+            buttons.append(ft.TextButton(content=ft.Text(t("inbox_clear")), on_click=then(lambda k=item.key: reminders.dismiss(data_mgr, k))))
         else:
             if item.kind == "food" and actions is not None:
                 view = "today" if item.food == "dinner" else "body"
