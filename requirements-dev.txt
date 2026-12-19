@@ -4,3 +4,4 @@ pytest
 pyflakes
 cryptography
 pip-audit
+pillow
