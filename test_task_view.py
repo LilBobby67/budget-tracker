@@ -1,5 +1,4 @@
 import io
-import os
 from datetime import date, timedelta
 
 import flet as ft
@@ -7,7 +6,10 @@ from PIL import Image
 
 import budget_data_manager as bdm
 import flet_app
-from test_ui_wiring import fake_page, storage_dir, texts, walk  # noqa: F401
+import test_ui_wiring as _wiring
+from test_ui_wiring import fake_page, texts, walk
+
+storage_dir = _wiring.storage_dir  # fixture re-export
 
 
 def _jpeg():

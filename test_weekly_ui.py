@@ -5,7 +5,10 @@ import flet as ft
 
 import budget_data_manager as bdm
 import flet_app
-from test_ui_wiring import fake_page, open_phone_settings, storage_dir, texts, walk  # noqa: F401
+import test_ui_wiring as _wiring
+from test_ui_wiring import fake_page, open_phone_settings, texts, walk
+
+storage_dir = _wiring.storage_dir  # fixture re-export
 
 
 def _start(storage_dir, mode):
