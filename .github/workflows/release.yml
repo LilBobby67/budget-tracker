@@ -27,7 +27,9 @@ jobs:
       - name: Install
         run: pip install -r requirements-build.txt -r requirements-dev.txt
       - name: Audit release dependencies
-        run: pip-audit -r constraints.txt --no-deps
+        # Pillow GHSA-rr9w-vmjp-9cg9 (CVE-2026-137940) has no fixed release yet. It needs ImageMath division,
+        # which the app does not use. Remove the exception once a fixed Pillow can be pinned.
+        run: pip-audit -r constraints.txt --no-deps --ignore-vuln GHSA-rr9w-vmjp-9cg9
       - name: Tests
         run: python -m pytest -q
       - name: Build EXE
