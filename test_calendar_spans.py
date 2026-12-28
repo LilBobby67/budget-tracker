@@ -87,7 +87,7 @@ def test_multi_day_task_reminds_on_its_first_day_unless_given_a_time(tmp_path):
     mgr.add_todo({"title": "Fair", "start_date": "2030-05-07", "due_date": "2030-05-09",
                   "notify_date": "2030-05-06", "notify_time": "18:30"})
     found = reminders.scheduled(mgr, lambda key, **kw: key, datetime(2030, 5, 1))
-    assert [(w, title) for w, title, _ in found] == [
+    assert [(w, title) for w, title, _, _ in found] == [
         (datetime(2030, 5, 6, 18, 30), "Fair"), (datetime(2030, 5, 7, 10, 0), "Trip")]
 
 

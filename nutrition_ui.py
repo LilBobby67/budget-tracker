@@ -21,7 +21,7 @@ from nutrition_data import (
     recipe_totals, scaled, tape_body_fat, waist_category, eating_out,
 )
 from translations import SHORT_MONTHS, SHORT_WEEKDAYS, format_short_date
-from ui_kit import ink, TimeField, heading, titled
+from ui_kit import ink, TimeField, form_sheet, has_inputs, heading, menu_pill, option_chip, titled
 
 VIEWS = ("today", "library", "progress", "body")
 PROTEIN_HUE, CARBS_HUE, FAT_HUE, WATER_HUE = "#10B981", "#F59E0B", "#EC4899", "#0EA5E9"
@@ -46,12 +46,20 @@ def _num(value: float) -> str:
     return f"{value:,.0f}" if abs(value) >= 10 or value == int(value) else f"{value:.1f}"
 
 
+RUSSIAN_UNITS = {"kcal": "ккал", "g": "г", "ml": "мл", "kg": "кг"}
+
+
 class _Screen:
     def __init__(self, page, data_mgr, store: Nutrition, p, t, mobile: bool, size, on_changed):
         self.page, self.data_mgr, self.store = page, data_mgr, store
         self.p, self.t, self.mobile, self.size, self.on_changed = p, t, mobile, size, on_changed
 
     # --- small parts ---
+
+    def unit(self, name: str) -> str:
+        """kcal, g, ml or kg as the chosen language writes it."""
+        russian = getattr(self.data_mgr, "language", "en") == "ru"
+        return RUSSIAN_UNITS[name] if russian else name
 
     def text(self, value: str, points: float = 12.5, color: str = "", bold: bool = False, **kw) -> ft.Text:
         weight = ft.FontWeight.BOLD if bold else None
@@ -152,7 +160,7 @@ class _Screen:
 
     def macro_line(self, values: Dict[str, float]) -> str:
         short = {"protein": "food_p_short", "carbs": "food_c_short", "fat": "food_f_short"}
-        parts = [f"{_num(values.get('kcal', 0))} kcal"]
+        parts = [f"{_num(values.get('kcal', 0))} {self.unit('kcal')}"]
         parts += [f"{self.t(short[k])} {_num(values.get(k, 0))}" for k in self.store.shown_macros()]
         return " · ".join(parts)
 
@@ -194,7 +202,29 @@ class _Screen:
 
     # --- dialogs ---
 
-    def dialog(self, icon, title: str, controls: List[ft.Control], ok_label: str = "", on_ok=None, other: tuple = ()) -> None:
+    def narrow_form(self) -> bool:
+        """Little room per letter on the phone: things side by side are stacked."""
+        return self.mobile and (self.data_mgr.ui_scale > 1.15 or (self.page.width or 400) < 350)
+
+    def dialog(self, icon, title: str, controls: List[ft.Control], ok_label: str = "", on_ok=None, other: tuple = (),
+               corner: Optional[ft.Control] = None) -> None:
+        head: ft.Control
+        sheet = self.mobile and has_inputs(controls)  # a form slides up; a question stays a popup
+        head = heading(icon, self.text(title, 18, bold=True)) if sheet else heading(icon, self.text(title, 15, bold=True), 32)
+        if corner is not None:  # a button at the title's right, under it when there is little room
+            if self.narrow_form():
+                head = ft.Column([head, ft.Row([corner], alignment=ft.MainAxisAlignment.END)], spacing=6, tight=True)
+            else:
+                head.expand = True
+                head = ft.Row([head, corner], spacing=8)
+        if sheet:
+            ok = None
+            if ok_label:
+                color = contrast_text_for_bg(self.p["primary"])
+                ok = ft.FilledButton(content=self.text(ok_label, 14, color, True), bgcolor=self.p["primary"], on_click=on_ok)
+            lesser = tuple(self.button(label, action) for label, action in other)
+            self.page.show_dialog(form_sheet(self.p, head, controls, ok, lesser, self.narrow_form()))
+            return
         actions: List[ft.Control] = [ft.TextButton(content=self.text(self.t("cal_cancel")), on_click=lambda e: self.page.pop_dialog())]
         actions += [ft.TextButton(content=self.text(label, color=self.p["primary_text"]), on_click=action) for label, action in other]
         if ok_label:
@@ -205,7 +235,8 @@ class _Screen:
                 scrollable=True,  # as tall as its content; a scrolling Column would take the whole screen
                 bgcolor=self.p["surface"],
                 shape=ft.RoundedRectangleBorder(radius=14),
-                title=heading(icon, self.text(title, 15, bold=True), 32),
+                inset_padding=ft.Padding(16, 24, 16, 24) if self.mobile else None,  # phone: labels need the width
+                title=head,
                 content=ft.Container(
                     width=400,
                     content=ft.Column(
@@ -246,12 +277,12 @@ class _Screen:
 
         def food_line(food) -> ft.Control:
             grams = self.store.usual_grams(food)
-            return line(food["name"], f"{_num(grams)} g \u00b7 {_num(round(scaled(food, grams)['kcal']))} kcal",
+            return line(food["name"], f"{_num(grams)} {self.unit('g')} \u00b7 {_num(round(scaled(food, grams)['kcal']))} {self.unit('kcal')}",
                         lambda e: on_pick(food))
 
         def meal_line(saved: Dict[str, Any]) -> ft.Control:
             kcal = sum(float(i.get("kcal", 0) or 0) for i in saved["items"])
-            return line(saved["name"], f"{_num(round(kcal))} kcal \u00b7 {', '.join(i['name'] for i in saved['items'])}",
+            return line(saved["name"], f"{_num(round(kcal))} {self.unit('kcal')} \u00b7 {', '.join(i['name'] for i in saved['items'])}",
                         lambda e: self.saved_meal(saved))
 
         if tab == "pinned":
@@ -270,7 +301,7 @@ class _Screen:
         """Check a saved meal, and which meal of the day it goes to, before logging it."""
         meal_dd = self.meal_dropdown(saved["meal"])
         kcal = sum(float(i.get("kcal", 0) or 0) for i in saved["items"])
-        contents = [self.muted(f"{i['name']} \u00b7 {_num(i['grams'])} g" if i.get("grams") else i["name"], 11.5)
+        contents = [self.muted(f"{i['name']} \u00b7 {_num(i['grams'])} {self.unit('g')}" if i.get("grams") else i["name"], 11.5)
                     for i in saved["items"]]
 
         def save(e) -> None:
@@ -278,7 +309,7 @@ class _Screen:
             self.close(2)
 
         self.dialog(ft.Icons.RESTAURANT, saved["name"],
-                    [*contents, self.text(f"{_num(round(kcal))} kcal", 14, bold=True), meal_dd], self.t("food_log"), save)
+                    [*contents, self.text(f"{_num(round(kcal))} {self.unit('kcal')}", 14, bold=True), meal_dd], self.t("food_log"), save)
 
     def pick_food(self, on_pick: Callable[[Dict[str, Any]], None], meal: str = "") -> None:
         """Search dialog over own foods, recipes and the basic list; ``meal`` adds tabs for one-tap logging."""
@@ -315,7 +346,7 @@ class _Screen:
                 content=ft.Row(
                     [
                         ft.Column(
-                            [self.text(food["name"], 13), self.muted(f"{self.macro_line(food)} / 100 g", 10.5)],
+                            [self.text(food["name"], 13), self.muted(f"{self.macro_line(food)} / 100 {self.unit('g')}", 10.5)],
                             spacing=0, expand=True, tight=True,
                         ),
                         self.icon_button(
@@ -377,7 +408,7 @@ class _Screen:
         for label, size in food.get("portions", []):
             name = self.portion_label(label)
             chips += [ft.OutlinedButton(content=self.text(f"{n} × {name}", 11.5), on_click=use(n * size)) for n in (1, 2)]
-        chips += [ft.OutlinedButton(content=self.text(f"{g} g", 11.5), on_click=use(g)) for g in (50, 100, 200)]
+        chips += [ft.OutlinedButton(content=self.text(f"{g} {self.unit('g')}", 11.5), on_click=use(g)) for g in (50, 100, 200)]
 
         def save(e) -> None:
             amount = self.read(grams, required=True)
@@ -404,7 +435,7 @@ class _Screen:
     def quick_add(self, meal: str = "") -> None:
         meal = meal or meal_for_hour(datetime.now().hour)
         name = self.field(self.t("food_name_optional"))
-        kcal = self.field("kcal", "", number=True, autofocus=True)
+        kcal = self.field(self.unit("kcal"), "", number=True, autofocus=True)
         protein = self.field(self.t("food_protein_g"), "", number=True)
         carbs = self.field(self.t("food_carbs_g"), "", number=True)
         fat = self.field(self.t("food_fat_g"), "", number=True)
@@ -414,9 +445,9 @@ class _Screen:
         shown = self.store.shown_macros()
         macros = {"protein": protein, "carbs": carbs, "fat": fat}
         presets = eating_out(self.data_mgr.language)
-        kcal100 = self.field("kcal / 100 g", "", number=True, expand=True)
+        kcal100 = self.field(f"{self.unit('kcal')} / 100 {self.unit('g')}", "", number=True, expand=True)
         weight = self.field(self.t("food_grams"), "", number=True, expand=True)
-        macros100 = {k: self.field(f"{self.t(f'food_{k}_g')} / 100 g", "", number=True) for k in macros}
+        macros100 = {k: self.field(f"{self.t(f'food_{k}_g')} / 100 {self.unit('g')}", "", number=True) for k in macros}
         total = self.text("", 13.5, self.p["text"], True)
         total_pill = ft.Container(  # the running total in its own tinted box, clear of the fields around it
             content=total, bgcolor=with_alpha(self.p["primary"], 0.10), border_radius=10,
@@ -428,8 +459,17 @@ class _Screen:
         def stack(controls) -> ft.Column:
             return ft.Column(controls, spacing=10, tight=True, horizontal_alignment=ft.CrossAxisAlignment.STRETCH)
 
-        by_total = stack([kcal, *(macros[k] for k in shown)])
-        by_weight = stack([ft.Row([kcal100, weight], spacing=8), *(macros100[k] for k in shown), total_pill])
+        # On the phone the macro boxes and the price wait behind chips, so the popup opens short
+        chips_on = {"macros": bool(self.store.data["quick_macros"]) and bool(shown), "price": False}
+        preset_used = False
+        if self.mobile:
+            total_macros = stack([macros[k] for k in shown])
+            weight_macros = stack([macros100[k] for k in shown])
+            by_total = stack([kcal])
+            by_weight = stack([ft.Row([kcal100, weight], spacing=8), total_pill])
+        else:
+            by_total = stack([kcal, *(macros[k] for k in shown)])
+            by_weight = stack([ft.Row([kcal100, weight], spacing=8), *(macros100[k] for k in shown), total_pill])
         modes = ft.Row([], spacing=4)
 
         def number(box: ft.TextField) -> float:
@@ -443,8 +483,9 @@ class _Screen:
             return scaled(food, number(weight))
 
         def total_line(values: Dict[str, float]) -> str:
-            parts = [f"{_num(values.get('kcal', 0))} kcal"]
-            parts += [f"{_num(values.get(k, 0))} g {self.t(f'food_{k}').lower()}" for k in shown]
+            parts = [f"{_num(values.get('kcal', 0))} {self.unit('kcal')}"]
+            if not self.mobile or chips_on["macros"]:
+                parts += [f"{_num(values.get(k, 0))} {self.unit('g')} {self.t(f'food_{k}').lower()}" for k in shown]
             return " · ".join(parts)
 
         def refresh(e=None) -> None:
@@ -456,6 +497,9 @@ class _Screen:
             nonlocal per100
             per100 = by_100
             by_total.visible, by_weight.visible = not per100, per100
+            if self.mobile:
+                total_macros.visible = chips_on["macros"] and not per100
+                weight_macros.visible = chips_on["macros"] and per100
             modes.controls = [mode_button("food_by_total", False), mode_button("food_by_100", True)]
 
         def mode_button(label: str, value: bool) -> ft.Control:
@@ -470,8 +514,10 @@ class _Screen:
         refresh()
         choose(per100)
 
-        def fill(e) -> None:
-            item = presets[int(preset.value)]
+        def fill(index: int) -> None:
+            nonlocal preset_used
+            preset_used = True
+            item = presets[index]
             choose(False)  # a preset is a whole portion
             name.value, kcal.value, kcal.error = item["name"], str(item["kcal"]), None
             for key, box in macros.items():  # the hidden ones too, so the entry is complete
@@ -480,10 +526,17 @@ class _Screen:
             self.page.update()
 
         preset_help = self.muted(self.t("food_presets_help"), 10.5)
-        preset = ft.Dropdown(
-            label=self.t("food_presets"), expand=True, menu_height=320, on_select=fill,
-            options=[ft.DropdownOption(key=str(i), text=f"{item['emoji']} {item['name']}") for i, item in enumerate(presets)],
-        )
+        options = [(i, f"{item['emoji']} {item['name']}") for i, item in enumerate(presets)]
+        corner = None
+        if self.mobile:
+            corner = menu_pill(
+                self.p, ft.Icons.RESTAURANT_ROUNDED, self.t("food_ready"), self.size(13), tooltip=self.t("food_presets"),
+                items=[ft.PopupMenuItem(content=ft.Text(label), on_click=lambda _e, i=i: fill(i)) for i, label in options])
+        else:
+            preset = ft.Dropdown(
+                label=self.t("food_presets"), expand=True, menu_height=320, on_select=lambda e: fill(int(preset.value)),
+                options=[ft.DropdownOption(key=str(i), text=label) for i, label in options],
+            )
 
         def save(e) -> None:
             grams = 0.0
@@ -495,17 +548,24 @@ class _Screen:
             else:
                 values = [self.read(kcal, required=True)]
                 values += [self.read(box) for box in macros.values()]  # an untracked one is empty unless a preset filled it
-            cost = self.read(price) if show_price else 0.0
+            # Switched off means left out, but what a ready-made food brought stays with it
+            if self.mobile and values and not chips_on["macros"] and not preset_used:
+                values = [values[0], *(0.0 for _ in values[1:])]
+            cost = self.read(price) if show_price and (not self.mobile or chips_on["price"]) else 0.0
             if values is None or None in values or cost is None:
                 return
             label = (name.value or "").strip() or self.t("food_quick_add")
             self.store.data["quick_per100"] = per100
+            if self.mobile and shown:
+                self.store.data["quick_macros"] = chips_on["macros"]
             self.store.quick_add(self.log_day(), meal_dd.value or meal, label, *values, grams=grams)
             self.add_expense(label, cost)
             self.close()
 
         preset_help.visible = False
-        controls = [ft.Row([preset]), preset_help, name, modes, by_total, by_weight]
+        controls = [preset_help, name, modes, by_total, by_weight]
+        if not self.mobile:
+            controls.insert(0, ft.Row([preset]))
         if show_price:
             # Meal and price share a row; the note on what a price does shows once one is typed.
             price_help = self.muted(self.t("food_price_help"), 10.5, visible=False)
@@ -516,17 +576,46 @@ class _Screen:
                     price_help.update()
 
             price.on_change = priced
-            meal_dd.expand = price.expand = True
-            controls += [ft.Row([meal_dd, price], spacing=8, vertical_alignment=ft.CrossAxisAlignment.START), price_help]
-        else:
+            if not self.mobile:
+                meal_dd.expand = price.expand = True
+                controls += [ft.Row([meal_dd, price], spacing=8, vertical_alignment=ft.CrossAxisAlignment.START), price_help]
+        if self.mobile:
+            meal_dd.expand = True
+            controls.append(ft.Row([meal_dd]))  # a row of its own, so that it spans it
+        elif not show_price:
             controls.append(meal_dd)
-        self.dialog(ft.Icons.BOLT, self.t("food_quick_add"), controls, self.t("food_log"), save)
+
+        if self.mobile:
+            price_box = stack([price, price_help] if show_price else [])
+            parts = []  # chip key, icon, label
+            if shown:
+                label = "food_protein" if list(shown) == ["protein"] else "food_macros"
+                parts.append(("macros", ft.Icons.PIE_CHART_OUTLINE_ROUNDED, self.t(label)))
+            if show_price:
+                parts.append(("price", ft.Icons.PAYMENTS_OUTLINED, f"{self.t('ph_price_plain')} ({self.data_mgr.currency})"))
+            chip_row = ft.Row(spacing=8, run_spacing=8, wrap=True)
+
+            def paint_chips() -> None:
+                price_box.visible = chips_on["price"]
+                chip_row.controls = [option_chip(self.p, icon, text, chips_on[key], lambda _e, k=key: flip(k), self.size(13))
+                                     for key, icon, text in parts]
+
+            def flip(key: str) -> None:
+                chips_on[key] = not chips_on[key]
+                paint_chips()
+                choose(per100)
+                refresh()
+                self.page.update()
+
+            paint_chips()
+            controls += [chip_row, total_macros, weight_macros, price_box]
+        self.dialog(ft.Icons.BOLT, self.t("food_quick_add"), controls, self.t("food_log"), save, corner=corner)
 
     def edit_entry(self, entry: Dict[str, Any]) -> None:
         """Change what was logged. A new weight rescales the numbers below it."""
         name = self.field(self.t("food_name"), entry["name"])
         grams = self.field(self.t("food_grams"), entry["grams"], number=True) if entry["grams"] else None
-        labels = {"kcal": "kcal", **{k: self.t(f"food_{k}_g") for k in self.store.shown_macros()}}
+        labels = {"kcal": self.unit("kcal"), **{k: self.t(f"food_{k}_g") for k in self.store.shown_macros()}}
         boxes = {k: self.field(label, entry.get(k, 0), number=True) for k, label in labels.items()}
         meal_dd = self.meal_dropdown(entry["meal"])
         keys = ("kcal", "protein", "carbs", "fat")
@@ -581,10 +670,10 @@ class _Screen:
         food = food or {}
         name = self.field(self.t("food_name"), food.get("name", ""), autofocus=not food)
         macros = {
-            "kcal": self.field("kcal / 100 g", food.get("kcal", 0), number=True),
-            "protein": self.field(f"{self.t('food_protein_g')} / 100 g", food.get("protein", 0), number=True),
-            "carbs": self.field(f"{self.t('food_carbs_g')} / 100 g", food.get("carbs", 0), number=True),
-            "fat": self.field(f"{self.t('food_fat_g')} / 100 g", food.get("fat", 0), number=True),
+            "kcal": self.field(f"{self.unit('kcal')} / 100 {self.unit('g')}", food.get("kcal", 0), number=True),
+            "protein": self.field(f"{self.t('food_protein_g')} / 100 {self.unit('g')}", food.get("protein", 0), number=True),
+            "carbs": self.field(f"{self.t('food_carbs_g')} / 100 {self.unit('g')}", food.get("carbs", 0), number=True),
+            "fat": self.field(f"{self.t('food_fat_g')} / 100 {self.unit('g')}", food.get("fat", 0), number=True),
         }
         portions = list(food.get("portions", [])) + [["", 0], ["", 0]]
         rows = [
@@ -628,7 +717,7 @@ class _Screen:
                     self.page.update()
 
                 rows.append(ft.Row(
-                    [self.text(f"{part['name']} · {_num(part['grams'])} g", 12.5, expand=True),
+                    [self.text(f"{part['name']} · {_num(part['grams'])} {self.unit('g')}", 12.5, expand=True),
                      self.icon_button(ft.Icons.CLOSE, remove, points=15)],
                     spacing=4,
                 ))
@@ -698,7 +787,7 @@ class _Screen:
         """One to-do task named after the recipe, with the ingredients to buy as its child tasks."""
         recipe_id = str(recipe["id"])
         subtasks = [
-            {"title": f"{part['name']} ({_num(part['grams'])} g)", "name": part["name"], "grams": part["grams"]}
+            {"title": f"{part['name']} ({_num(part['grams'])} {self.unit('g')})", "name": part["name"], "grams": part["grams"]}
             for part in parts
         ]
         task = self.data_mgr.add_todo({
@@ -739,7 +828,7 @@ class _Screen:
         subtasks = []
         for sub in task["subtasks"]:
             if not sub["done"] and sub.get("grams"):
-                sub = {**sub, "grams": sub["grams"] * 2, "title": f"{sub['name']} ({_num(sub['grams'] * 2)} g)"}
+                sub = {**sub, "grams": sub["grams"] * 2, "title": f"{sub['name']} ({_num(sub['grams'] * 2)} {self.unit('g')})"}
             subtasks.append(sub)
         self.data_mgr.update_todo(task["id"], {**task, "subtasks": subtasks})
 
@@ -760,7 +849,7 @@ class _Screen:
                 fill()
                 self.page.update()
 
-            return self.tick_row(f"{part['name']} ({_num(part['grams'])} g)", "", on, toggle)
+            return self.tick_row(f"{part['name']} ({_num(part['grams'])} {self.unit('g')})", "", on, toggle)
 
         def fill() -> None:
             rows.controls = [row(i) for i in range(len(parts))]
@@ -907,14 +996,14 @@ class _Screen:
         gauges = [self.ring(
             eaten["kcal"] / target if target else 0, self.p["danger"] if target and left < 0 else self.p["primary"],
             _num(abs(left)) if target else _num(eaten["kcal"]),
-            self.t("food_kcal_left" if left >= 0 else "food_kcal_over") if target else "kcal",
-            f"{_num(eaten['kcal'])} / {_num(target)} kcal" if target else "", points,
+            self.t("food_kcal_left" if left >= 0 else "food_kcal_over") if target else self.unit("kcal"),
+            f"{_num(eaten['kcal'])} / {_num(target)} {self.unit('kcal')}" if target else "", points,
         )]
         if protein:
             goal = targets["protein"]
             gauges.append(self.ring(
-                eaten["protein"] / goal if goal else 0, tone(_HUES["protein"]), f"{_num(eaten['protein'])} g",
-                self.t("food_protein"), f"{_num(eaten['protein'])} / {_num(goal)} g" if goal else "", points,
+                eaten["protein"] / goal if goal else 0, tone(_HUES["protein"]), f"{_num(eaten['protein'])} {self.unit('g')}",
+                self.t("food_protein"), f"{_num(eaten['protein'])} / {_num(goal)} {self.unit('g')}" if goal else "", points,
             ))
         return ft.Row(gauges, alignment=ft.MainAxisAlignment.SPACE_EVENLY, vertical_alignment=ft.CrossAxisAlignment.START)
 
@@ -936,10 +1025,10 @@ class _Screen:
                     ],
                     spacing=8, vertical_alignment=ft.CrossAxisAlignment.END,
                 ),
-                self.bar(self.t("food_eaten"), eaten["kcal"], target, self.left_hue(left), "kcal"),
+                self.bar(self.t("food_eaten"), eaten["kcal"], target, self.left_hue(left), self.unit("kcal")),
             ]
         else:
-            controls.append(self.text(f"{_num(eaten['kcal'])} kcal", 28, bold=True))
+            controls.append(self.text(f"{_num(eaten['kcal'])} {self.unit('kcal')}", 28, bold=True))
         if not target:
             controls += [
                 self.muted(self.t("food_no_target")),
@@ -962,10 +1051,10 @@ class _Screen:
             return handler
 
         return self.card([
-            self.bar(self.t("food_water"), ml, goal, tone(WATER_HUE), "ml", thick=self.store.simple()),
+            self.bar(self.t("food_water"), ml, goal, tone(WATER_HUE), self.unit("ml"), thick=self.store.simple()),
             ft.Row(
-                [self.button("+250 ml", add(250)), self.button("+500 ml", add(500)),
-                 *([self.icon_button(ft.Icons.UNDO, add(-250), "-250 ml")] if ml else [])],
+                [self.button(f"+250 {self.unit('ml')}", add(250)), self.button(f"+500 {self.unit('ml')}", add(500)),
+                 *([self.icon_button(ft.Icons.UNDO, add(-250), f"-250 {self.unit('ml')}")] if ml else [])],
                 spacing=8,
             ),
         ])
@@ -990,9 +1079,9 @@ class _Screen:
                 fill()
                 self.page.update()
 
-            weight = f" · {_num(item['grams'])} g" if item.get("grams") else ""  # a quick entry has none
+            weight = f" · {_num(item['grams'])} {self.unit('g')}" if item.get("grams") else ""  # a quick entry has none
             return self.tick_row(
-                item["name"] + weight, f"{_num(round(float(item.get('kcal', 0) or 0)))} kcal", item["id"] in picked, toggle)
+                item["name"] + weight, f"{_num(round(float(item.get('kcal', 0) or 0)))} {self.unit('kcal')}", item["id"] in picked, toggle)
 
         def fill() -> None:
             rows.controls = []
@@ -1052,6 +1141,11 @@ class _Screen:
         copy = self.button(self.t("food_copy_yesterday"), lambda e: self.confirm_copy(), icon=ft.Icons.CONTENT_COPY)
         browse.expand = copy.expand = True
         if self.mobile:  # the + button is quick add here, so the two share the width
+            if self.narrow_form():
+                return ft.Column([ft.Row([browse]), ft.Row([copy])], spacing=8, tight=True)
+            for button, key in ((browse, "food_add"), (copy, "food_copy_yesterday")):
+                button.expand = len(self.t(key)) + 6  # the longer label gets the wider button
+                button.style.padding = ft.Padding.symmetric(horizontal=8)
             return ft.Row([browse, copy], spacing=8)
         quick = self.button(self.t("food_quick_add"), lambda e: self.quick_add(), icon=ft.Icons.BOLT)
         quick.expand = True
@@ -1112,10 +1206,16 @@ class _Screen:
 
 
         keep = [self.icon_button(ft.Icons.BOOKMARK_ADD_OUTLINED, lambda e: self.save_meal(meal), self.t("food_save_meal"), points=16)] if items else []
+        name = self.text(self.t(f"food_meal_{meal}"), 14, self.p["primary"], True)
+        kcal = self.text(f"{_num(total['kcal'])} {self.unit('kcal')}" if items else "", 11.5)
+        if self.narrow_form():  # the calories go under the name, not in the sliver beside it
+            title = [ft.Column([name, kcal] if items else [name], spacing=0, tight=True, expand=True)]
+        else:
+            kcal.expand = True
+            title = [name, kcal]
         header = ft.Row(
             [
-                self.text(self.t(f"food_meal_{meal}"), 14, self.p["primary"], True),
-                self.text(f"{_num(total['kcal'])} kcal" if items else "", 11.5, expand=True),
+                *title,
                 *keep,
                 self.icon_button(ft.Icons.CONTENT_COPY, lambda e: self.confirm_copy(meal), self.t("food_copy_meal"), points=15),
                 self.icon_button(ft.Icons.ADD, lambda e: self.add_food(meal), self.t("food_add"), self.p["primary"]),
@@ -1124,7 +1224,7 @@ class _Screen:
         )
         rows: List[ft.Control] = []
         for entry in items:
-            name = f"{entry['name']} · {_num(entry['grams'])} g" if entry["grams"] else entry["name"]
+            name = f"{entry['name']} · {_num(entry['grams'])} {self.unit('g')}" if entry["grams"] else entry["name"]
             rows.append(ft.Row(
                 [
                     ft.Container(
@@ -1178,18 +1278,20 @@ class _Screen:
                 self.store.skip_planned(ident)
                 self.on_changed()
 
-            controls.append(ft.Row(
-                [
-                    ft.Column(
-                        [self.text(f"{item['name']} · {_num(item['grams'])} g", 12.5),
-                         self.muted(f"{self.t('food_meal_' + item['meal'])} · {self.macro_line(item)}", 10.5)],
-                        spacing=0, tight=True, expand=True,
-                    ),
-                    *([self.button(self.t("food_eaten"), eat, filled=True, icon=ft.Icons.CHECK)] if arrived else []),
-                    self.icon_button(ft.Icons.SKIP_NEXT_ROUNDED, skip, self.t("food_skip"), points=18),
-                ],
-                spacing=6,
-            ))
+            words = ft.Column(
+                [self.text(f"{item['name']} · {_num(item['grams'])} {self.unit('g')}", 12.5),
+                 self.muted(f"{self.t('food_meal_' + item['meal'])} · {self.macro_line(item)}", 10.5)],
+                spacing=0, tight=True, expand=True,
+            )
+            buttons = [
+                *([self.button(self.t("food_eaten"), eat, filled=True, icon=ft.Icons.CHECK)] if arrived else []),
+                self.icon_button(ft.Icons.SKIP_NEXT_ROUNDED, skip, self.t("food_skip"), points=18),
+            ]
+            if self.mobile and (self.data_mgr.ui_scale > 1.15 or (self.page.width or 400) < 350):
+                words.expand = None
+                controls.append(ft.Column([words, ft.Row(buttons, spacing=6)], spacing=4, tight=True))
+            else:
+                controls.append(ft.Row([words, *buttons], spacing=6))
         if not arrived:
             controls.append(self.muted(self.t("food_prep_future"), 10.5))
         return self.card(controls)
@@ -1255,7 +1357,7 @@ class _Screen:
                  self.muted(self.left_word(left), 13)],
                 spacing=8, vertical_alignment=ft.CrossAxisAlignment.END,
             ),
-            self.bar(self.t("food_eaten"), eaten["kcal"], target, hue, "kcal", thick=True),
+            self.bar(self.t("food_eaten"), eaten["kcal"], target, hue, self.unit("kcal"), thick=True),
         ]
         bank = self.store.week_bank(self.store.day)
         if bank is not None:
@@ -1281,7 +1383,7 @@ class _Screen:
         return self.card([
             self.text(self.t("food_this_week"), 14, bold=True),
             build_vertical_bar_chart(
-                bars, self.p, scale=self.data_mgr.ui_scale, cur="",
+                bars, self.p, scale=min(self.data_mgr.ui_scale, 1.0 if (self.page.width or 400) < 350 else 1.1) if self.mobile else self.data_mgr.ui_scale, cur="",
                 ref_line=(target, self.t("food_target_line", kcal=_num(target)), tone(CARBS_HUE)) if target else None,
                 height=170, blank_zero=True,
             ),
@@ -1315,8 +1417,13 @@ class _Screen:
                 border=ft.Border.all(1.5, tone(hue) if on else "transparent"),
                 border_radius=10, padding=6, ink=True, on_click=rate(value), tooltip=self.t(f"mood_{value}"),
             ))
+        if self.mobile and (self.data_mgr.ui_scale > 1.15 or (self.page.width or 400) < 350):
+            for face in faces:
+                face.padding, face.content.size = (2, 26) if (self.page.width or 400) < 350 else (4, 32)
         row = ft.Row(faces, alignment=ft.MainAxisAlignment.SPACE_BETWEEN if self.mobile else ft.MainAxisAlignment.START, spacing=10,
                      tight=not stacked)
+        if self.mobile and (self.page.width or 400) < 350:
+            row.spacing = 2
         title = self.text(self.t("mood_today"), 14, bold=True)
         parts: List[ft.Control] = [row]
         if score:
@@ -1753,7 +1860,7 @@ class _Screen:
         def edit(e):
             self.edit_recipe({**recipe, "key": key}) if recipe else self.edit_food(food)
 
-        label = ft.Column([self.text(food["name"], 13, bold=True), self.muted(f"{self.macro_line(food)} / 100 g", 10.5)],
+        label = ft.Column([self.text(food["name"], 13, bold=True), self.muted(f"{self.macro_line(food)} / 100 {self.unit('g')}", 10.5)],
                           spacing=0, tight=True, expand=True)
         planning = []  # what can be done with a recipe besides eating it
         if recipe and not self.data_mgr.view_mode:
@@ -1874,7 +1981,7 @@ class _Screen:
                         [
                             ft.Column(
                                 [self.text(batch["name"], 13, bold=True),
-                                 self.muted(f"{_num(batch['grams'])} g \u00b7 {_num(round(first.get('kcal', 0)))} kcal \u00b7 "
+                                 self.muted(f"{_num(batch['grams'])} {self.unit('g')} \u00b7 {_num(round(first.get('kcal', 0)))} {self.unit('kcal')} \u00b7 "
                                             f"{self.t('food_meal_' + first['meal'])}", 10.5)],
                                 spacing=0, tight=True, expand=True,
                             ),
@@ -1920,7 +2027,7 @@ class _Screen:
 
         controls = [
             self.text(f"{self.short_day(item['day'])} \u00b7 {self.t('food_meal_' + item['meal'])}", 13, bold=True),
-            self.muted(f"{_num(item['grams'])} g \u00b7 {self.macro_line(item)}", 11.5),
+            self.muted(f"{_num(item['grams'])} {self.unit('g')} \u00b7 {self.macro_line(item)}", 11.5),
             *([] if arrived else [self.muted(self.t("food_prep_future"), 10.5)]),
         ]
         self.dialog(ft.Icons.EVENT_REPEAT, item["name"], controls, self.t("food_eaten") if arrived else "",
@@ -1929,6 +2036,7 @@ class _Screen:
     def new_bar(self) -> ft.Control:
         """The phone's New food and New recipe: one full-width bar solid like the other main buttons."""
         color = contrast_text_for_bg(self.p["primary"])
+        stacked = self.data_mgr.ui_scale > 1.15 or (self.page.width or 400) < 350
 
         def half(word: str, icon: str, action) -> ft.Control:
             return ft.Container(
@@ -1937,13 +2045,13 @@ class _Screen:
                      self.text(self.t(word), 13.5, color, True)],
                     spacing=8, alignment=ft.MainAxisAlignment.CENTER,
                 ),
-                expand=True, ink=True, padding=ft.Padding(6, 10, 6, 10), on_click=lambda e: action(),
+                expand=not stacked, ink=True, padding=ft.Padding(6, 10, 6, 10), on_click=lambda e: action(),
             )
 
         return ft.Container(
-            content=ft.Row(
+            content=(ft.Column if stacked else ft.Row)(
                 [half("food_new_food", ft.Icons.ADD_CIRCLE_OUTLINE, self.edit_food),
-                 ft.Container(width=1, height=self.size(22), bgcolor=with_alpha(color, 0.55)),
+                 ft.Container(width=None if stacked else 1, height=1 if stacked else self.size(22), bgcolor=with_alpha(color, 0.55)),
                  half("food_new_recipe", ft.Icons.MENU_BOOK_OUTLINED, self.edit_recipe)],
                 spacing=0,
             ),
@@ -2006,7 +2114,7 @@ class _Screen:
             contents = ", ".join(i["name"] for i in meal["items"])
             rows.append(ft.Row(
                 [
-                    ft.Column([self.text(meal["name"], 13, bold=True), self.muted(f"{_num(kcal)} kcal · {contents}", 10.5)],
+                    ft.Column([self.text(meal["name"], 13, bold=True), self.muted(f"{_num(kcal)} {self.unit('kcal')} · {contents}", 10.5)],
                               spacing=0, tight=True, expand=True),
                     self.icon_button(ft.Icons.DELETE_OUTLINE_ROUNDED, delete, self.t("food_delete"), self.p["danger"]),
                 ],
@@ -2051,21 +2159,21 @@ class _Screen:
         average, logged = stats["average"], stats["logged"]
         of = lambda n: t("food_st_of", n=n, m=logged)
         tiles = [
-            self.tile(t("food_st_kcal"), f"{_num(round(average['kcal']))} kcal",
+            self.tile(t("food_st_kcal"), f"{_num(round(average['kcal']))} {self.unit('kcal')}",
                       t("food_target_line", kcal=_num(targets["kcal"])) if targets["kcal"] else ""),
         ]
         if "protein" in self.store.shown_macros():
-            tiles.append(self.tile(t("food_st_protein"), f"{_num(round(average['protein']))} g",
+            tiles.append(self.tile(t("food_st_protein"), f"{_num(round(average['protein']))} {self.unit('g')}",
                                    t("food_st_protein_hit", n=stats["protein_hits"], m=logged) if stats["protein_hits"] is not None else ""))
         if stats["on_target"] is not None:
             tiles.append(self.tile(t("food_st_on_target"), of(stats["on_target"]), t("food_st_within_build" if self.store.building() else "food_st_within")))
         tiles.append(self.tile(t("food_st_days"), t("food_st_of", n=logged, m=days),
                                t("food_st_skipped", n=stats["skipped"]) if stats["skipped"] else ""))
         if stats["water"] is not None and self.store.data["water_on"]:
-            tiles.append(self.tile(t("food_water"), f"{_num(round(stats['water']))} ml",
+            tiles.append(self.tile(t("food_water"), f"{_num(round(stats['water']))} {self.unit('ml')}",
                                    t("food_st_water_hit", n=stats["water_hits"]) if stats["water_hits"] is not None else ""))
         if stats["weekend"] is not None and stats["weekdays"] is not None:
-            tiles.append(self.tile(t("food_st_weekend"), f"{_num(round(stats['weekend']))} kcal",
+            tiles.append(self.tile(t("food_st_weekend"), f"{_num(round(stats['weekend']))} {self.unit('kcal')}",
                                    t("food_st_weekdays", kcal=_num(round(stats["weekdays"])))))
         rows = []
         for i in range(0, len(tiles), per_row):
@@ -2082,7 +2190,7 @@ class _Screen:
             cards.append(self.shares_card("food_st_meals", [(self.t(f"food_meal_{k}"), stats["meals"][k], self.p["primary"]) for k in MEALS]))
         if stats["top"]:
             rows = [
-                ft.Row([self.text(name, 12.5, expand=True), self.muted(f"{count}× · {_num(round(kcal))} kcal")], spacing=8)
+                ft.Row([self.text(name, 12.5, expand=True), self.muted(f"{count}× · {_num(round(kcal))} {self.unit('kcal')}")], spacing=8)
                 for name, count, kcal in stats["top"]
             ]
             cards.append(self.card([self.text(self.t("food_st_top"), 14, bold=True), *rows]))
@@ -2113,7 +2221,7 @@ class _Screen:
             self.text(self.t("food_calories_week"), 14, bold=True),
             self.stepper(title, span if title != span else "", go(-1), go(1) if offset < 0 else None),
             build_vertical_bar_chart(
-                bars, self.p, scale=self.data_mgr.ui_scale, cur="",
+                bars, self.p, scale=min(self.data_mgr.ui_scale, 1.0 if (self.page.width or 400) < 350 else 1.1) if self.mobile else self.data_mgr.ui_scale, cur="",
                 ref_line=(target, self.t("food_target_line", kcal=_num(target)), tone(CARBS_HUE)) if target else None,
                 height=210, blank_zero=True,
             ),
@@ -2323,7 +2431,7 @@ class _Screen:
             return []
         lang, kg = self.data_mgr.language, self.store.latest_weight()
         since = format_short_date(lang, date.fromisoformat(change["since"]))
-        text = f"{change['change']:+.1f} kg {self.t('food_st_since', date=since)}"
+        text = f"{change['change']:+.1f} {self.unit('kg')} {self.t('food_st_since', date=since)}"
         pace = change["pace"]
         if pace is not None:
             text += f" · {self.t('food_st_per_' + change['unit'], kg=format(pace, '+.2f'))}"
@@ -2517,7 +2625,7 @@ class _Screen:
                         note += " · " + t("food_plan_floor")
                 controls.append(self.choice(
                     t(f"food_pace_{option['pace']}"), note, option is chosen, pick(option["pace"]),
-                    "" if option["blocked"] else f"{_num(option['kcal'])} kcal", disabled=bool(option["blocked"])))
+                    "" if option["blocked"] else f"{_num(option['kcal'])} {self.unit('kcal')}", disabled=bool(option["blocked"])))
         controls += [
             self.muted(t("food_plan_macros", protein=chosen["protein"], carbs=chosen["carbs"], fat=chosen["fat"])),
             self.button(t("food_plan_use"), lambda e: self.use_plan(chosen), filled=True, icon=ft.Icons.CHECK),

@@ -4,6 +4,9 @@ Android gets scheduled notifications. Both apps keep what has come due in the be
 ``inbox_ui``) until it is dealt with or its dates change. The PC app also shows a popup for a task while it is
 open; the phone leaves that to the system notification. The PC app has no notification plugin, so for bills it
 shows what is due today or tomorrow when it starts.
+
+Each Android notification carries what it is about (its payload), so a tap opens that place. A task's also has the
+buttons Done, Tomorrow and Open; they bring the app forward, because its code cannot run in the background.
 """
 
 from __future__ import annotations
@@ -35,12 +38,14 @@ CHECK_EVERY = 20  # seconds between looks for a task that has become due
 SEEN_FILE = "reminders_seen.json"  # popups already closed on this device
 CHANNEL_ID = "daylo_reminders"  # with sound and vibration; a channel's alerting is fixed once it exists
 DISMISSED_FILE = "reminders_dismissed.json"  # bell entries cleared by hand on this device, with the day
+MONEY_TABS = {"payday": 0, "bill": 1, "purchase": 3}  # the Finance tab each reminder belongs to
 
 
 class Reminder(NamedTuple):
     day: date
     title: str
     body: str
+    kind: str = "bill"  # "bill", "payday" or "purchase"
 
 
 def upcoming(data_mgr: Any, t: Callable[..., str], today: date) -> List[Reminder]:
@@ -69,7 +74,7 @@ def upcoming(data_mgr: Any, t: Callable[..., str], today: date) -> List[Reminder
 
     payday = parse_iso_date(data_mgr.planned_next_payday) or end + timedelta(days=1)
     if payday >= today:
-        found.append(Reminder(payday, t("rem_payday"), t("rem_payday_body")))
+        found.append(Reminder(payday, t("rem_payday"), t("rem_payday_body"), "payday"))
 
     # A few days before the period ends, what planned purchases still need
     nudge = max(today + timedelta(days=1), end - timedelta(days=3))
@@ -79,7 +84,7 @@ def upcoming(data_mgr: Any, t: Callable[..., str], today: date) -> List[Reminder
         due_now = data_mgr.purchase_plan(item, today)["due_now"]
         if due_now > 0 and nudge <= end:
             body = t("rem_purchase_body", cur=cur, amount=f"{due_now:,.2f}", name=item.get("name", ""))
-            found.append(Reminder(nudge, t("rem_purchase"), body))
+            found.append(Reminder(nudge, t("rem_purchase"), body, "purchase"))
 
     return sorted(found)[:LIMIT]
 
@@ -106,20 +111,39 @@ def task_body(data_mgr: Any, task: Dict[str, Any]) -> str:
     return " · ".join(p for p in parts if p)
 
 
-def scheduled(data_mgr: Any, t: Callable[..., str], now: datetime) -> List[Tuple[datetime, str, str]]:
+class Planned(NamedTuple):
+    when: datetime
+    title: str
+    body: str
+    payload: str  # what it is about, for the tap: see ``respond``
+
+
+def _who(data_mgr: Any) -> str:
+    """Whose data a notification is about: one left on screen must not act on another user's task."""
+    return hashlib.sha1(os.path.abspath(data_mgr.base_dir).encode("utf-8")).hexdigest()[:8]
+
+
+def scheduled(data_mgr: Any, t: Callable[..., str], now: datetime) -> List[Planned]:
     """Everything the phone should notify about later. Tasks do not depend on the Reminders switch."""
     default = time.fromisoformat(data_mgr.reminder_time)
-    found = []
+    who = _who(data_mgr)
+    found: List[Planned] = []
+
+    def add(when: datetime, title: str, body: str, kind: str, **more: Any) -> None:
+        found.append(Planned(when, title, body, json.dumps({"kind": kind, "who": who, **more}, sort_keys=True)))
+
     for task in data_mgr.todo_tasks:
         moment = task_moment(task)
         if moment is not None:
             when = datetime.combine(moment[0], moment[1] or default)
-            found.append((when, str(task.get("title", "")), task_body(data_mgr, task)))
+            add(when, str(task.get("title", "")), task_body(data_mgr, task), "task", id=task.get("id"))
     if data_mgr.reminders_on:
-        found += [(datetime.combine(r.day, default), r.title, r.body) for r in upcoming(data_mgr, t, now.date())]
-    found += [(when, t(f"food_rem_{kind}"), t(Nutrition(data_mgr.base_dir, rescue=False).reminder_body(kind)))
-              for when, kind in Nutrition(data_mgr.base_dir, rescue=False).reminder_times(now)]
-    return sorted(item for item in found if item[0] > now)[:LIMIT]
+        for r in upcoming(data_mgr, t, now.date()):
+            add(datetime.combine(r.day, default), r.title, r.body, r.kind)
+    food = Nutrition(data_mgr.base_dir, rescue=False)
+    for when, kind in food.reminder_times(now):
+        add(when, t(f"food_rem_{kind}"), t(food.reminder_body(kind)), "food", food=kind)
+    return sorted(item for item in found if item.when > now)[:LIMIT]
 
 
 def notification_id(when: datetime, title: str, body: str, taken: Set[int]) -> int:
@@ -251,6 +275,41 @@ class Actions(NamedTuple):
     open: Callable[[int], None]
     changed: Callable[[], None]  # redraw after a reminder was moved
     open_food: Callable[[str], None] = lambda view: None  # "today" or "body" of the Food section
+    open_money: Callable[[int], None] = lambda tab: None  # a Finance tab
+    open_todo: Callable[[], None] = lambda: None
+    moved: Callable[[], None] = lambda: None  # says that the reminder now comes tomorrow
+
+
+def respond(data_mgr: Any, payload: str, action: str, actions: Actions) -> None:
+    """Do what a tap on a notification asks for. ``action`` is "" for the notification itself, else its button."""
+    try:
+        about = json.loads(payload)
+        kind = about["kind"]
+        if about["who"] != _who(data_mgr):
+            return
+    except (ValueError, TypeError, KeyError):
+        return  # planned by an older version: opening the app is all it can do
+    if kind == "food":
+        actions.open_food("today" if about.get("food") == "dinner" else "body")
+    elif kind in MONEY_TABS:
+        actions.open_money(MONEY_TABS[kind])
+    elif kind == "task":
+        task = next((x for x in data_mgr.todo_tasks if x.get("id") == about.get("id")), None)
+        if action == "done":
+            actions.open_todo()
+            # "done" flips a task, so a late tap on one already finished must not reopen it
+            if task is not None and not task.get("done"):
+                actions.done(task["id"])
+        elif action == "tomorrow":
+            actions.open_todo()
+            if task is not None and not task.get("done"):
+                snooze_tomorrow(data_mgr, task)
+                actions.changed()
+                actions.moved()
+        elif task is not None:
+            actions.open(task["id"])
+        else:
+            actions.open_todo()  # deleted since
 
 
 def show_due(page: ft.Page, data_mgr: Any, t: Callable[..., str], actions: Optional[Actions] = None) -> None:
@@ -352,10 +411,26 @@ def _service(page: ft.Page):
         import flet_notifications
 
         # The small status-bar icon: our logo (android_res/, see tools/make_notification_icon.py), not Flet's.
-        existing = flet_notifications.Notifications(android_default_icon="ic_stat_notify")
+        existing = flet_notifications.Notifications(
+            android_default_icon="ic_stat_notify",
+            # set as it is made: the tap that started the app is handed over at once
+            on_tap=lambda e: _received(page, e.payload, ""),
+            on_action=lambda e: _received(page, e.payload, e.action_id),
+        )
         page.services.append(existing)
         page._budget_notifications = existing
     return existing
+
+
+def listen(page: ft.Page, handler: Callable[[str, str], None]) -> None:
+    """What to call with (payload, action) for a tap. Set again when the app is rebuilt for another user."""
+    page._budget_on_notification = handler
+
+
+def _received(page: ft.Page, payload: Optional[str], action: Optional[str]) -> None:
+    handler = getattr(page, "_budget_on_notification", None)
+    if handler is not None and payload:
+        handler(payload, action or "")
 
 
 def sync(page: ft.Page, data_mgr: Any, t: Callable[..., str]) -> None:
@@ -364,9 +439,10 @@ def sync(page: ft.Page, data_mgr: Any, t: Callable[..., str]) -> None:
         return
     now = datetime.now()
     wanted = [] if data_mgr.damaged else scheduled(data_mgr, t, now)
-    if getattr(page, "_budget_reminder_state", None) == wanted:
+    state = (data_mgr.language, wanted)  # the buttons are in the language too
+    if getattr(page, "_budget_reminder_state", None) == state:
         return
-    page._budget_reminder_state = wanted
+    page._budget_reminder_state = state
 
     async def replace() -> None:
         try:
@@ -388,7 +464,9 @@ def sync(page: ft.Page, data_mgr: Any, t: Callable[..., str]) -> None:
             mode = (fn.AndroidScheduleMode.EXACT_ALLOW_WHILE_IDLE if exact
                     else fn.AndroidScheduleMode.INEXACT_ALLOW_WHILE_IDLE)
             taken: Set[int] = set()
-            for when, title, body in wanted:
+            buttons = [fn.NotificationAction(id=name, title=t(key), foreground=True, cancel_notification=True)
+                       for name, key in (("done", "rem_done"), ("tomorrow", "rem_tomorrow"), ("open", "rem_open"))]
+            for when, title, body, payload in wanted:
                 number = notification_id(when, title, body, taken)
                 # Big text, so a long note can be read by pulling the notification open.
                 # The phone refuses that style without text, so a bare task goes without it.
@@ -396,7 +474,8 @@ def sync(page: ft.Page, data_mgr: Any, t: Callable[..., str]) -> None:
                     channel=channel, style=fn.AndroidBigTextStyle(text=body) if body else None))
                 try:
                     await service.schedule(
-                        number, when=when, title=title, body=body or None, options=options, schedule_mode=mode)
+                        number, when=when, title=title, body=body or None, payload=payload, options=options,
+                        schedule_mode=mode, actions=buttons if json.loads(payload)["kind"] == "task" else None)
                 except Exception:  # one refused reminder must not cost the others
                     page._budget_reminder_state = None  # try again at the next change
         except Exception:

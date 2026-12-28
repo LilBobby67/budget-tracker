@@ -10,7 +10,7 @@ import flet as ft
 from budget_data_manager import contrast_text_for_bg, parse_amount, parse_iso_date
 from charts import build_donut_chart, with_alpha
 from translations import nice_date
-from ui_kit import ink, PRESET_EMOJIS, emoji_picker, heading, icon_color, strip_emoji, tag, titled, toggle_mark
+from ui_kit import form_sheet, has_inputs, ink, PRESET_EMOJIS, emoji_picker, heading, icon_color, strip_emoji, tag, titled, toggle_mark
 
 
 PURCHASE_COLORS = ("#6366F1", "#10B981", "#F59E0B", "#EC4899", "#0EA5E9", "#8B5CF6", "#EF4444", "#14B8A6")
@@ -40,6 +40,7 @@ def build_purchases_card(
     on_changed: Callable[[], None],
     size: Callable[[float], float] = lambda x: x,
     card_width: float = 0,
+    sheets: bool = False,
 ) -> ft.Control:
     """`card_width` places the purchases side by side at that width (wide PC screens)."""
     editable = not data_mgr.view_mode
@@ -69,6 +70,15 @@ def build_purchases_card(
             for item_button in buttons:
                 item_button.expand, item_button.height = True, size(42)
             controls = controls + [ft.Row(buttons, spacing=8)]
+        if sheets and has_inputs(controls):  # the phone: a form slides up
+            color = contrast_text_for_bg(p["primary"])
+            ok = None if choices else ft.FilledButton(
+                content=text(ok_label, 14, color, True), bgcolor=p["primary"], on_click=on_ok)
+            head = heading(ft.Icons.FLAG_OUTLINED, text(title, 18, bold=True)) if isinstance(title, str) else title
+            lesser = tuple(ft.OutlinedButton(content=text(label, 12, p["text"], True), on_click=action)
+                           for label, action in other)
+            page.show_dialog(form_sheet(p, head, controls, ok, lesser))
+            return
         page.show_dialog(
             ft.AlertDialog(
                 modal=True,
@@ -469,7 +479,8 @@ def build_purchases_card(
         on_changed()
 
     # A plain card with an icon title, like the other boxes on the savings screen
-    label = titled(ft.Icons.FLAG_OUTLINED, text(f"{t('buy_title')} ({len(active)})", 14, bold=True, expand=True), size(18))
+    label = (text(f"{t('buy_title')} ({len(active)})", 14, bold=True, expand=True) if not card_width and data_mgr.ui_scale > 1.15
+             else titled(ft.Icons.FLAG_OUTLINED, text(f"{t('buy_title')} ({len(active)})", 14, bold=True, expand=True), size(18)))
     label.expand = True
     right: List[ft.Control] = []
     if editable and not card_width:  # phones: an icon keeps the title on one line

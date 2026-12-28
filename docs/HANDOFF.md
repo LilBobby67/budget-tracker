@@ -1,6 +1,6 @@
 # Continuing work on another PC
 
-State as of 2026-12-18: `main` is the working branch and v2.22.0 is the latest tag (v2.18.1 only makes the data folder
+State as of 2026-12-28: `main` is the working branch and v2.23.0 is the latest tag (v2.18.1 only makes the data folder
 before its lock file, which crashed a fresh folder). Older `feature/*`, `fix/*` and `ui/*` branches are finished work.
 
 **Redesign work lives on the branch `daylo-new`** (not in `main`): a separate phone-layout app on the real data layer,
@@ -256,7 +256,15 @@ Commit to `main`, then push a `v*` tag. GitHub tests, builds, signs and publishe
 - Nothing else is needed: exchange rates use a public address without a key (`API.env` is no longer read).
 - Personal data (`budget_data.json`, `budget_config.json`, `monthly_data/`, `backups/`) is git-ignored too.
 
-## Renamed to Quillo (unreleased)
+## Phone layout: header, large text, narrow screens (v2.23.0)
+
+Android only (`flet_app.py`; changes in shared modules are gated to the phone). The top bar is logo and name on every
+tab; the period and Payday have their own row on Finance. `tight_layout()` (UI size over 115% or width under 350)
+stacks what was side by side, `_ui_scale_cap` on a control limits how far a dense block grows. Bottom sheets keep
+above the three navigation buttons (`SafeArea`). Not yet checked on a real phone: three-button navigation, the top
+bar while scrolling, the system font size setting.
+
+## Renamed to Quillo (v2.23.0)
 
 The visible name is now **Quillo** (was Daylo): `translations.py` (app title, pill, onboarding, reminders, What's new),
 wordmark pictures (`tools/make_wordmark.py` draws Q-u-i-l-l-o, the triangle sits in the final o; calm copies via
@@ -336,3 +344,30 @@ Unchanged on purpose: package id, `BudgetTracker` file names, data folders, noti
   back button (root view `can_pop` / `on_confirm_pop`) steps back from a subpage like the arrow, and on the list it
   slides the panel down; the handle drags it, a tap on the dimmed page closes it. Escape stands in for back in the
   demo. Not tried on a phone: check the keyboard over the Income fields.
+
+## Phone: subtask entry and notification taps (v2.23.0, not yet tried on a phone)
+
+- Enter in a subtask box moves to the next empty one and keeps the keyboard (`SubtaskEditor(keep_keyboard=True)`).
+- Each Android notification has a payload; a tap opens its tab, and task ones have Done / Tomorrow / Open
+  (`reminders.respond`). The buttons open the app, because Python does not run in the background.
+- Check on a phone: the keyboard stays up and the box stays visible above it; taps work with the app open, in the
+  background and closed; the arrow shows the three buttons. A sheet left open stays on top of the new tab.
+
+## Phone: calmer Add Entry form (v2.23.0)
+
+Presets (pick, save, manage) are one button beside the title; Comment and Project are behind chips
+(`option_chip`, shared with the task form); Wait 48h sits beside Add Entry.
+
+The phone's food Quick add follows the same pattern: ready-made foods in a button by the title, macros and
+price behind chips (the macro chip is remembered, `quick_macros`). The PC popup is unchanged.
+
+## Phone: forms are bottom sheets
+
+On the phone anything you fill in opens as a sheet (`ui_kit.form_sheet` / `bottom_sheet`); yes/no questions stay
+popups. The food and purchase `dialog` helpers pick by `has_inputs`. The new-profile name prompt is still a popup.
+
+## Estonian and Russian wording pass (v2.23.0)
+
+All strings in both languages were reread and the unnatural ones rewritten. Russian shows its own units
+(`nutrition_ui.RUSSIAN_UNITS`). Phone clipping at large text or long labels is fixed on the Food day (buttons,
+meal headers) and folder tiles. Not yet read by a native speaker.

@@ -297,3 +297,38 @@ def test_reminder_popup_buttons(dm, label):
     if label == "rem_tomorrow":
         assert m.todo_tasks[0]["notify_date"] == (date.today() + timedelta(days=1)).isoformat()
     assert task["id"] == m.todo_tasks[0]["id"]
+
+
+def test_on_the_phone_enter_goes_to_the_next_empty_subtask_box(monkeypatch):
+    import asyncio
+
+    import flet as ft
+
+    from ui_kit import SubtaskEditor
+
+    focused = []
+
+    async def focus(self):
+        focused.append(self)
+
+    monkeypatch.setattr(ft.BaseControl, "update", lambda self: None)
+    monkeypatch.setattr(ft.TextField, "focus", focus)
+    added = []
+
+    async def scroll():
+        added.append(True)
+
+    draft = {"items": [{"title": "Beans", "done": False}, {"title": "", "done": False}], "new": ""}
+    editor = SubtaskEditor({"muted": "#000000", "primary": "#000000"}, draft, add_label="Add", field=ft.TextField,
+                           keep_keyboard=True, added=scroll)
+    fields = lambda: [row.controls[0] for row in editor.control.controls]
+    first, empty, new = fields()
+    assert all(f.text_input_action == ft.TextInputAction.UNSPECIFIED for f in fields())  # "done" closes the keyboard
+    asyncio.run(first.on_submit(None))
+    assert focused == [empty]
+    asyncio.run(empty.on_submit(None))
+    assert focused[-1] is new
+    new.value = draft["new"] = "Salt"
+    asyncio.run(new.on_submit(None))
+    assert fields()[-1] is new and new.value == "" and added == [True]  # the same box, so the keyboard stays
+    assert [f.value for f in fields()] == ["Beans", "", "Salt", ""]

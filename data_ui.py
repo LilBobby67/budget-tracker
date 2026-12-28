@@ -326,7 +326,7 @@ def build_exchange_section(
     )
     status.visible = False
     return ft.Column(
-        [field, status, unlocked, editing, when, ft.Row([credit])], spacing=6, tight=True,
+        [field, status, unlocked, editing, when, credit if mobile else ft.Row([credit])], spacing=6, tight=True,
         horizontal_alignment=ft.CrossAxisAlignment.STRETCH,
     )
 

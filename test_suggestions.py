@@ -89,7 +89,7 @@ def test_task_notifications_use_their_own_time_or_the_due_date(tmp_path):
         mgr.add_todo({"title": "bad", "notify_date": "2030-05-02", "notify_time": "25:00"})
 
     found = reminders.scheduled(mgr, lambda key, **kw: key, datetime(2030, 5, 1))
-    assert [(w, title, body) for w, title, body in found] == [
+    assert [(w, title, body) for w, title, body, _ in found] == [
         (datetime(2030, 5, 2, 9, 5), "own", "call them"), (datetime(2030, 5, 3, 10, 0), "due", "")]
 
     assert reminders.due_now(mgr, datetime(2030, 5, 2, 9, 4)) == []

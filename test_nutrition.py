@@ -382,7 +382,7 @@ def test_browse_foods_has_tabs_for_one_tap_logging(tmp_path, monkeypatch):
     search.value = ""
     search.on_change(None)
     assert not [c for c in shown() if isinstance(c, ft.Container) and c.on_click and c.padding == ft.Padding(8, 2, 0, 2)]
-    log = lambda: next(c for c in page.dialogs[-1].actions if isinstance(c, ft.FilledButton)).on_click(None)
+    log = lambda: [c for c in shown() if isinstance(c, ft.FilledButton)][-1].on_click(None)  # a sheet on the phone
     plus()[0].on_click(None)  # + asks for the amount and the meal first
     assert food.entries(TODAY) == [] and len(page.dialogs) == 2
     log()
@@ -428,15 +428,15 @@ def test_eating_out_preset_fills_quick_add_with_a_margin(tmp_path):
     food.day = TODAY
     page = fake_page()
     page.pop_dialog = lambda: page.dialogs.pop()
-    colours = dict.fromkeys(("primary_text", "danger_text", "primary", "text", "muted", "surface", "border"), "#000000")
+    colours = dict.fromkeys(("primary_text", "danger_text", "primary", "text", "muted", "surface", "surface_alt", "border"), "#000000")
     screen = nutrition_ui._Screen(page, manager, food, colours, lambda key, **kw: key, True, lambda x: x, lambda: None)
     screen.quick_add("lunch")
-    preset = next(c for c in walk([page.dialogs[-1].content])
-                  if isinstance(c, ft.Dropdown) and c.label == "food_presets")
-    assert len(preset.options) == len(nd.EATING_OUT) and all(len(nd.eating_out(x)) == len(nd.EATING_OUT) for x in ("et", "ru"))
-    preset.value = "0"
-    preset.on_select(None)
-    next(c for c in page.dialogs[-1].actions if isinstance(c, ft.FilledButton)).on_click(None)
+    sheet = list(walk([page.dialogs[-1].content]))
+    assert isinstance(page.dialogs[-1], ft.BottomSheet)  # on the phone a form slides up
+    menu = next(c for c in sheet if isinstance(c, ft.PopupMenuButton))
+    assert len(menu.items) == len(nd.EATING_OUT) and all(len(nd.eating_out(x)) == len(nd.EATING_OUT) for x in ("et", "ru"))
+    menu.items[0].on_click(None)
+    [c for c in sheet if isinstance(c, ft.FilledButton)][-1].on_click(None)
     entry = food.entries(TODAY)[0]
     assert (entry["name"], entry["kcal"], entry["protein"], entry["fat"]) == ("Fast food burger meal with drink", 1210, 30, 50)
 

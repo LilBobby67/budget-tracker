@@ -558,7 +558,8 @@ def style_popups(page, palette: Callable[[], Dict[str, str]], keyboard: bool = T
 _WARNING_TEXT: set = set()
 
 
-def months_picker(choice: Dict, labels, title: str, p: Dict[str, str], size: float = 12, disabled: bool = False) -> ft.Column:
+def months_picker(choice: Dict, labels, title: str, p: Dict[str, str], size: float = 12, disabled: bool = False,
+                  wrap_title: bool = False) -> ft.Column:
     """'Only certain months?' switch plus a 12-month toggle grid.
 
     `choice` is {"only": bool, "months": set of 1-12}; it is updated in place.
@@ -598,7 +599,8 @@ def months_picker(choice: Dict, labels, title: str, p: Dict[str, str], size: flo
         grid.update()
 
     return ft.Column(
-        [ft.Switch(label=title, label_text_style=ft.TextStyle(color=p["text"]), value=bool(choice["only"]), disabled=disabled, on_change=switched), grid],
+        [ft.Row([ft.Switch(value=bool(choice["only"]), disabled=disabled, on_change=switched), ft.Text(title, color=p["text"], expand=True)], spacing=8)
+         if wrap_title else ft.Switch(label=title, label_text_style=ft.TextStyle(color=p["text"]), value=bool(choice["only"]), disabled=disabled, on_change=switched), grid],
         spacing=6,
         horizontal_alignment=ft.CrossAxisAlignment.STRETCH,
     )
@@ -1190,8 +1192,12 @@ class SubtaskEditor:
     to date while typing, so the form can be rebuilt without losing anything."""
 
     def __init__(self, p: Dict[str, str], draft: dict, *, add_label: str, field: Callable[..., ft.TextField],
-                 size: Callable[[float], float] = lambda x: x, style: Optional[Callable] = None) -> None:
+                 size: Callable[[float], float] = lambda x: x, style: Optional[Callable] = None,
+                 keep_keyboard: bool = False, added: Optional[Callable] = None) -> None:
         self.p, self.draft, self.add_label, self.field, self.size, self.style = p, draft, add_label, field, size, style
+        # The phone: Enter goes on to the next empty box and the keyboard stays up. ``added`` is awaited after Enter
+        # put a new row above the box being typed in, so the form can scroll the box back into sight.
+        self.keep_keyboard, self.added = keep_keyboard, added
         self.control = ft.Column([], spacing=6, tight=True, horizontal_alignment=ft.CrossAxisAlignment.STRETCH)
         self._fill()  # not styled: the caller styles the whole form it goes into
 
@@ -1200,34 +1206,64 @@ class SubtaskEditor:
         typed = self.draft.get("new", "").strip()
         return [*self.draft["items"], *([{"title": typed}] if typed else [])]
 
+    def _enter(self, handler: Callable) -> dict:
+        """What makes Enter call ``handler`` without the keyboard closing: a field whose key says "done" gives up
+        the focus, one with no action of its own keeps it."""
+        if not self.keep_keyboard:
+            return {}
+        return {"on_submit": handler, "text_input_action": ft.TextInputAction.UNSPECIFIED}
+
+    def _item_row(self, item: dict) -> ft.Row:
+        def rename(e):
+            item["title"] = e.control.value or ""
+
+        def remove(_e):
+            self.draft["items"].remove(item)
+            self._refresh()
+
+        async def onward(_e):
+            fields = [row.controls[0] for row in self.control.controls]
+            after = fields[self.draft["items"].index(item) + 1:]
+            await next((f for f in after[:-1] if not (f.value or "").strip()), after[-1]).focus()
+
+        name = self.field(value=item.get("title", ""), on_change=rename, **self._enter(onward))
+        name.expand = True
+        return ft.Row(
+            [name, ft.IconButton(icon=ft.Icons.CLOSE_ROUNDED, icon_size=self.size(18), icon_color=self.p["muted"], on_click=remove)],
+            spacing=4,
+        )
+
     def _fill(self, restyle: bool = False) -> None:
-        rows: list = []
-        for item in self.draft["items"]:
-            def rename(e, item=item):
-                item["title"] = e.control.value or ""
-
-            def remove(_e, item=item):
-                self.draft["items"].remove(item)
-                self._refresh()
-
-            name = self.field(value=item.get("title", ""), on_change=rename)
-            name.expand = True
-            rows.append(ft.Row(
-                [name, ft.IconButton(icon=ft.Icons.CLOSE_ROUNDED, icon_size=self.size(18), icon_color=self.p["muted"], on_click=remove)],
-                spacing=4,
-            ))
+        rows: list = [self._item_row(item) for item in self.draft["items"]]
 
         def typed(e):
             self.draft["new"] = e.control.value or ""
 
-        def add(_e):
+        def add(_e) -> bool:
             title = self.draft.get("new", "").strip()
-            if title:
-                self.draft["items"].append({"title": title, "done": False})
-                self.draft["new"] = ""
+            if not title:
+                return False
+            item = {"title": title, "done": False}
+            self.draft["items"].append(item)
+            self.draft["new"] = ""
+            if not self.keep_keyboard:
                 self._refresh()
+                return True
+            # Rebuilding would replace the box being typed in and close the keyboard: put the row above it instead
+            row = self._item_row(item)
+            if self.style:
+                self.style(row)
+            self.control.controls.insert(len(self.control.controls) - 1, row)
+            new.value = ""
+            self.control.update()
+            return True
 
-        new = self.field(value=self.draft.get("new", ""), hint_text=self.add_label, on_change=typed, on_submit=add)
+        async def entered(e):
+            if add(e) and self.added:
+                await self.added()
+
+        enter = self._enter(entered) or {"on_submit": add}
+        new = self.field(value=self.draft.get("new", ""), hint_text=self.add_label, on_change=typed, **enter)
         new.expand = True
         rows.append(ft.Row(
             [new, ft.IconButton(icon=ft.Icons.ADD_ROUNDED, icon_size=self.size(22), icon_color=self.p["primary"], tooltip=self.add_label, on_click=add)],
@@ -1241,6 +1277,85 @@ class SubtaskEditor:
     def _refresh(self) -> None:
         self._fill(restyle=True)
         self.control.update()
+
+
+def bottom_sheet(p: Dict[str, str], body: ft.Control, max_height: Optional[int] = None,
+                 on_dismiss=None) -> Tuple[ft.BottomSheet, ft.Container]:
+    """The sheet that slides up from the bottom of the phone: what every form there opens in."""
+    container = ft.Container(content=body, padding=ft.Padding(18, 4, 18, 22), bgcolor=p["surface"])
+    if max_height is not None:
+        container.height = max_height
+    sheet = ft.BottomSheet(
+        content=ft.SafeArea(container, avoid_intrusions_top=False),
+        bgcolor=p["surface"],
+        show_drag_handle=True,
+        scrollable=True,
+        use_safe_area=True,
+        maintain_bottom_view_insets_padding=True,
+        on_dismiss=on_dismiss,
+    )
+    return sheet, container
+
+
+def form_sheet(p: Dict[str, str], head: ft.Control, controls: List[ft.Control], ok: Optional[ft.Control] = None,
+               others: tuple = (), stacked: bool = False) -> ft.BottomSheet:
+    """A sheet with a title, the fields, and the main button with any lesser ones beside it (under it when
+    ``stacked``). Swiping it down or tapping outside cancels."""
+    buttons: List[ft.Control] = [b for b in (ok,) if b is not None]
+    for b in (*buttons, *others):
+        b.height = 48
+    if stacked or not others:
+        buttons += list(others)
+    else:
+        if ok is not None:
+            ok.expand = True
+        buttons = [ft.Row([*others, *buttons], spacing=8)]
+    column = ft.Column([head, *controls, ft.Container(height=2), *buttons], scroll=ft.ScrollMode.ADAPTIVE,
+                       spacing=10, tight=True, horizontal_alignment=ft.CrossAxisAlignment.STRETCH)
+    return bottom_sheet(p, column)[0]
+
+
+def has_inputs(controls) -> bool:
+    """Whether there is anything to fill in: what tells a form from a question."""
+    stack = list(controls)
+    while stack:
+        node = stack.pop()
+        if isinstance(node, (ft.TextField, ft.Dropdown, ft.Checkbox, ft.Switch, ft.Slider)):
+            return True
+        for name in ("content", "controls"):
+            value = getattr(node, name, None)
+            stack.extend(x for x in (value if isinstance(value, list) else [value]) if isinstance(x, ft.Control))
+    return False
+
+
+def option_chip(p: Dict[str, str], icon: str, label: str, on: bool, on_click, size: float = 13) -> ft.Container:
+    """A part of a form that can be switched on. Without ``on_click`` it is fixed as it is."""
+    return ft.Container(
+        content=ft.Row([ft.Icon(icon, size=size + 3, color=p["primary_text"] if on else p["muted"]),
+                        ft.Text(label, size=size, weight=ft.FontWeight.W_600 if on else ft.FontWeight.W_500,
+                                color=p["text"] if on else p["muted"])],
+                       spacing=5, tight=True),
+        bgcolor=ft.Colors.with_opacity(0.14, p["primary"]) if on else p["surface_alt"],
+        border=ft.Border.all(1, p["primary"] if on else p["border"]),
+        border_radius=999, padding=ft.Padding(11, 7, 13, 7),
+        ink=on_click is not None, opacity=1.0 if on_click else 0.55,
+        on_click=on_click,
+    )
+
+
+def menu_pill(p: Dict[str, str], icon: str, label: str, size: float = 13, **kw) -> ft.PopupMenuButton:
+    """A small button beside a form's title that opens a list of ready-made choices."""
+    return ft.PopupMenuButton(
+        content=ft.Container(
+            ft.Row([ft.Icon(icon, size=size + 3, color=p["primary_text"]),
+                    ft.Text(label, size=size, weight=ft.FontWeight.W_600, color=p["text"]),
+                    ft.Icon(ft.Icons.ARROW_DROP_DOWN_ROUNDED, size=18, color=p["muted"])],
+                   spacing=4, tight=True),
+            bgcolor=p["surface_alt"], border=ft.Border.all(1, p["border"]), border_radius=999,
+            padding=ft.Padding(11, 7, 7, 7),
+        ),
+        **kw,
+    )
 
 
 def settings_panel(p: Dict[str, str], controls: list, title: str = "", size: float = 13) -> ft.Container:

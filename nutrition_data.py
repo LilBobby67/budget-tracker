@@ -57,7 +57,7 @@ EATING_OUT = (
     ("🥡", "Pad thai", "Pad thai", "Пад-тай", 850, 30, 100, 32),
     ("🍜", "Ramen", "Ramen", "Рамен", 600, 32, 70, 18),
     ("🍣", "Sushi, 8 pieces", "Sushi, 8 tk", "Суши, 8 шт.", 350, 12, 55, 8),
-    ("🥩🍟", "Steak with fries", "Praad friikartulitega", "Стейк с картофелем фри", 1000, 60, 70, 55),
+    ("🥩🍟", "Steak with fries", "Steik friikartulitega", "Стейк с картофелем фри", 1000, 60, 70, 55),
     ("🐟🍟", "Fish and chips", "Kala ja friikartulid", "Рыба с картофелем фри", 900, 35, 80, 47),
     ("🍰", "Cheesecake, 1 slice", "Toorjuustukook, 1 viil", "Чизкейк, 1 кусок", 500, 7, 40, 33),
 )
@@ -102,6 +102,7 @@ def default_data() -> Dict[str, Any]:
         "weight_hide_until": "",  # no calorie advice from the weigh-ins before this day
         "target_kg": 0.0,  # the weight the calorie target was chosen at
         "quick_per100": False,  # how quick add was last filled in
+        "quick_macros": False,  # the phone's quick add had the macro boxes open
         "water": {},
         "weights": {},
         "pinned": [],

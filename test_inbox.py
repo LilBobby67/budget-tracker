@@ -1,4 +1,5 @@
 """The bell: what has come due and is not dealt with yet."""
+import json
 from datetime import date, datetime, timedelta
 
 import flet as ft
@@ -174,3 +175,36 @@ def test_a_task_reminder_can_be_cleared_without_touching_the_task(tmp_path):
     assert not m.todo_tasks[0].get("done") and m.todo_tasks[0]["notify_date"] == yesterday  # left as it was
     m.snooze_todo(task["id"], yesterday, "10:00")  # its time moved: it reminds again
     assert ("task", "") in _kinds(m)
+
+
+def test_a_tapped_notification_leads_to_what_it_is_about(tmp_path):
+    m = _manager(tmp_path)
+    tomorrow = (date.today() + timedelta(days=1)).isoformat()
+    task = m.add_todo({"title": "Call", "notify_date": tomorrow, "notify_time": "09:00"})
+    (planned,) = [p for p in reminders.scheduled(m, _t, datetime.now()) if p.title == "Call"]
+    seen = []
+    actions = reminders.Actions(
+        done=lambda i: (seen.append(("done", i)), m.toggle_todo(i)), open=lambda i: seen.append(("open", i)),
+        changed=lambda: seen.append("changed"), open_food=lambda v: seen.append(("food", v)),
+        open_money=lambda tab: seen.append(("money", tab)), open_todo=lambda: seen.append("todo"),
+        moved=lambda: seen.append("moved"))
+
+    def tap(payload, action=""):
+        seen.clear()
+        reminders.respond(m, payload, action, actions)
+        return seen
+
+    assert tap(planned.payload) == [("open", task["id"])]
+    assert tap(planned.payload, "open") == [("open", task["id"])]
+    assert tap(planned.payload, "tomorrow") == ["todo", "changed", "moved"]
+    assert tap(planned.payload, "done") == ["todo", ("done", task["id"])] and m.todo_tasks[0]["done"]
+    assert tap(planned.payload, "done") == ["todo"] and m.todo_tasks[0]["done"]  # a second tap does not reopen it
+
+    other = dict(json.loads(planned.payload), who="someone")
+    assert tap(json.dumps(other)) == [] and tap("") == []
+    who = json.loads(planned.payload)["who"]
+    for about, expected in (({"kind": "food", "food": "dinner"}, ("food", "today")),
+                            ({"kind": "food", "food": "mood"}, ("food", "body")),
+                            ({"kind": "bill"}, ("money", 1)), ({"kind": "payday"}, ("money", 0)),
+                            ({"kind": "purchase"}, ("money", 3))):
+        assert tap(json.dumps(dict(about, who=who))) == [expected]
