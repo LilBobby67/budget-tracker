@@ -339,8 +339,8 @@ def canon_cooldown(val):
 TRANSLATIONS = {
     "en": {
         # App & Header
-        "app_title": "Daylo",
-        "brand_pill": "  💰 Daylo  ",
+        "app_title": "Quillo",
+        "brand_pill": "  💰 Quillo  ",
         "month_current_suffix": "(Current)",
         "btn_view_file": "📂 View File",
         "lbl_salary": "Net salary",
@@ -899,7 +899,7 @@ TRANSLATIONS = {
         "todo_subtasks": 'Subtasks',
         "todo_chip_photos": 'Photos',
         "todo_photo_add": 'Add photo',
-        "whatsnew_title": 'What\'s new in Daylo {version}',
+        "whatsnew_title": 'What\'s new in Quillo {version}',
         "whatsnew_ok": 'Got it',
         "todo_photo_camera": 'Camera',
         "todo_photo_gallery": 'Gallery',
@@ -1592,7 +1592,7 @@ TRANSLATIONS = {
         "rem_denied": "Notifications are blocked. Allow them in the phone's settings.",
         "rem_bill": "Bill due today",
         "rem_payday": "Payday",
-        "rem_payday_body": "Open Daylo to start the new period.",
+        "rem_payday_body": "Open Quillo to start the new period.",
         "rem_purchase": "Planned purchase",
         "rem_purchase_body": "Still to add this month: {cur}{amount} for {name}",
         "data_auto": "Automatic backups",
@@ -1739,7 +1739,7 @@ TRANSLATIONS = {
         "dlg_del_extra_inc_msg": "Remove +{cur}{amount} ({tag}) from this period's income?",
         "btn_add_extra_income_pill": "+ Income",
         # First-Start Onboarding & Initial Period
-        "onboard_title": "Welcome to Daylo",
+        "onboard_title": "Welcome to Quillo",
         "onboard_badge": "  👋 Welcome  ",
         "onboard_heading": "Quick First-Time Setup",
         "onboard_subtitle": "Enter what you have right now. Your first period runs from today until your next payday — after that, regular pay periods start automatically.",
@@ -1777,8 +1777,8 @@ TRANSLATIONS = {
     },
     "et": {
         # App & Header
-        "app_title": "Daylo",
-        "brand_pill": "  💰 Daylo  ",
+        "app_title": "Quillo",
+        "brand_pill": "  💰 Quillo  ",
         "month_current_suffix": "(Jooksev)",
         "btn_view_file": "📂 Ava fail",
         "lbl_salary": "Netopalk",
@@ -2337,7 +2337,7 @@ TRANSLATIONS = {
         "todo_subtasks": 'Alamülesanded',
         "todo_chip_photos": 'Fotod',
         "todo_photo_add": 'Lisa foto',
-        "whatsnew_title": 'Mis on Daylo {version} uut',
+        "whatsnew_title": 'Mis on Quillo {version} uut',
         "whatsnew_ok": 'Selge',
         "todo_photo_camera": 'Kaamera',
         "todo_photo_gallery": 'Galerii',
@@ -3030,7 +3030,7 @@ TRANSLATIONS = {
         "rem_denied": "Teated on blokeeritud. Luba need telefoni seadetes.",
         "rem_bill": "Arve tähtaeg on täna",
         "rem_payday": "Palgapäev",
-        "rem_payday_body": "Ava Daylo uue perioodi alustamiseks.",
+        "rem_payday_body": "Ava Quillo uue perioodi alustamiseks.",
         "rem_purchase": "Plaanitud ost",
         "rem_purchase_body": "Sel kuul veel lisada: {cur}{amount} – {name}",
         "data_auto": "Automaatsed varukoopiad",
@@ -3177,7 +3177,7 @@ TRANSLATIONS = {
         "dlg_del_extra_inc_msg": "Kas eemaldada +{cur}{amount} ({tag}) selle perioodi tulust?",
         "btn_add_extra_income_pill": "+ Tulu",
         # First-Start Onboarding & Initial Period
-        "onboard_title": "Tere tulemast rakendusse Daylo",
+        "onboard_title": "Tere tulemast rakendusse Quillo",
         "onboard_badge": "  👋 Tere tulemast  ",
         "onboard_heading": "Kiire esmane seadistus",
         "onboard_subtitle": "Sisesta, kui palju raha sul praegu on. Esimene periood kestab tänasest järgmise palgapäevani — sealt edasi algavad tavapärased palgaperioodid automaatselt.",
@@ -3215,8 +3215,8 @@ TRANSLATIONS = {
     },
     "ru": {
         # App & Header
-        "app_title": "Daylo",
-        "brand_pill": "  💰 Daylo  ",
+        "app_title": "Quillo",
+        "brand_pill": "  💰 Quillo  ",
         "month_current_suffix": "(Текущий)",
         "btn_view_file": "📂 Открыть файл",
         "lbl_salary": "Зарплата на руки",
@@ -3775,7 +3775,7 @@ TRANSLATIONS = {
         "todo_subtasks": 'Подзадачи',
         "todo_chip_photos": 'Фото',
         "todo_photo_add": 'Добавить фото',
-        "whatsnew_title": 'Что нового в Daylo {version}',
+        "whatsnew_title": 'Что нового в Quillo {version}',
         "whatsnew_ok": 'Понятно',
         "todo_photo_camera": 'Камера',
         "todo_photo_gallery": 'Галерея',
@@ -4468,7 +4468,7 @@ TRANSLATIONS = {
         "rem_denied": "Уведомления заблокированы. Разрешите их в настройках телефона.",
         "rem_bill": "Счёт к оплате сегодня",
         "rem_payday": "День зарплаты",
-        "rem_payday_body": "Откройте Daylo, чтобы начать новый период.",
+        "rem_payday_body": "Откройте Quillo, чтобы начать новый период.",
         "rem_purchase": "Запланированная покупка",
         "rem_purchase_body": "Ещё отложить в этом месяце: {cur}{amount} — {name}",
         "data_auto": "Автокопии",
@@ -4615,7 +4615,7 @@ TRANSLATIONS = {
         "dlg_del_extra_inc_msg": "Удалить +{cur}{amount} ({tag}) из дохода этого периода?",
         "btn_add_extra_income_pill": "+ Доход",
         # First-Start Onboarding & Initial Period
-        "onboard_title": "Добро пожаловать в Daylo",
+        "onboard_title": "Добро пожаловать в Quillo",
         "onboard_badge": "  👋 Добро пожаловать  ",
         "onboard_heading": "Быстрая настройка",
         "onboard_subtitle": "Укажите, сколько денег у вас есть сейчас. Первый период продлится с сегодняшнего дня до следующей зарплаты, после чего начнутся обычные расчётные периоды.",

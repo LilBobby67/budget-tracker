@@ -1,4 +1,4 @@
-"""Draws the "Daylo" wordmark pictures in assets/. Needs Pillow and numpy.
+"""Draws the "Quillo" wordmark pictures in assets/. Needs Pillow and numpy.
 
     python tools/make_wordmark.py            # writes into assets/
     python tools/make_wordmark.py some/dir   # writes somewhere else, to try a change
@@ -45,17 +45,19 @@ def arc(cx, cy, r, start, end, per_half):
 
 def letters():
     """Each letter: left edge, parts to add, parts to cut out, middle of its facets."""
-    d_out = [(0, 20), *arc(66, 115, 95, -90, 90, CURVE), (0, 210)]
-    d_in = [(44, 62), *arc(66, 115, 53, -90, 90, CURVE), (44, 168)]
-    a_out = arc(67, 145, 67, 0, 360, 2 * CURVE)
-    a_stem = [(88, 80), (132, 80), (132, 212), (88, 212)]
-    a_in = arc(67, 145, 25, 0, 360, 2 * CURVE)
-    y = [(0, 80), (47, 80), (72, 154), (97, 80), (144, 80), (70, 284), (23, 284), (49, 213)]
+    q_out = arc(95, 115, 95, -90, 270, 2 * CURVE)
+    q_in = arc(95, 115, 53, -90, 270, 2 * CURVE)
+    q_tail = [(137, 125), (216, 204), (181, 239), (102, 160)]  # rounded on its own, so it joins the ring cleanly
+    u_add = [(0, 80), (134, 80), (134, 145), *arc(67, 145, 67, 0, 180, CURVE), (0, 145)]
+    u_cut = [(44, 60), (90, 60), (90, 145), *arc(67, 145, 23, 0, 180, CURVE), (44, 145)]
+    i_stem = [(0, 80), (44, 80), (44, 212), (0, 212)]
+    i_dot = arc(22, 36, 25, 0, 360, CURVE)
     el = [(0, 40), (44, 20), (44, 212), (0, 212)]
     o_out = arc(67, 145, 67, -90, 270, 2 * CURVE)
     o_in = [(67, 107), (101, 166), (33, 166)]  # the triangle, after the logo
-    return [(18, [d_out], [d_in], (70, 115)), (192, [a_out, a_stem], [a_in], (67, 145)),
-            (330, [y], [], (72, 170)), (486, [el], [], (22, 115)), (543, [o_out], [o_in], (67, 145))]
+    return [(10, [q_out], [q_in], (95, 115)), (10, [q_tail], [q_in], (95, 115)),
+            (228, [u_add], [u_cut], (67, 145)), (380, [i_stem, i_dot], [], (22, 146)),
+            (442, [el], [], (22, 115)), (504, [el], [], (22, 115)), (566, [o_out], [o_in], (67, 145))]
 
 
 def draw(violet, teal, coral, strength):

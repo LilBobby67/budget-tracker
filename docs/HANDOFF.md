@@ -256,6 +256,14 @@ Commit to `main`, then push a `v*` tag. GitHub tests, builds, signs and publishe
 - Nothing else is needed: exchange rates use a public address without a key (`API.env` is no longer read).
 - Personal data (`budget_data.json`, `budget_config.json`, `monthly_data/`, `backups/`) is git-ignored too.
 
+## Renamed to Quillo (unreleased)
+
+The visible name is now **Quillo** (was Daylo): `translations.py` (app title, pill, onboarding, reminders, What's new),
+wordmark pictures (`tools/make_wordmark.py` draws Q-u-i-l-l-o, the triangle sits in the final o; calm copies via
+`tools/make_calm_logos.py`), product name in `release.yml`, `test-apk.yml`, `tools/build_windows_exe.ps1`, README, CLAUDE.md.
+Unchanged on purpose: package id, `BudgetTracker` file names, data folders, notification channel `daylo_reminders`
+(renaming a channel resets users' sound settings), the old Daylo name in earlier sections and `docs/redesign/`.
+
 ## v2.22.0: weekly spendable, task photos, view sheet, What's new popup
 
 - Weekly/daily spendable toggle in Settings (`spend_mode`, local-only); Monday weeks prorated by day count.
