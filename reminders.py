@@ -5,8 +5,10 @@ Android gets scheduled notifications. Both apps keep what has come due in the be
 open; the phone leaves that to the system notification. The PC app has no notification plugin, so for bills it
 shows what is due today or tomorrow when it starts.
 
-Each Android notification carries what it is about (its payload), so a tap opens that place. A task's also has the
-buttons Done, Tomorrow and Open; they bring the app forward, because its code cannot run in the background.
+Each Android notification carries what it is about (its payload), so a tap opens that place; it stays until it is
+swiped away. A task's also has the buttons Done and Tomorrow, which remove it and do not open the app. Python cannot
+run while the app is closed, so Android keeps such a press: the app gets it at once if it is still in memory, else
+the next time it is opened.
 """
 
 from __future__ import annotations
@@ -136,7 +138,8 @@ def scheduled(data_mgr: Any, t: Callable[..., str], now: datetime) -> List[Plann
         moment = task_moment(task)
         if moment is not None:
             when = datetime.combine(moment[0], moment[1] or default)
-            add(when, str(task.get("title", "")), task_body(data_mgr, task), "task", id=task.get("id"))
+            add(when, str(task.get("title", "")), task_body(data_mgr, task), "task", id=task.get("id"),
+                day=when.date().isoformat())
     if data_mgr.reminders_on:
         for r in upcoming(data_mgr, t, now.date()):
             add(datetime.combine(r.day, default), r.title, r.body, r.kind)
@@ -262,10 +265,14 @@ def inbox(data_mgr: Any, t: Callable[..., str], now: datetime) -> List[Item]:
     return sorted(found, key=lambda item: item.when, reverse=True)
 
 
-def snooze_tomorrow(data_mgr: Any, task: Dict[str, Any]) -> None:
-    """Remind about the task again tomorrow, at the time it had."""
+def snooze_tomorrow(data_mgr: Any, task: Dict[str, Any], shown: str = "") -> None:
+    """Remind about the task again tomorrow, at the time it had. ``shown`` is the day of the notification whose
+    button was pressed: the press may reach the app a day later, and "tomorrow" still counts from that day."""
     clock = str(task.get("notify_time") or "") or data_mgr.reminder_time
-    data_mgr.snooze_todo(task["id"], (date.today() + timedelta(days=1)).isoformat(), clock)
+    today = date.today()
+    after = parse_iso_date(shown)
+    day = after + timedelta(days=1) if after and after + timedelta(days=1) >= today else today + timedelta(days=1)
+    data_mgr.snooze_todo(task["id"], day.isoformat(), clock)
 
 
 class Actions(NamedTuple):
@@ -295,15 +302,13 @@ def respond(data_mgr: Any, payload: str, action: str, actions: Actions) -> None:
         actions.open_money(MONEY_TABS[kind])
     elif kind == "task":
         task = next((x for x in data_mgr.todo_tasks if x.get("id") == about.get("id")), None)
-        if action == "done":
-            actions.open_todo()
+        if action == "done":  # the app may be in the background: nothing on screen is moved
             # "done" flips a task, so a late tap on one already finished must not reopen it
             if task is not None and not task.get("done"):
                 actions.done(task["id"])
         elif action == "tomorrow":
-            actions.open_todo()
             if task is not None and not task.get("done"):
-                snooze_tomorrow(data_mgr, task)
+                snooze_tomorrow(data_mgr, task, str(about.get("day") or ""))
                 actions.changed()
                 actions.moved()
         elif task is not None:
@@ -464,14 +469,15 @@ def sync(page: ft.Page, data_mgr: Any, t: Callable[..., str]) -> None:
             mode = (fn.AndroidScheduleMode.EXACT_ALLOW_WHILE_IDLE if exact
                     else fn.AndroidScheduleMode.INEXACT_ALLOW_WHILE_IDLE)
             taken: Set[int] = set()
-            buttons = [fn.NotificationAction(id=name, title=t(key), foreground=True, cancel_notification=True)
-                       for name, key in (("done", "rem_done"), ("tomorrow", "rem_tomorrow"), ("open", "rem_open"))]
+            buttons = [fn.NotificationAction(id=name, title=t(key), foreground=False, cancel_notification=True)
+                       for name, key in (("done", "rem_done"), ("tomorrow", "rem_tomorrow"))]
             for when, title, body, payload in wanted:
                 number = notification_id(when, title, body, taken)
                 # Big text, so a long note can be read by pulling the notification open.
                 # The phone refuses that style without text, so a bare task goes without it.
                 options = fn.NotificationOptions(android=fn.AndroidOptions(
-                    channel=channel, style=fn.AndroidBigTextStyle(text=body) if body else None))
+                    channel=channel, style=fn.AndroidBigTextStyle(text=body) if body else None,
+                    auto_cancel=False))  # opening the app from it leaves it there
                 try:
                     await service.schedule(
                         number, when=when, title=title, body=body or None, payload=payload, options=options,

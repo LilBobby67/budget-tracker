@@ -90,6 +90,7 @@ from ui_kit import (
 )
 
 import app_lock
+import whats_new
 from budget_data_manager import (
     BudgetError,
     shrink_photo,
@@ -8604,6 +8605,7 @@ def main(page: ft.Page):
                              t("settings_on" if app_lock.is_on(data_mgr.base_dir) else "settings_off")),
                     open_row("backup", ft.Icons.BACKUP_OUTLINED),
                     open_row("updates", ft.Icons.SYSTEM_UPDATE_ROUNDED, t("upd_current", version=APP_VERSION)),
+                    row(ft.Icons.NEW_RELEASES_OUTLINED, t("whatsnew_row"), "", lambda e: whats_new.show_again(page, data_mgr, t, p)),
                 ]),
             ])
 
@@ -9165,6 +9167,17 @@ def main(page: ft.Page):
 
     def on_notification(payload: str, action: str) -> None:
         """A tap on a system notification, or on one of its buttons."""
+        if app_lock.locked(page) and action in ("done", "tomorrow"):
+            # asked for on the notification itself and shows nothing: done now, drawn after the PIN
+            if data_mgr.damaged or data_mgr.view_mode:
+                return
+            quiet = reminder_actions._replace(done=data_mgr.toggle_todo, moved=lambda: None,
+                                              changed=lambda: reminders.sync(page, data_mgr, t))
+            reminders.respond(data_mgr, payload, action, quiet)
+            reminders.sync(page, data_mgr, t)
+            then = getattr(page, "_budget_after_unlock", None)
+            page._budget_after_unlock = lambda: (refresh_all(), then() if then else None)
+            return
         if app_lock.locked(page):  # nothing opens over the lock: it waits for the PIN
             page._budget_after_unlock = lambda: on_notification(payload, action)
             return

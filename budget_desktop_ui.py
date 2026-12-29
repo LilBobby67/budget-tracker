@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import calendar
-from datetime import date, datetime, timedelta
+from datetime import date, timedelta
 import os
 import sys
 import threading
@@ -17,6 +17,9 @@ import threading
 import fx
 import past_edit_ui
 import time
+
+import app_lock
+import receipt_scan
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 import flet as ft
@@ -40,7 +43,13 @@ import sync_ui
 import users_ui
 from projects_ui import build_project_chips, build_project_list, build_project_view, project_tag
 from purchases_ui import build_purchases_card
+from photos_ui import build_photo_box, pick_images
+from receipt_ui import build_receipt_settings, receipt_scan_error
+from shared_projects import owed
+from shared_ui import build_join, build_shared
 from ui_kit import (
+    day_picker,
+    weeks_over_note,
     ink,
     keep_scroll,
     SubtaskEditor,
@@ -69,14 +78,13 @@ from ui_kit import (
     REMINDER_HUE,
     date_badge,
     TimeField,
-    picker_locale,
     CATEGORY_COLORS,
     build_scaled_text_theme,
     popup_themes,
     style_popups,
     heading,
     months_picker,
-    color_picker, FOLDER_RADIUS, logo_mark, section_header_look, emoji_choice, emoji_picker, folder_look, icon_color, nav_tab, readable, refine_palette, strip_emoji, tag, titled,
+    color_picker, FOLDER_RADIUS, logo_mark, section_header_look, emoji_choice, emoji_picker, folder_look, icon_color, readable, refine_palette, strip_emoji, tag, titled,
     toggle_mark, tr_plain, with_emoji,
 )
 from data_ui import attach, build_backup_section, build_exchange_section, convert_foreign
@@ -90,11 +98,15 @@ from storage import parse_amount
 from win32_titlebar import apply_win32_dwm_titlebar, find_flet_windows_hwnd
 
 from budget_data_manager import (
+    BudgetError,
+    clean_photos,
+    shrink_photo,
     entry_amount,
     BudgetDataManager,
     CATEGORIES,
     clean_notify,
     COLOR_THEMES,
+    DEFAULT_SIDEBAR_CARD_ORDER,
     CALM_THEMES,
     COLOR_THEME_ORDER,
     CURRENCIES,
@@ -177,12 +189,14 @@ KPI_ACCENT_COLORS: Dict[str, str] = {
     "resisted": "#8B5CF6",
 }
 
-SIDEBAR_WIDTH = 215  # at 100% UI scale
 TX_PAGE_SIZE = 40
 IDX_TODO = 5  # To-Do list tab
 IDX_CAL = 6  # To-Do calendar tab
 IDX_FOOD, IDX_FOOD_LIB, IDX_FOOD_PROG, IDX_FOOD_BODY = 7, 8, 9, 10  # Food: today, foods, eating statistics, body
-FOOD_VIEWS = {IDX_FOOD: "today", IDX_FOOD_LIB: "library", IDX_FOOD_PROG: "progress", IDX_FOOD_BODY: "body"}
+IDX_HOME = 11  # Today: money, tasks and food of the day side by side
+FOOD_VIEWS = {IDX_FOOD: "meals", IDX_FOOD_LIB: "library", IDX_FOOD_PROG: "progress", IDX_FOOD_BODY: "health"}
+# Screens that share a page with another one: asking for them opens that page.
+MERGED = {1: 0, 2: 3, IDX_CAL: IDX_TODO, IDX_FOOD_LIB: IDX_FOOD, IDX_FOOD_PROG: IDX_FOOD_BODY}
 # Canvas charts: sample resize events sparsely and redraw only once the window stops moving.
 CANVAS_RESIZE_INTERVAL_MS = 200
 CANVAS_RESIZE_SETTLE_SEC = 0.25
@@ -259,7 +273,11 @@ def main(page: ft.Page):
     # Core UI State
     state: Dict[str, Any] = {
         "section_tab": {"finance": 0, "todo": IDX_TODO, "food": IDX_FOOD},
-        "active_tab": 0,  # 0=Transactions, 1=Recurring, 2=Impulse, 3=Savings, 4=Analytics
+        "active_tab": IDX_HOME,  # 0=Money, 3=Savings & wishlist, 4=Analytics, IDX_TODO=Planner, IDX_HOME=Today
+        "tx_panel": "overview",  # the right side of Money: "overview", "form" (a purchase) or "bill"
+        "xi_open": False,  # the extra income form over the list: opened when wanted
+        "money_view": "ledger",  # or "bills": the list of recurring bills in place of the transactions
+        "planner_day": False,  # the Planner's left column shows the chosen day, not the whole list
         "tx_left_width": 344.0,
         # Transactions filters & pagination
         "search_query": "",
@@ -490,8 +508,9 @@ def main(page: ft.Page):
 
     # --- Inline Auto-Fading Toast Pill (in Top Header Bar) ---
     toast_text = ft.Text("", size=11, weight=ft.FontWeight.W_600)
+    toast_undo = ft.TextButton(content=ft.Text("", size=11, weight=ft.FontWeight.BOLD), visible=False)
     toast_pill = ft.Container(
-        content=toast_text,
+        content=ft.Row([toast_text, toast_undo], spacing=10, tight=True),
         border_radius=10,
         padding=ft.Padding.symmetric(horizontal=11, vertical=4),
         opacity=0.0,
@@ -499,7 +518,7 @@ def main(page: ft.Page):
         animate_opacity=220,
     )
 
-    def show_toast(message: str, kind: str = "ok", duration_sec: float = 3.0):
+    def show_toast(message: str, kind: str = "ok", duration_sec: float = 3.0, on_undo: Optional[Callable[[], None]] = None):
         p = pal()
         if kind == "warn":
             bg, fg = p["toast_warn_bg"], p["toast_warn_fg"]
@@ -514,6 +533,17 @@ def main(page: ft.Page):
         toast_text.size = fsc(11)
         toast_text.color = fg
         toast_pill.bgcolor = bg
+        toast_undo.visible = on_undo is not None
+        if on_undo is not None:
+            duration_sec = 8.0
+
+            def take_back(_e=None) -> None:
+                toast_pill.visible = False
+                on_undo()
+                page.update()
+
+            toast_undo.content = ft.Text(t("btn_undo"), size=fsc(11), weight=ft.FontWeight.BOLD, color=fg)
+            toast_undo.on_click = take_back
         toast_pill.visible = True
         toast_pill.opacity = 1.0
         try:
@@ -546,6 +576,37 @@ def main(page: ft.Page):
             page.run_task(_fade_later)
         except Exception:
             pass
+
+    def delete_with_undo(do: Callable[[], Any], message: str, refresh: Callable[[], None], kind: str = "info",
+                         photos: Optional[List[str]] = None) -> Any:
+        """Delete, say so, and offer to take it back. Returns what ``do`` returned."""
+        kept: Dict[str, bytes] = {}
+        for name in photos or []:  # their files go with the task, so hold on to them
+            try:
+                with open(data_mgr.photo_path(name), "rb") as f:
+                    kept[name] = f.read()
+            except OSError:
+                pass
+        before = data_mgr.undo_point()
+        result = do()
+        if not result:
+            return result
+        after = data_mgr.undo_point()
+
+        def undo() -> None:
+            try:
+                if not data_mgr.undo(before, after):
+                    return
+            except BudgetError:
+                return  # already told
+            for name, raw in kept.items():
+                with open(data_mgr.photo_path(name), "wb") as f:
+                    f.write(raw)
+            refresh()
+
+        refresh()
+        show_toast(message, kind=kind, on_undo=undo)
+        return result
 
     def show_alert(title: str, message: str):
         p = pal()
@@ -636,11 +697,9 @@ def main(page: ft.Page):
         return width < 1450 * data_mgr.ui_scale
 
 
-    LIST_MAX_W = 760
-
     def wide_screen() -> bool:
         width = page.width if isinstance(page.width, (int, float)) and page.width > 0 else 1536
-        return width >= 2000 * data_mgr.ui_scale
+        return width >= 1500 * data_mgr.ui_scale  # room for category and project columns
 
     def side_panel_fits() -> bool:
         width = page.width if isinstance(page.width, (int, float)) and page.width > 0 else 1536
@@ -935,34 +994,11 @@ def main(page: ft.Page):
             def open_picker(self, _e=None):
                 if disabled:
                     return
-                cur_dt = parse_iso_date(self._value) or date.today()
-                today_dt = date.today()
-
-                def on_picked(ev):
-                    raw = getattr(ev.control, "value", None)
-                    picked = None
-                    if isinstance(raw, datetime):
-                        picked = raw.astimezone().date() if raw.tzinfo is not None else raw.date()
-                    elif isinstance(raw, date):
-                        picked = raw
-                    elif isinstance(raw, str) and len(raw.strip()) >= 10:
-                        picked = parse_iso_date(raw.strip()[:10])
-                    if picked is not None:
-                        self.set_date(picked.isoformat(), update_ui=True, fire_cb=True)
-
-                picker = ft.DatePicker(
-                    value=datetime(cur_dt.year, cur_dt.month, cur_dt.day, 12, 0),
-                    first_date=datetime(2000, 1, 1),
-                    last_date=datetime(2055, 12, 31),
-                    current_date=datetime(today_dt.year, today_dt.month, today_dt.day, 12, 0),
-                    locale=picker_locale(lang),
-                    entry_mode=ft.DatePickerEntryMode.CALENDAR,
-                    help_text=label or t("cal_pick_date"),
-                    cancel_text=t("cal_cancel"),
-                    confirm_text=t("cal_confirm"),
-                    on_change=on_picked,
-                )
-                page.show_dialog(picker)
+                lg = data_mgr.language
+                page.show_dialog(day_picker(
+                    page, parse_iso_date(self._value) or date.today(), label or t("cal_pick_date"), FULL_MONTHS.get(lg, FULL_MONTHS["en"]),
+                    SHORT_WEEKDAYS.get(lg, SHORT_WEEKDAYS["en"]), pal(), t("cal_today"), t("cal_cancel"),
+                    lambda picked: self.set_date(picked.isoformat(), update_ui=True, fire_cb=True)))
 
         handle = _DateHandle(value)
         box.on_click = handle.open_picker
@@ -1003,18 +1039,13 @@ def main(page: ft.Page):
     top_bar_slot = ft.Container()
     section_switch_slot = ft.Container()  # Finance | To-Do, inside the top bar
     view_banner_slot = ft.Container(visible=False)
-    sidebar_content_col = ft.ListView(spacing=8, expand=True)
-    sidebar_container = ft.Container(
-        content=sidebar_content_col,
-        width=SIDEBAR_WIDTH,
-        padding=ft.Padding(12, 8, 6, 12),
-    )
-    tab_bar_slot = ft.Container()
+    sidebar_content_col = ft.Column(spacing=0, tight=True)
+    sidebar_container = ft.Container(content=sidebar_content_col, padding=ft.Padding(12, 4, 12, 2))
     tab_slots: List[ft.Container] = [
-        ft.Container(visible=(i == 0), padding=ft.Padding(6, 6, 12, 12))
-        for i in range(IDX_FOOD_BODY + 1)
+        ft.Container(visible=(i == IDX_HOME), padding=ft.Padding(12, 6, 12, 12))
+        for i in range(IDX_HOME + 1)
     ]
-    tab_versions: List[int] = [-1] * (IDX_FOOD_BODY + 1)
+    tab_versions: List[int] = [-1] * (IDX_HOME + 1)
     tab_stack = ft.Stack(controls=tab_slots, expand=True, fit=ft.StackFit.EXPAND)
 
     # --- Actions: Scale, Save, Period Switch, View File, Export CSV, Early Payday ---
@@ -1222,16 +1253,6 @@ def main(page: ft.Page):
             state["editing_extra_inc_id"] = None
             render_all()
 
-        logo = ft.Row(
-            [
-                logo_mark(sc(CONTROL_H)),
-                wordmark(p, sc(CONTROL_H) * 0.8),
-            ],
-            spacing=8,
-            tight=True,
-            vertical_alignment=ft.CrossAxisAlignment.CENTER,
-        )
-        render_section_switch()
         money = current_section() == "finance"  # the period and Payday mean nothing to the to-do list
 
         def header_box(content: ft.Control, **kwargs) -> ft.Container:
@@ -1310,35 +1331,38 @@ def main(page: ft.Page):
         users_btn = users_ui.bar_button(page, p, t, color=p["muted"], size=ic_sc(17), font=fsc(12.5))
         bell_btn = inbox_ui.bell(page, data_mgr, t, p, reminder_actions, color=p["muted"], size=ic_sc(20))
 
+        new_btn = header_box(
+            ft.Text(f"+ {t('form_add_entry')}", size=fsc(12), weight=ft.FontWeight.BOLD, color=contrast_text_for_bg(p["primary"])),
+            bgcolor=p["primary"], ink=True, tooltip="Ctrl+N",
+            opacity=0.5 if data_mgr.entries_locked else 1.0,
+            on_click=None if data_mgr.entries_locked else open_new_entry,
+        )
         return ft.Container(
-            bgcolor=p["surface"],
-            border=ft.Border.only(bottom=ft.BorderSide(1, p["border"])),
-            height=sc(52),
-            padding=ft.Padding.symmetric(horizontal=12),
+            height=sc(64),
+            padding=ft.Padding(18, 8, 12, 0),
             content=ft.Row(
                 [
                     ft.Row(
-                        [logo, section_switch_slot, *([period_dd, salary_today_btn] if money else []), toast_pill],
-                        spacing=8,
-                        vertical_alignment=ft.CrossAxisAlignment.CENTER,
-                        expand=True,
+                        [ft.Text(screen_name(state["active_tab"]), size=fsc(21), weight=ft.FontWeight.BOLD, color=p["text"],
+                                 max_lines=1, overflow=ft.TextOverflow.ELLIPSIS), toast_pill],
+                        spacing=14, expand=True, vertical_alignment=ft.CrossAxisAlignment.CENTER,
                     ),
                     ft.Row(
                         [
+                            *([period_dd, salary_today_btn] if money else []),
+                            *([new_btn] if state["active_tab"] in (0, IDX_HOME) else []),
                             bell_btn,
                             *([sync_btn] if sync_btn else []),
                             *([users_btn] if users_btn else []),
                             ghost(ft.Icons.FOLDER_OPEN_OUTLINED, t("btn_view_file"), on_view_file_click),
                             ghost(ft.Icons.FILE_DOWNLOAD_OUTLINED, t("btn_export_csv"), on_export_csv_click),
                             ghost(ft.Icons.SAVE_OUTLINED, t("tip_save_now"), do_manual_save, data_mgr.view_mode),
-                            ghost(ft.Icons.SETTINGS_OUTLINED, t("tip_settings"), lambda _e: open_settings_dialog()),
                         ],
-                        spacing=2,
+                        spacing=6,
                         vertical_alignment=ft.CrossAxisAlignment.CENTER,
                         tight=True,
                     ),
                 ],
-                alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
                 vertical_alignment=ft.CrossAxisAlignment.CENTER,
             ),
         )
@@ -1412,8 +1436,14 @@ def main(page: ft.Page):
             except Exception:
                 pass
 
-    def move_kpi_card(card_key: str, delta: int):
+    def card_order() -> List[str]:
         order = list(data_mgr.sidebar_card_order)
+        if order == list(DEFAULT_SIDEBAR_CARD_ORDER):  # never rearranged: lead with what matters day to day
+            order = ["balance", "daily", "spent", "want", "salary", "savings", "burn", "resisted"]
+        return order
+
+    def move_kpi_card(card_key: str, delta: int):
+        order = card_order()
         if card_key not in order:
             return
         idx = order.index(card_key)
@@ -1448,8 +1478,6 @@ def main(page: ft.Page):
                 on_click=(lambda _e, k=card_key: move_kpi_card(k, delta)) if enabled else None,
             )
 
-        up_btn = _arrow(ft.Icons.KEYBOARD_ARROW_UP_ROUNDED, t("tip_move_card_up"), -1, idx > 0)
-        down_btn = _arrow(ft.Icons.KEYBOARD_ARROW_DOWN_ROUNDED, t("tip_move_card_down"), 1, idx < total_cards - 1)
         kpi_icons = {
             "salary": ft.Icons.PAYMENTS_OUTLINED,
             "spent": ft.Icons.RECEIPT_LONG_OUTLINED,
@@ -1460,28 +1488,48 @@ def main(page: ft.Page):
             "want": ft.Icons.SHOPPING_BAG_OUTLINED,
             "resisted": ft.Icons.SHIELD_OUTLINED,
         }
+        everything = bool(state.get("all_stats"))
 
         hdr_items: List[ft.Control] = [
-            ft.Icon(kpi_icons.get(card_key, ft.Icons.CIRCLE_OUTLINED), size=ic_sc(15), color=icon_color(kpi_icons.get(card_key), p["muted"])),
-            ft.Text(title.upper(), size=fsc(10), weight=ft.FontWeight.W_600, color=p["muted"], expand=True),
+            ft.Icon(kpi_icons.get(card_key, ft.Icons.CIRCLE_OUTLINED), size=ic_sc(13), color=icon_color(kpi_icons.get(card_key), p["muted"])),
+            ft.Text(title.upper(), size=fsc(9.5), weight=ft.FontWeight.W_600, color=p["muted"], expand=True,
+                    max_lines=1, overflow=ft.TextOverflow.ELLIPSIS),
         ]
         if badge_right is not None:
             hdr_items.append(badge_right)
-        hdr_items.append(ft.Row([up_btn, down_btn], spacing=0, tight=True))
+
+        texts_in = [c for c in body_controls if isinstance(c, ft.Text) and c.value]
+        bars = [c for c in body_controls if isinstance(c, ft.ProgressBar)]
+        for bar in bars:
+            bar.bar_height = 3
+        if texts_in and texts_in[0].size == fsc(21):
+            texts_in[0].size = fsc(16)  # the figure itself
+
+        if everything:  # every figure with all its lines; the order is changed here
+            hdr_items.append(ft.Row([
+                _arrow(ft.Icons.KEYBOARD_ARROW_LEFT_ROUNDED, t("tip_move_card_up"), -1, idx > 0),
+                _arrow(ft.Icons.KEYBOARD_ARROW_RIGHT_ROUNDED, t("tip_move_card_down"), 1, idx < total_cards - 1),
+            ], spacing=0, tight=True))
+            body: List[ft.Control] = [*texts_in, *bars]
+            hint = None
+        else:  # one line under the name: the figure and the most pressing note; the rest on hover
+            line = texts_in[:2]
+            for i, text in enumerate(line):
+                text.max_lines, text.overflow = 1, ft.TextOverflow.ELLIPSIS
+                if i:
+                    text.expand = True
+            body = [ft.Row(line, spacing=8, vertical_alignment=ft.CrossAxisAlignment.END), *bars]
+            hint = "\n".join(str(c.value) for c in texts_in[1:]) or None
 
         return ft.Container(
-            bgcolor=p["surface"],
-            border=ft.Border.all(1, p["border"]),
-            border_radius=8,
-            padding=ft.Padding(sc(10), sc(8), sc(6), sc(10)),
+            padding=ft.Padding(sc(10), sc(5), sc(8), sc(6)),
+            border_radius=6,
             ink=on_card_click is not None,
             on_click=on_card_click,
+            tooltip=hint,
             content=ft.Column(
-                [
-                    ft.Row(hdr_items, spacing=5, vertical_alignment=ft.CrossAxisAlignment.CENTER),
-                    ft.Column(body_controls, spacing=3, tight=True),
-                ],
-                spacing=4,
+                [ft.Row(hdr_items, spacing=5, vertical_alignment=ft.CrossAxisAlignment.CENTER), *body],
+                spacing=2,
                 tight=True,
             ),
         )
@@ -1494,7 +1542,7 @@ def main(page: ft.Page):
         daily = s["daily_stats"]
         controls: List[ft.Control] = []
 
-        order = list(data_mgr.sidebar_card_order)
+        order = card_order()
         total_cards = len(order)
 
         for idx, k in enumerate(order):
@@ -1621,6 +1669,25 @@ def main(page: ft.Page):
                         d_extra = [ft.Text(view["note"], size=fsc(10.5), weight=ft.FontWeight.W_600, color=p["danger_text"])] if view["note"] else []
                         d_extra.append(ft.Text(view["small"], size=fsc(10.5), weight=ft.FontWeight.W_600, color=p["text"]))
                 tally = days_over_note(daily, t)
+                week = daily.get("week") if not data_mgr.view_mode and s["effective_income"] > 0 else None
+                if week is not None:
+                    line = dict(size=fsc(10.5), weight=ft.FontWeight.W_600)
+                    if data_mgr.spend_mode == "weekly":  # the week leads, today follows
+                        left, share = week["left"], daily.get("daily_start")
+                        d_title, d_val = t("kpi_week_title"), fmt_money(max(0.0, left))
+                        d_col = p["danger"] if left < 0 else p["text"]
+                        small = (t("kpi_daily_of", cur=cur, left=f"{max(0.0, share - daily['spent_today']):,.2f}", of=f"{share:,.2f}")
+                                 if share else t("kpi_daily_small", cur=cur, daily=f"{daily['daily_budget']:,.2f}"))
+                        d_extra = [ft.Text(t("kpi_week_over", cur=cur, over=f"{-left:,.2f}"), color=p["danger_text"], **line)] if left < 0 else []
+                        d_extra.append(ft.Text(small, color=p["text"], **line))
+                        d_sub = ""
+                        tally = weeks_over_note(daily, t)
+                    else:
+                        d_extra.append(ft.Text(t("kpi_week_of", cur=cur, left=f"{max(0.0, week['left']):,.2f}",
+                                                 of=f"{week['budget']:,.2f}"), color=p["text"], **line))
+                share = daily.get("daily_start") if not data_mgr.view_mode and s["effective_income"] > 0 else 0
+                d_bar = [ft.ProgressBar(value=min(1.0, daily["spent_today"] / share), color=p["danger"] if daily["spent_today"] > share else p["primary"],
+                                        bgcolor=p["progress_track"], border_radius=2)] if share else []
                 d_tally = [ft.Text(tally[0], size=fsc(10.5), weight=ft.FontWeight.W_600,
                                    color=p["success_text"] if tally[1] else ink(OVER_DAYS_HUE))] if tally else []
                 controls.append(
@@ -1635,6 +1702,7 @@ def main(page: ft.Page):
                             *d_extra,
                             ft.Text(d_sub, size=fsc(10.5), color=p["danger_text"] if d_col == p["danger"] and not d_extra else p["muted"]),
                             *d_tally,
+                            *d_bar,
                         ],
                     )
                 )
@@ -1691,6 +1759,8 @@ def main(page: ft.Page):
                         [
                             ft.Text(fmt_money(w_spent), size=fsc(21), weight=ft.FontWeight.W_600, color=w_col),
                             ft.Text(w_sub, size=fsc(10.5), color=p["danger_text"] if w_col == p["danger"] else p["muted"]),
+                            *([ft.ProgressBar(value=min(1.0, w_spent / cap), color=p["danger"] if w_spent > cap else p["primary"],
+                                              bgcolor=p["progress_track"], border_radius=2)] if cap > 0 else []),
                         ],
                         on_card_click=lambda _e: switch_tab(2),
                     )
@@ -1712,148 +1782,174 @@ def main(page: ft.Page):
                     )
                 )
 
-        sidebar_content_col.controls = controls
+        everything = bool(state.get("all_stats"))
+        shown = controls if everything else controls[:4]
 
-    # --- Sections (Finance | To-Do) and each section's tab strip ---
+        def segment(i: int, content: ft.Control) -> ft.Container:
+            return ft.Container(content=content, expand=True,
+                                border=ft.Border.only(left=ft.BorderSide(1, p["border"])) if i % 4 else None)
+
+        rows = [
+            ft.Row([segment(i, card) for i, card in enumerate(shown[start:start + 4])], spacing=4,
+                   intrinsic_height=True, vertical_alignment=ft.CrossAxisAlignment.STRETCH)
+            for start in range(0, len(shown), 4)
+        ]
+
+        def toggle_all(_e) -> None:
+            state["all_stats"] = not everything
+            render_sidebar()
+            _push_sidebar()
+
+        more = ft.IconButton(
+            icon=ft.Icons.EXPAND_LESS_ROUNDED if everything else ft.Icons.EXPAND_MORE_ROUNDED,
+            icon_size=ic_sc(18), icon_color=p["muted"], tooltip=t("stats_fewer" if everything else "stats_all"),
+            on_click=toggle_all,
+        )
+        sidebar_content_col.controls = [ft.Container(
+            bgcolor=p["surface"], border=ft.Border.all(1, p["border"]), border_radius=8, padding=ft.Padding(2, 2, 2, 2),
+            content=ft.Row([ft.Column(rows, spacing=6, tight=True, expand=True), more],
+                           spacing=2, vertical_alignment=ft.CrossAxisAlignment.CENTER))]
+
+    # --- The left menu: every screen one click away ---
 
     def current_section() -> str:
         if state["active_tab"] in FOOD_VIEWS:
             return "food"
-        return "todo" if state["active_tab"] in (IDX_TODO, IDX_CAL) else "finance"
+        return "todo" if state["active_tab"] == IDX_TODO else "finance"
 
-    def switch_section(key: str):
-        if key != current_section():
-            switch_tab(state["section_tab"][key])  # back to the tab last used there
+    def kpi_visible() -> bool:
+        """The money boxes belong to Today, Money and Analytics (Savings has boxes of its own)."""
+        return state["active_tab"] in (IDX_HOME, 0, 4)
+
+    def screens() -> List[Tuple[str, List[Tuple[int, str, str]]]]:
+        groups = [
+            ("", [(IDX_HOME, ft.Icons.TODAY_ROUNDED, t("nav_today"))]),
+            (t("todo_sec_finance"), [
+                (0, ft.Icons.RECEIPT_LONG_OUTLINED, t("nav_money")),
+                (3, ft.Icons.SAVINGS_OUTLINED, t("nav_savings")),
+                (4, ft.Icons.INSERT_CHART_OUTLINED_ROUNDED, t("tab_analytics")),
+            ]),
+            (t("todo_sec_todo"), [(IDX_TODO, ft.Icons.CHECKLIST_ROUNDED, t("nav_planner"))]),
+        ]
+        if food.enabled:
+            groups.append((t("food_section"), [
+                (IDX_FOOD, ft.Icons.RESTAURANT_ROUNDED, t("nav_meals")),
+                (IDX_FOOD_BODY, ft.Icons.MONITOR_WEIGHT_OUTLINED, t("nav_body")),
+            ]))
+        return groups
+
+    def screen_name(idx: int) -> str:
+        return next((label for _g, items in screens() for i, _icon, label in items if i == idx), "")
+
+    def nav_row(icon: str, label: str, active: bool, on_click, badge: str = "", warn: bool = False) -> ft.Control:
+        p = pal()
+        parts: List[ft.Control] = [
+            ft.Icon(icon, size=ic_sc(17), color=p["primary_text"] if active else p["muted"]),
+            ft.Text(label, size=fsc(12.5), color=p["text"] if active else p["muted"], expand=True, max_lines=2,
+                    weight=ft.FontWeight.BOLD if active else ft.FontWeight.W_500),
+        ]
+        if badge:
+            parts.append(ft.Container(
+                content=ft.Text(badge, size=fsc(10.5), weight=ft.FontWeight.BOLD,
+                                color=contrast_text_for_bg(p["warning"]) if warn else p["muted"]),
+                bgcolor=p["warning"] if warn else None, border_radius=9, padding=ft.Padding.symmetric(horizontal=6)))
+        return ft.Container(
+            content=ft.Row(parts, spacing=10, vertical_alignment=ft.CrossAxisAlignment.CENTER),
+            bgcolor=with_alpha(p["primary"], 0.18) if active else None,
+            border_radius=8, padding=ft.Padding(10, 7, 8, 7), ink=True, on_click=on_click,
+        )
 
     def render_section_switch():
+        """The whole menu: the current screen is marked and the counts are fresh."""
         p = pal()
         open_cnt = sum(1 for x in data_mgr.todo_tasks if not x.get("done"))
-
-        def pill(key: str, icon: str, label: str) -> ft.Control:
-            active = current_section() == key
-            fg = contrast_text_for_bg(p["primary"]) if active else p["muted"]
-            return ft.Container(
-                bgcolor=p["primary"] if active else None,
-                border_radius=6,
-                padding=ft.Padding.symmetric(horizontal=14),
-                alignment=ft.Alignment.CENTER,
-                ink=True,
-                on_click=lambda _e, k=key: switch_section(k),
-                content=ft.Row(
-                    [
-                        ft.Icon(icon, size=ic_sc(15), color=fg),
-                        ft.Text(label, size=fsc(12.5), weight=ft.FontWeight.BOLD if active else ft.FontWeight.W_500, color=fg),
-                    ],
-                    spacing=6,
-                    tight=True,
-                    vertical_alignment=ft.CrossAxisAlignment.CENTER,
-                ),
-            )
-
-        todo_label = t("todo_sec_todo") + (f" ({open_cnt})" if open_cnt else "")
+        counts = {IDX_TODO: str(open_cnt) if open_cnt else ""}
+        items: List[ft.Control] = []
+        for group, entries in screens():
+            if group:
+                items.append(ft.Container(
+                    content=ft.Text(group.upper(), size=fsc(10), weight=ft.FontWeight.W_600, color=p["muted"]),
+                    padding=ft.Padding(10, 10, 0, 2)))
+            items += [nav_row(icon, label, state["active_tab"] == idx, lambda _e, i=idx: switch_tab(i), counts.get(idx, ""))
+                      for idx, icon, label in entries]
+        waiting = str(sum(owed(data_mgr).values()) or "")
         section_switch_slot.content = ft.Container(
-            height=sc(CONTROL_H),
+            width=round(216 * (0.4 + 0.6 * data_mgr.ui_scale)),
             bgcolor=p["surface_alt"],
-            border=ft.Border.all(1, p["border"]),
-            border_radius=8,
-            padding=2,
-            content=ft.Row(
+            border=ft.Border.only(right=ft.BorderSide(1, p["border"])),
+            padding=ft.Padding(10, 12, 10, 10),
+            content=ft.Column(
                 [
-                    pill("finance", ft.Icons.ACCOUNT_BALANCE_WALLET_OUTLINED, t("todo_sec_finance")),
-                    pill("todo", ft.Icons.CHECKLIST_ROUNDED, todo_label),
-                    *([pill("food", ft.Icons.RESTAURANT_ROUNDED, t("food_section"))] if food.enabled else []),
+                    ft.Container(
+                        content=ft.Row([logo_mark(sc(32)), wordmark(p, sc(32) * 0.8)], spacing=8, tight=True,
+                                       vertical_alignment=ft.CrossAxisAlignment.CENTER),
+                        padding=ft.Padding(4, 0, 0, 0)),
+                    ft.Column(items, spacing=2, scroll=ft.ScrollMode.AUTO, expand=True,
+                              horizontal_alignment=ft.CrossAxisAlignment.STRETCH),
+                    ft.Divider(height=1, color=p["border"]),
+                    nav_row(ft.Icons.FOLDER_SPECIAL_OUTLINED, t("proj_btn"), False,
+                            lambda _e: open_project_list_dialog(), waiting, warn=True),
+                    nav_row(ft.Icons.SETTINGS_OUTLINED, t("tip_settings"), False, lambda _e: open_settings_dialog()),
                 ],
-                spacing=2,
-                tight=True,
-                vertical_alignment=ft.CrossAxisAlignment.STRETCH,
+                spacing=4,
+                horizontal_alignment=ft.CrossAxisAlignment.STRETCH,
             ),
         )
 
     def switch_tab(idx: int):
+        idx = MERGED.get(idx, idx)
         old_idx = state["active_tab"]
         if idx == old_idx:
             return
-        old_section = current_section()
         if food.week:  # leaving the Progress tab: its chart opens on the current week next time
             food.week = 0
             tab_versions[old_idx] = -1
         state["active_tab"] = idx
-        section = current_section()
-        state["section_tab"][section] = idx
+        state["section_tab"][current_section()] = idx
         save_place(data_mgr.base_dir, {"tab": idx, "section_tab": state["section_tab"]})
         tab_slots[old_idx].visible = False
         tab_slots[idx].visible = True
         if tab_slots[idx].content is None or tab_versions[idx] != state["data_version"]:
             tab_slots[idx].content = build_tab_by_index(idx)
             tab_versions[idx] = state["data_version"]
-        render_tab_bar()
-        if section != old_section:
-            sidebar_container.visible = section == "finance"
-            top_bar_slot.content = build_top_bar()
-            page.update()
+        render_section_switch()
+        sidebar_container.visible = kpi_visible()
+        top_bar_slot.content = build_top_bar()
+        page.update()
+
+    def switch_section(key: str) -> None:
+        if key != current_section():
+            switch_tab(state["section_tab"][key])  # back to the screen last used there
+
+    def open_new_entry(_e=None) -> None:
+        if data_mgr.entries_locked:
             return
-        try:
-            tab_bar_slot.update()
-            tab_slots[old_idx].update()
-            tab_slots[idx].update()
-        except Exception:
-            page.update()
+        reset_tx_form()
+        reset_rec_form()
+        state["tx_panel"], state["money_view"] = "form", "ledger"
+        if state["active_tab"] != 0:
+            tab_versions[0] = -1
+            switch_tab(0)
+        else:
+            render_active_tab(push=True)
 
-    def render_tab_bar():
-        p = pal()
-        tabs_meta = [
-            (0, t("tab_trans")),
-            (1, t("tab_recurring")),
-            (2, t("tab_impulse")),
-            (3, t("tab_savings")),
-            (4, t("tab_analytics")),
-        ] if current_section() == "finance" else [
-            (IDX_TODO, t("todo_list_tab")),
-            (IDX_CAL, t("todo_cal_tab")),
-        ] if current_section() == "todo" else [
-            (IDX_FOOD, t("food_tab_today")),
-            (IDX_FOOD_LIB, t("food_tab_library")),
-            (IDX_FOOD_PROG, t("food_tab_progress")),
-            (IDX_FOOD_BODY, t("food_tab_body")),
-        ]
-        tab_icons = {
-            0: ft.Icons.RECEIPT_LONG_OUTLINED,
-            1: ft.Icons.AUTORENEW_ROUNDED,
-            2: ft.Icons.SHIELD_OUTLINED,
-            3: ft.Icons.SAVINGS_OUTLINED,
-            4: ft.Icons.INSERT_CHART_OUTLINED_ROUNDED,
-            IDX_TODO: ft.Icons.CHECK_CIRCLE_OUTLINE_ROUNDED,
-            IDX_CAL: ft.Icons.CALENDAR_MONTH_OUTLINED,
-            IDX_FOOD: ft.Icons.TODAY_ROUNDED,
-            IDX_FOOD_LIB: ft.Icons.MENU_BOOK_OUTLINED,
-            IDX_FOOD_PROG: ft.Icons.TRENDING_UP_ROUNDED,
-            IDX_FOOD_BODY: ft.Icons.MONITOR_WEIGHT_OUTLINED,
-        }
-        btns: List[ft.Control] = [
-            nav_tab(lbl, tab_icons[idx], state["active_tab"] == idx, p, fsc(12.5), ic_sc(15), lambda _e, i=idx: switch_tab(i))
-            for idx, lbl in tabs_meta
-        ]
-        tab_row = ft.Row(btns, spacing=4, scroll=ft.ScrollMode.AUTO)
+    def close_entry_panel() -> None:
+        reset_tx_form()
+        reset_rec_form()
+        state["tx_panel"] = "overview"
+        render_active_tab(push=True)
 
-        async def _tab_wheel(e):
-            # Mouse wheel scrolls the tab strip sideways when the window is narrow.
-            try:
-                dy = e.scroll_delta.y or e.scroll_delta.x
-                await tab_row.scroll_to(delta=dy, duration=60)
-            except Exception:
-                pass
+    def open_new_bill(_e=None) -> None:
+        if data_mgr.view_mode:
+            return
+        reset_tx_form()
+        reset_rec_form()
+        state["tx_panel"] = "bill"
+        render_active_tab(push=True)
 
-        tab_h = max(40, sc(40))
-        # first KPI card level with the panels under the tab strip (strip + its margins + panel padding)
-        sidebar_container.padding = ft.Padding(12, tab_h + 12, 6, 12)
-        tab_bar_slot.content = ft.Container(
-            margin=ft.Margin(6, 2, 12, 4),
-            height=tab_h,
-            content=ft.GestureDetector(
-                content=tab_row,
-                on_scroll=_tab_wheel,
-            ),
-        )
+    def show_bills(on: bool) -> None:
+        state["money_view"] = "bills" if on else "ledger"
+        render_active_tab(push=True)
 
     # =========================================================================
     # TAB 1: TRANSACTIONS (2-Column Split)
@@ -1870,6 +1966,7 @@ def main(page: ft.Page):
         state["tx_comment"] = ""
         state["tx_project"] = "auto"
         state["tx_cur"] = ""
+        state["tx_picked"] = False
 
     def tx_project() -> Optional[int]:
         return data_mgr.default_project_id() if state["tx_project"] == "auto" else state["tx_project"]
@@ -1877,7 +1974,9 @@ def main(page: ft.Page):
     def load_entry_for_edit(item: Dict[str, Any]):
         if data_mgr.entries_locked:
             return
+        reset_rec_form()
         state["editing_entry_id"] = item["id"]
+        state["tx_panel"] = "form"
         state["tx_desc"] = str(item.get("description", ""))
         state["tx_price"] = f"{entry_amount(item):.2f}"
         state["tx_date"] = str(item.get("date", date.today().isoformat()))
@@ -1891,6 +1990,7 @@ def main(page: ft.Page):
     def commit_entry_data(entry_data: Dict[str, Any], edit_id: Optional[int] = None):
         if edit_id is not None:
             data_mgr.update_entry(edit_id, entry_data)
+            state["tx_panel"] = "overview"
             reset_tx_form()
             render_data_change()
             show_toast(
@@ -2062,9 +2162,7 @@ def main(page: ft.Page):
             page.pop_dialog()
             if state["editing_entry_id"] == item["id"]:
                 reset_tx_form()
-            data_mgr.delete_entry(item["id"])
-            render_data_change()
-            show_toast(t("toast_entry_deleted", desc=desc), kind="info")
+            delete_with_undo(lambda: data_mgr.delete_entry(item["id"]), t("toast_entry_deleted", desc=desc), render_data_change)
 
         dlg = ft.AlertDialog(
             modal=True,
@@ -2078,15 +2176,31 @@ def main(page: ft.Page):
         )
         page.show_dialog(dlg)
 
+    def scale_texts(node: Any) -> Any:
+        """The shared-project blocks are written in plain sizes: bring their text to the app's UI size."""
+        if isinstance(node, ft.Text):
+            if node.size:
+                node.size = fsc(node.size)
+        else:
+            for child in [*(getattr(node, "controls", None) or []), getattr(node, "content", None)]:
+                if isinstance(child, ft.Control):
+                    scale_texts(child)
+        return node
+
     def open_project_list_dialog():
         p = pal()
-        body = build_project_list(
+        waiting = owed(data_mgr)
+        listing = build_project_list(
             data_mgr, t, p, fmt_money,
             on_open=lambda pid: (page.pop_dialog(), open_project_view_dialog(pid)),
             on_close=lambda: page.pop_dialog(),
             fs=fsc,
+            note_for=lambda project: t("trip_to_pay", n=waiting[project["share"]["trip"]])
+            if project.get("share") and project["share"]["trip"] in waiting else "",
         )
-        body.width, body.height = sc(460), sc(460)
+        join = build_join(page, data_mgr, t, p, lambda pid: (page.pop_dialog(), render_data_change(), open_project_view_dialog(pid)))
+        body = ft.Column([listing, join], spacing=10, scroll=ft.ScrollMode.ADAPTIVE, width=sc(460), height=sc(460),
+                         horizontal_alignment=ft.CrossAxisAlignment.STRETCH)
         page.show_dialog(ft.AlertDialog(modal=False, bgcolor=p["surface"], content=body, content_padding=ft.Padding(18, 14, 18, 14)))
 
     def open_project_view_dialog(project_id: int):
@@ -2096,6 +2210,7 @@ def main(page: ft.Page):
             page.pop_dialog()
             load_entry_for_edit(item)
 
+        together = build_shared(page, data_mgr, t, p, project_id, show_toast, render_data_change, scale=scale_texts)
         body = build_project_view(
             page, data_mgr, t, p, project_id, fmt_money,
             on_edit=edit,
@@ -2104,8 +2219,10 @@ def main(page: ft.Page):
             date_field=lambda label, value: make_date_field(label, value, allow_clear=True),
             lang=data_mgr.language,
             fs=fsc,
+            below_title=together,
         )
-        holder = ft.Column([body], scroll=ft.ScrollMode.ADAPTIVE, width=sc(520), height=sc(560))
+        holder = ft.Column([ft.Container(body, padding=ft.Padding(0, 0, 14, 0))],  # clear of the scrollbar
+                           scroll=ft.ScrollMode.ADAPTIVE, width=sc(520), height=sc(560), horizontal_alignment=ft.CrossAxisAlignment.STRETCH)
         page.show_dialog(ft.AlertDialog(modal=False, bgcolor=p["surface"], content=holder, content_padding=ft.Padding(18, 14, 18, 14)))
 
     def open_link_dialog(entry_id: int):
@@ -2114,6 +2231,27 @@ def main(page: ft.Page):
             when=lambda iso: format_loc_short_date(data_mgr.language, parse_iso_date(iso), include_year=False) if parse_iso_date(iso) else iso,
             on_changed=render_data_change,
         )
+
+    def panel_switch(on: str) -> ft.Control:
+        """Above the form on Money: a purchase, or a bill that repeats every month."""
+        p = pal()
+
+        def pick(kind: str, label: str) -> ft.Control:
+            chosen = kind == on
+            return ft.Container(
+                expand=True, alignment=ft.Alignment.CENTER, height=sc(CONTROL_H), border_radius=8, ink=True,
+                bgcolor=p["primary"] if chosen else p["surface_alt"],
+                border=ft.Border.all(1, p["primary"] if chosen else p["border"]),
+                content=ft.Text(label, size=fsc(12), weight=ft.FontWeight.W_600,
+                                color=contrast_text_for_bg(p["primary"]) if chosen else p["text"]),
+                on_click=None if chosen else (lambda _e: open_new_entry() if kind == "tx" else open_new_bill()),
+            )
+
+        return ft.Row([
+            pick("tx", t("money_purchase")), pick("bill", t("money_bill")),
+            ft.IconButton(icon=ft.Icons.CLOSE_ROUNDED, icon_size=ic_sc(16), icon_color=p["muted"], tooltip=t("cal_cancel"),
+                          on_click=lambda _e: close_entry_panel()),
+        ], spacing=6)
 
     def build_transactions_tab() -> ft.Control:
         p = pal()
@@ -2137,11 +2275,25 @@ def main(page: ft.Page):
         }
 
         # --- LEFT COLUMN: Add/Edit Entry Form + Quick Presets ---
+        hints: Dict[str, Tuple[str, str]] = {}
+
+        def on_desc(e) -> None:
+            state["tx_desc"] = e.control.value or ""
+            if is_edit or state.get("tx_picked"):
+                return
+            if not hints:
+                hints.update(data_mgr.history_hints())
+            found = hints.get(state["tx_desc"].strip().casefold())  # a name used before brings its choices along
+            if found and found[0] in CATEGORIES:
+                state["tx_cat"], cat_dd.value = found[0], found[0]
+                set_tx_nec(found[1])
+                cat_dd.update()
+
         desc_tf = make_textfield(
             value=state["tx_desc"],
             hint_text=t("ph_desc"),
             disabled=vm,
-            on_change=lambda e: state.__setitem__("tx_desc", e.control.value or ""),
+            on_change=on_desc,
         )
         price_tf = make_textfield(
             value=state["tx_price"],
@@ -2170,7 +2322,7 @@ def main(page: ft.Page):
             value=state["tx_cat"] if state["tx_cat"] in CATEGORIES else CATEGORIES[0],
             disabled=vm,
             expand=True,
-            on_select=lambda e: state.__setitem__("tx_cat", e.control.value or CATEGORIES[0]),
+            on_select=lambda e: state.update(tx_cat=e.control.value or CATEGORIES[0], tx_picked=True),
         )
         comment_tf = make_textfield(
             value=state["tx_comment"],
@@ -2229,8 +2381,12 @@ def main(page: ft.Page):
                 except Exception:
                     pass
 
-        need_btn.on_click = None if vm else (lambda _e: set_tx_nec("Essential"))
-        want_btn.on_click = None if vm else (lambda _e: set_tx_nec("Unnecessary"))
+        def pick_nec(val: str) -> None:
+            state["tx_picked"] = True
+            set_tx_nec(val)
+
+        need_btn.on_click = None if vm else (lambda _e: pick_nec("Essential"))
+        want_btn.on_click = None if vm else (lambda _e: pick_nec("Unnecessary"))
 
         async def on_submit_tx(_e=None):
             if vm:
@@ -2321,6 +2477,7 @@ def main(page: ft.Page):
             show_toast(t("toast_preset_saved", desc=desc), kind="ok")
 
         def on_cancel_edit(_e=None):
+            state["tx_panel"] = "overview"
             reset_tx_form()
             render_active_tab(push=True)
             show_toast(t("toast_edit_cancelled"), kind="info", duration_sec=1.8)
@@ -2366,10 +2523,48 @@ def main(page: ft.Page):
             spacing=4,
             vertical_alignment=ft.CrossAxisAlignment.CENTER,
         )
+        async def scan_receipt(_e=None) -> None:
+            if not receipt_scan.load_key(data_mgr.base_dir):
+                state["settings_page"] = "general"
+                open_settings_dialog()
+                return
+            chosen = await pick_images(page, many=False)
+            if not chosen:
+                return
+            shrunk = shrink_photo(chosen[0])
+            if shrunk is None:
+                show_toast(t("todo_photo_bad"), kind="warn")
+                return
+            show_toast(t("scan_reading"), kind="info", duration_sec=60)
+            try:
+                found = await asyncio.to_thread(
+                    receipt_scan.read_receipt, receipt_scan.load_key(data_mgr.base_dir), shrunk[0],
+                    "image/png" if shrunk[1] == "png" else "image/jpeg", CATEGORIES, fx.ENTRY_CURRENCIES, date.today())
+            except receipt_scan.ScanError as err:
+                show_toast(receipt_scan_error(t, err), kind="warn", duration_sec=6)
+                return
+            state["tx_price"], state["tx_picked"] = f"{found['total']:.2f}", True
+            for key, name in (("description", "tx_desc"), ("currency", "tx_cur"), ("category", "tx_cat"),
+                              ("necessity", "tx_nec"), ("date", "tx_date")):
+                if key in found:
+                    state[name] = found[key]
+            render_active_tab(push=True)  # nothing is saved until Add entry
+            show_toast(t("scan_done"), kind="ok")
+
+        scan_row = [] if is_edit else [ft.OutlinedButton(
+            content=titled(ft.Icons.DOCUMENT_SCANNER_OUTLINED, ft.Text(t("scan_button"), size=fsc(11.5), color=p["text"]), ic_sc(15)),
+            disabled=vm, height=sc(CONTROL_H), on_click=scan_receipt,
+            style=ft.ButtonStyle(shape=ft.RoundedRectangleBorder(radius=6)))]
+
         form_controls: List[ft.Control] = [
-            ft.Text(form_hdr_text, size=fsc(15), weight=ft.FontWeight.BOLD, color=p["primary_text"] if is_edit else p["text"]),
+            ft.Row([
+                ft.Text(form_hdr_text, size=fsc(15), weight=ft.FontWeight.BOLD, color=p["primary_text"] if is_edit else p["text"], expand=True),
+                ft.IconButton(icon=ft.Icons.CLOSE_ROUNDED, icon_size=ic_sc(17), icon_color=p["muted"], tooltip="Esc",
+                              on_click=lambda _e: close_entry_panel()),
+            ]),
             preset_row,
             ft.Divider(height=1, color=p["border"]),
+            *scan_row,
             desc_tf,
             ft.Row([price_tf] if is_edit else [price_tf, cur_dd], spacing=8),
             date_h.control,
@@ -2453,18 +2648,13 @@ def main(page: ft.Page):
                     pass
             show_toast(t("toast_preset_loaded", desc=state["tx_desc"]), kind="info", duration_sec=2.0)
 
-        left_col = ft.Container(
-            width=sc(state["tx_left_width"]),
-            content=ft.Column([form_card], spacing=0, expand=True),
-        )
-
         # --- RIGHT COLUMN: Filter Bar + Extra Income Bar + Grouped List ---
 
         count_txt_ctrl = ft.Text("", size=fsc(11.5), weight=ft.FontWeight.W_600, color=p["muted"])
         tx_list_slot = ft.Container(expand=True)
 
         # Side panel beside the list: spending calendar or category summary
-        side_card = make_card(padding=12, expand=9, content=ft.Column([]))
+        side_card = make_card(padding=12, expand=True, content=ft.Column([]))
 
         def pick_day(iso: str):
             state["filter_date"] = "" if state["filter_date"] == iso else iso
@@ -2584,18 +2774,16 @@ def main(page: ft.Page):
             out: List[ft.Control] = []
             if whole > 0:
                 slices = [(cat, amount, colours.get(cat, tone("#64748B"))) for cat, amount in totals]
-                donut = build_donut_chart(slices, fmt_money(whole, 0), t("chart_total_spent"), p, scale=data_mgr.ui_scale, size=230.0)
+                donut = build_donut_chart(slices, fmt_money(whole, 0), t("chart_total_spent"), p, scale=data_mgr.ui_scale, size=200.0)
                 out.append(ft.Row([donut], alignment=ft.MainAxisAlignment.CENTER))
             else:
                 out.append(ft.Text(t("empty_trans_none"), size=fsc(12), color=p["muted"]))
             legend = build_category_legend(page, data_mgr, p, t, fmt_money, dict(totals), colours, CATEGORY_ICONS, render_all, size=fsc)
             # Kept narrow so names and amounts stay close on wide screens
-            out.append(ft.Row([ft.Container(content=legend, width=sc(380))], alignment=ft.MainAxisAlignment.CENTER))
+            out.append(legend)
             return out
 
         def rebuild_side(push: bool = False):
-            if not state["has_side"] and not side_panel_fits():
-                return
             body = calendar_view() if data_mgr.tx_side_view == "calendar" else category_view()
             toggle = ft.Container(
                 bgcolor=p["seg_bg"],
@@ -2639,20 +2827,18 @@ def main(page: ft.Page):
         # Helper to render a single expense row
         def make_entry_row(item: Dict[str, Any], is_rec: bool = False) -> ft.Container:
             row_no[0] += 1
-            row_bg = p["surface"] if row_no[0] % 2 else blend_hex_colors(p["surface"], p["primary"], 0.09)
             is_paid = bool(item.get("paid", False)) if is_rec else False
             cat = item.get("category", "Other")
             cat_col = readable(CATEGORY_COLORS.get(cat, tone("#64748B")))
             is_want = item.get("necessity") == "Unnecessary"
 
-            tags: List[ft.Control] = [
-                ft.Text(nice_date(lang, item.get("date", "")), size=fsc(10.5), color=p["muted"]),
-                tag(tr_category(lang, cat), cat_col, p, fsc(10)),
-            ]
+            roomy = wide_screen()
+            category_tag = tag(tr_category(lang, cat), cat_col, p, fsc(10))
+            tags: List[ft.Control] = [] if roomy else [category_tag]
             if is_want:
                 tags.append(tag(t("badge_want"), tone("#F59E0B"), p, fsc(10)))
             proj_chip = project_tag(data_mgr, item, p, fsc(10), on_click=lambda pid: open_project_view_dialog(pid))
-            if proj_chip is not None:
+            if proj_chip is not None and not roomy:
                 tags.append(proj_chip)
             meta: List[str] = []
             cmt = (item.get("comment") or "").strip()
@@ -2665,7 +2851,7 @@ def main(page: ft.Page):
             right_actions: List[ft.Control] = []
             # With the calendar beside the list a row is narrow: "Mark paid" goes under the amount and the
             # icon buttons sit closer, so names, dates and categories are not cut.
-            tight = side_panel_fits() and not wide_screen()
+            tight = not roomy
             btn_w = sc(30) if tight else None
             btn_pad = 0 if tight else None
             paid_btn: Optional[ft.Control] = None
@@ -2735,50 +2921,26 @@ def main(page: ft.Page):
             ])
 
             status_col = p["success"] if is_paid else p["warning"]
+            name = ft.Text(str(item.get("description", "")), size=fsc(12.5), weight=ft.FontWeight.W_600, color=p["text"],
+                           max_lines=1, overflow=ft.TextOverflow.ELLIPSIS)
+            under = tags + ([ft.Text("  ·  ".join(str(m) for m in meta), size=fsc(10.5), color=p["muted"])] if meta else [])
+            cells: List[ft.Control] = [
+                ft.Container(width=sc(62), content=ft.Text(nice_date(lang, item.get("date", "")), size=fsc(11), color=p["muted"])),
+                ft.Column([name, *([ft.Row(under, spacing=5, run_spacing=3, wrap=True)] if under else [])],
+                          spacing=2, expand=True),
+            ]
+            if roomy:
+                cells += [ft.Row([category_tag], width=sc(130)),
+                          ft.Row([proj_chip] if proj_chip is not None else [], width=sc(120))]
+            cells.append(ft.Row(right_actions, spacing=0 if tight else 2, tight=True, vertical_alignment=ft.CrossAxisAlignment.CENTER))
             return ft.Container(
-                bgcolor=row_bg,
-                border=ft.Border.all(1, p["border"]),
-                border_radius=8,
-                clip_behavior=ft.ClipBehavior.HARD_EDGE,
-                content=ft.Container(
-                    border=ft.Border.only(left=ft.BorderSide(2, status_col if is_rec else row_bg)),
-                    padding=ft.Padding(10, 6, 4, 6),
-                    content=ft.Row(
-                        [
-                            ft.Container(
-                                width=sc(30),
-                                height=sc(30),
-                                border_radius=6,
-                                bgcolor=p["surface_alt"],
-                                alignment=ft.Alignment.CENTER,
-                                content=ft.Icon(CATEGORY_ICONS.get(cat, ft.Icons.CATEGORY_ROUNDED), size=ic_sc(16), color=cat_col),
-                            ),
-                            ft.Column(
-                                [
-                                    ft.Text(
-                                        str(item.get("description", "")),
-                                        size=fsc(12.5),
-                                        weight=ft.FontWeight.W_600,
-                                        color=p["text"],
-                                        max_lines=1,
-                                        overflow=ft.TextOverflow.ELLIPSIS,
-                                    ),
-                                    ft.Row(
-                                        tags + [ft.Text("  ·  ".join(str(m) for m in meta), size=fsc(10.5), color=p["muted"])] * bool(meta),
-                                        spacing=5,
-                                        run_spacing=3,
-                                        wrap=True,
-                                    ),
-                                ],
-                                spacing=2,
-                                expand=True,
-                            ),
-                            ft.Row(right_actions, spacing=0 if tight else 2, tight=True, vertical_alignment=ft.CrossAxisAlignment.CENTER),
-                        ],
-                        spacing=6 if tight else 10,
-                        vertical_alignment=ft.CrossAxisAlignment.CENTER,
-                    ),
-                ),
+                bgcolor=with_alpha(p["primary"], 0.16) if state["editing_entry_id"] == item["id"] else None,
+                border=ft.Border.only(bottom=ft.BorderSide(1, p["border"]),
+                                      left=ft.BorderSide(2, status_col if is_rec else ft.Colors.TRANSPARENT)),
+                padding=ft.Padding(10, 5, 4, 5),
+                ink=not vm,
+                on_click=None if vm else (lambda _e, it=item: load_entry_for_edit(it)),
+                content=ft.Row(cells, spacing=6 if tight else 10, vertical_alignment=ft.CrossAxisAlignment.CENTER),
             )
 
         def section_header(icon, title: str, meta: str, meta_col: str, collapsed: bool, on_toggle, tooltip: Optional[str] = None) -> ft.Control:
@@ -2898,11 +3060,10 @@ def main(page: ft.Page):
                         def _del_xi(_e, item=xi):
                             if vm:
                                 return
-                            data_mgr.delete_extra_income(item["id"])
+                            delete_with_undo(lambda: data_mgr.delete_extra_income(item["id"]), t("toast_extra_inc_deleted"),
+                                             render_data_change)
                             if state["editing_extra_inc_id"] == item["id"]:
                                 state["editing_extra_inc_id"] = None
-                            render_data_change()
-                            show_toast(t("toast_extra_inc_deleted"), kind="info")
 
                         list_controls.append(
                             ft.Container(
@@ -3075,7 +3236,7 @@ def main(page: ft.Page):
                     )
                 )
 
-            tx_list_slot.content = ft.ListView(controls=list_controls, spacing=6, expand=True)
+            tx_list_slot.content = ft.ListView(controls=list_controls, spacing=2, expand=True)
             if push:
                 try:
                     count_txt_ctrl.update()
@@ -3217,7 +3378,8 @@ def main(page: ft.Page):
         if narrow:  # the dropdowns share the row; the entry count moves below them
             for dd in (nec_filter_dd, cat_filter_dd, sort_dd):
                 dd.width, dd.expand = None, True
-            filter_rows = [ft.Row([nec_filter_dd, cat_filter_dd, sort_dd], spacing=8), count_txt_ctrl]
+            filter_rows = [ft.Row([nec_filter_dd, cat_filter_dd, sort_dd, count_txt_ctrl], spacing=8,
+                                  vertical_alignment=ft.CrossAxisAlignment.CENTER)]
         else:
             filter_rows = [
                 ft.Row(
@@ -3364,11 +3526,14 @@ def main(page: ft.Page):
             state["filter_date"] = ""  # never filter by a day the user cannot see
         _rebuild_tx_list(push=False)
 
-        tx_list_card = make_card(
-            padding=10,
-            expand=True,
-            content=tx_list_slot,
-        )
+        bills_view = state["money_view"] == "bills"
+        bill_form = state["editing_rec_id"] is not None or (state["tx_panel"] == "bill" and not is_edit)
+        if bills_view or bill_form:
+            build_recurring_tab()  # rec_live now holds its form and its list
+        if bills_view:
+            tx_list_card = make_card(padding=13, expand=True, content=rec_live["right"])
+        else:
+            tx_list_card = make_card(padding=10, expand=True, content=tx_list_slot)
 
         def panel_button(name: str, icon, label: str) -> ft.Control:
             hidden = name in data_mgr.hidden_panels
@@ -3391,40 +3556,65 @@ def main(page: ft.Page):
                 on_click=_toggle,
             )
 
+        def income_button() -> ft.Control:
+            opened = state["xi_open"] or xi_edit
+
+            def _toggle(_e):
+                state["xi_open"] = not state["xi_open"]
+                render_active_tab(push=True)
+
+            return ft.Container(
+                content=ft.Row(
+                    [titled(ft.Icons.PAYMENTS_OUTLINED, ft.Text(t("extra_inc_bar_title"), size=fsc(11.5), weight=ft.FontWeight.W_600, color=p["text"]), ic_sc(15)),
+                     toggle_mark(not opened, p, ic_sc(13))], spacing=8, tight=True),
+                bgcolor=p["surface"], border=ft.Border.all(1, p["border"]), border_radius=8,
+                padding=ft.Padding(10, 5, 6, 5), ink=True, on_click=_toggle)
+
         panel_bar = ft.Row(
             [
                 panel_button("search", ft.Icons.SEARCH_ROUNDED, t("panel_search")),
-                panel_button("income", ft.Icons.PAYMENTS_OUTLINED, t("extra_inc_bar_title")),
+                income_button(),
                 ft.Container(expand=True),
-                # not a panel switch: it opens the projects, so it stays visible whatever is hidden
-                ft.Container(
-                    content=titled(ft.Icons.FOLDER_SPECIAL_OUTLINED, ft.Text(t("proj_btn"), size=fsc(11.5), weight=ft.FontWeight.W_600, color=p["text"]), ic_sc(15)),
-                    bgcolor=p["surface"],
-                    border=ft.Border.all(1, p["border"]),
-                    border_radius=8,
-                    padding=ft.Padding(10, 5, 10, 5),
-                    ink=True,
-                    on_click=lambda _e: open_project_list_dialog(),
+                ft.OutlinedButton(
+                    content=titled(ft.Icons.RECEIPT_LONG_OUTLINED if bills_view else ft.Icons.AUTORENEW_ROUNDED,
+                                   ft.Text(t("money_show_tx") if bills_view else t("money_all_bills"), size=fsc(11.5), color=p["text"]), ic_sc(15)),
+                    on_click=lambda _e: show_bills(state["money_view"] != "bills"),
+                ),
+                ft.OutlinedButton(
+                    content=titled(ft.Icons.ADD_ROUNDED, ft.Text(t("money_add_bill"), size=fsc(11.5), color=p["text"]), ic_sc(15)),
+                    disabled=vm, on_click=open_new_bill,
                 ),
             ],
             spacing=8,
         )
-        filter_card.visible = "search" not in data_mgr.hidden_panels
-        extra_inc_bar.visible = "income" not in data_mgr.hidden_panels or xi_edit
+        filter_card.visible = "search" not in data_mgr.hidden_panels and not bills_view
+        extra_inc_bar.visible = (state["xi_open"] or xi_edit) and not bills_view
         state["has_side"] = side_panel_fits()
         state["wide"] = wide_screen()
-        list_area: ft.Control = tx_list_card
-        if state["has_side"]:
+        if narrow:  # the buttons wrap onto a second line rather than run under the right panel
+            panel_bar.controls = [c for c in panel_bar.controls if not (isinstance(c, ft.Container) and c.content is None)]
+            panel_bar.wrap, panel_bar.run_spacing = True, 8
+        list_column = ft.Column([panel_bar, filter_card, extra_inc_bar, tx_list_card], spacing=8, expand=True,
+                                horizontal_alignment=ft.CrossAxisAlignment.STRETCH)
+        if bill_form:
+            bill_box = rec_live["left"]
+            bill_box.width, bill_box.expand = None, True
+            parts: List[ft.Control] = [panel_switch("bill"), bill_box]
+        elif is_edit:
+            parts = [form_card]
+        elif state.get("tx_panel") == "form":
+            desc_tf.autofocus = True
+            parts = [panel_switch("tx"), form_card]
+        elif state["has_side"]:
             rebuild_side(push=False)
-            if wide_screen():
-                # very wide windows: keep the list readable and give the rest to the side panel
-                tx_list_card.expand, tx_list_card.width = None, sc(LIST_MAX_W)
-            else:
-                tx_list_card.expand = 11
-            list_area = ft.Row([tx_list_card, side_card], spacing=8, expand=True, vertical_alignment=ft.CrossAxisAlignment.STRETCH)
-        right_col = ft.Column([panel_bar, filter_card, extra_inc_bar, list_area], spacing=8, expand=True)
-        tx_h_splitter = make_col_splitter(left_col, "tx_left_width", 344.0, 260.0, 620.0)
-        return ft.Row([left_col, tx_h_splitter, right_col], spacing=0, expand=True, vertical_alignment=ft.CrossAxisAlignment.STRETCH)
+            parts = [side_card]
+        else:  # no room for the calendar beside the list: the list has the whole width
+            parts = []
+        room = page.width if isinstance(page.width, (int, float)) and page.width > 0 else 1536
+        right_panel = ft.Container(width=min(sc(350), max(300, room * 0.34)), content=ft.Column(parts, spacing=8, expand=True,
+                                                                  horizontal_alignment=ft.CrossAxisAlignment.STRETCH))
+        return ft.Row([list_column, *([right_panel] if parts else [])], spacing=12, expand=True,
+                      vertical_alignment=ft.CrossAxisAlignment.STRETCH)
 
     # =========================================================================
     # TAB 2: RECURRING BILLS (2-Column Split)
@@ -3461,9 +3651,9 @@ def main(page: ft.Page):
             page.pop_dialog()
             if state["editing_rec_id"] == bid:
                 reset_rec_form()
-            data_mgr.delete_recurring_bill(bid, remove_from_month=bool(rem_chk.value) if in_month else False)
-            render_data_change()
-            show_toast(t("toast_rec_deleted", desc=desc), kind="info")
+            gone_too = bool(rem_chk.value) if in_month else False
+            delete_with_undo(lambda: data_mgr.delete_recurring_bill(bid, remove_from_month=gone_too),
+                             t("toast_rec_deleted", desc=desc), render_data_change)
 
         dlg = ft.AlertDialog(
             modal=True,
@@ -3490,6 +3680,10 @@ def main(page: ft.Page):
     # The Recurring tab's form, header and bills list on screen. After an edit they are refilled in place:
     # rebuilding the tab would start the list at the top again.
     rec_live: Dict[str, Any] = {}
+    cal_live: Dict[str, Any] = {}
+    impulse_live: Dict[str, Any] = {}
+    savings_live: Dict[str, Any] = {}
+    drawn: Dict[int, str] = {}  # tab -> "bills" when it last showed the list of bills
 
     def build_recurring_tab() -> ft.Control:
         p = pal()
@@ -3753,6 +3947,8 @@ def main(page: ft.Page):
                         state["rec_comment"] = str(item.get("comment", ""))
                         picked = set(item.get("months") or [])
                         state["rec_months"] = {"only": bool(picked), "months": picked}
+                        reset_tx_form()
+                        state["tx_panel"] = "bill"
                         refresh_rec_view()
 
                     rec_rows.append(
@@ -3801,7 +3997,8 @@ def main(page: ft.Page):
                         )
                     )
 
-        rec_list = ft.ListView(controls=rec_rows, spacing=7, expand=True)
+        rec_list = ft.Column(controls=rec_rows, spacing=7, expand=True, scroll=ft.ScrollMode.AUTO,
+                             horizontal_alignment=ft.CrossAxisAlignment.STRETCH)
         rec_right = ft.Column(
                 [
                     ft.Row(
@@ -4163,8 +4360,7 @@ def main(page: ft.Page):
                 def _on_w_del(_e, wid=w_item["id"]):
                     if vm:
                         return
-                    data_mgr.delete_wishlist_item(wid)
-                    render_data_change()
+                    delete_with_undo(lambda: data_mgr.delete_wishlist_item(wid), t("toast_removed"), render_data_change)
 
                 narrow = state["narrow"] = is_narrow()
                 w_info = ft.Column(
@@ -4254,8 +4450,7 @@ def main(page: ft.Page):
                 def _del_res(_e, rid=r_item["id"]):
                     if vm:
                         return
-                    data_mgr.delete_resisted_item(rid)
-                    render_data_change()
+                    delete_with_undo(lambda: data_mgr.delete_resisted_item(rid), t("toast_removed"), render_data_change)
 
                 res_rows.append(
                     ft.Container(
@@ -4298,6 +4493,7 @@ def main(page: ft.Page):
         )
 
         right_col = ft.Column([wishlist_card, resisted_card], spacing=10, expand=True)
+        impulse_live.update(cap=cap_card, adder=adder_card, wishlist=wishlist_card, resisted=resisted_card)
         return ft.Row([left_col, right_col], spacing=10, expand=True, vertical_alignment=ft.CrossAxisAlignment.STRETCH)
 
     # =========================================================================
@@ -4393,14 +4589,20 @@ def main(page: ft.Page):
         )
 
         def _mini_kpi(title: str, val: str, sub: str, accent: str) -> ft.Container:
-            return make_card(
-                padding=ft.Padding(12, 9, 12, 9),
+            return ft.Container(
                 expand=True,
+                padding=ft.Padding(sc(10), sc(5), sc(8), sc(6)),
+                tooltip=sub,
                 content=ft.Column(
                     [
-                        ft.Row([ft.Text(title.upper(), size=fsc(10), weight=ft.FontWeight.W_600, color=p["muted"])], spacing=5),
-                        ft.Text(val, size=fsc(19), weight=ft.FontWeight.W_600, color=p["danger_text"] if accent == p["danger"] else p["text"]),
-                        ft.Text(sub, size=fsc(10.5), color=p["muted"]),
+                        ft.Text(title.upper(), size=fsc(9.5), weight=ft.FontWeight.W_600, color=p["muted"], max_lines=1,
+                                overflow=ft.TextOverflow.ELLIPSIS),
+                        ft.Row([
+                            ft.Text(val, size=fsc(16), weight=ft.FontWeight.W_600,
+                                    color=p["danger_text"] if accent == p["danger"] else p["text"]),
+                            ft.Text(sub, size=fsc(10.5), color=p["muted"], max_lines=1, overflow=ft.TextOverflow.ELLIPSIS,
+                                    expand=True),
+                        ], spacing=8, vertical_alignment=ft.CrossAxisAlignment.END),
                     ],
                     spacing=2,
                     tight=True,
@@ -4436,8 +4638,10 @@ def main(page: ft.Page):
             ],
             spacing=10,
         )
-        # The first box spans the same width as the form column under it
-        kpi_strip.controls[0].expand, kpi_strip.controls[0].width = None, sc(390)
+        for segment in kpi_strip.controls[1:]:
+            segment.border = ft.Border.only(left=ft.BorderSide(1, p["border"]))
+        kpi_strip = ft.Container(bgcolor=p["surface"], border=ft.Border.all(1, p["border"]), border_radius=8,
+                                 padding=ft.Padding(2, 2, 2, 2), content=kpi_strip)
 
         # --- LEFT COLUMN: Deposit/Withdraw Form + Goal + History ---
         is_wd = state["sav_mode"] == "withdraw"
@@ -4617,9 +4821,8 @@ def main(page: ft.Page):
                 def _del_sav(_e, it=item):
                     if vm:
                         return
-                    data_mgr.delete_savings_entry(it["id"])
-                    render_data_change()
-                    show_toast(t("sav_toast_deleted", cur=cur, amount=f"{float(it.get('amount', 0.0)):,.2f}"), kind="info")
+                    delete_with_undo(lambda: data_mgr.delete_savings_entry(it["id"]),
+                                     t("sav_toast_deleted", cur=cur, amount=f"{float(it.get('amount', 0.0)):,.2f}"), render_data_change)
 
                 hist_rows.append(
                     ft.Container(
@@ -4891,6 +5094,7 @@ def main(page: ft.Page):
             expand=True,
         )
 
+        savings_live.update(kpi=kpi_strip, form=sav_form_card, history=hist_card, right=list(right_col.controls))
         return ft.Column(
             [
                 kpi_strip,
@@ -4903,6 +5107,30 @@ def main(page: ft.Page):
     # =========================================================================
     # TAB 5: ANALYTICS & VISUALS (Scope Toggle + Canvas Charts + 6 Insights)
     # =========================================================================
+
+    def build_goals_tab(summary: Optional[Dict[str, Any]] = None) -> ft.Control:
+        """Savings & wishlist: what is being put by on the left, what is being wished for on the right."""
+        build_impulse_tab(summary=summary)
+        build_savings_tab(summary=summary)
+        sav, wish = savings_live, impulse_live
+        # inside a scrolling column nothing can stretch to the window: the lists get a height of their own
+        wish["adder"].expand = None
+        wish["adder"].content.scroll = None
+        wish["adder"].content.tight = True
+        # as tall as what is in them, up to a limit; then the list scrolls
+        for card, count, base, each, most in ((sav["history"], len(data_mgr.savings_entries), 90, 56, 340),
+                                              (wish["wishlist"], len(data_mgr.wishlist), 130, 110, 460),
+                                              (wish["resisted"], len(data_mgr.resisted), 110, 46, 300)):
+            card.expand, card.height = None, sc(min(most, base + each * max(count, 1)))
+        def column(items: List[ft.Control], **kw) -> ft.Column:
+            return ft.Column(items, spacing=10, scroll=ft.ScrollMode.AUTO,
+                             horizontal_alignment=ft.CrossAxisAlignment.STRETCH, **kw)
+
+        purchases, *growth = sav["right"]
+        left = ft.Container(width=sc(390), content=column([sav["form"], sav["history"], wish["cap"], wish["adder"]], expand=True))
+        right = column([purchases, wish["wishlist"], wish["resisted"], *growth], expand=True)
+        body = ft.Row([left, right], spacing=10, expand=True, vertical_alignment=ft.CrossAxisAlignment.STRETCH)
+        return ft.Column([sav["kpi"], body], spacing=10, expand=True)
 
     def build_analytics_tab(summary: Optional[Dict[str, Any]] = None) -> ft.Control:
         p = pal()
@@ -5884,6 +6112,7 @@ def main(page: ft.Page):
                 panel([ft.Row([cur_box, lang_box], spacing=8)], t("settings_sec_language")),
                 panel([build_exchange_section(page, data_mgr, t, p, mobile=False, fs=fsz)], t("fx_section")),
                 panel([reminders.build_reminder_section(page, data_mgr, t, mobile=False, fs=fsz)]),
+                panel([build_receipt_settings(page, data_mgr.base_dir, t, p, show_toast, _reopen_settings)], t("scan_section")),
             ]
 
         def food_page() -> List[ft.Control]:
@@ -5920,6 +6149,17 @@ def main(page: ft.Page):
                     ft.Row([sal_box, wh_box], spacing=8, vertical_alignment=ft.CrossAxisAlignment.START),
                     # not the field's own helper: the field has a fixed height, which the helper line would squeeze
                     ft.Text(t("hint_salary_default"), size=fsz(11), color=p["muted"]),
+                    ft.Row([
+                        ft.Text(t("spend_mode_title"), size=fsz(12), color=p["text"], expand=True),
+                        *[ft.Container(
+                            content=ft.Text(t("spend_mode_" + mode), size=fsz(11), weight=ft.FontWeight.BOLD,
+                                            color=contrast_text_for_bg(p["primary"]) if data_mgr.spend_mode == mode else p["muted"]),
+                            bgcolor=p["primary"] if data_mgr.spend_mode == mode else p["seg_unselected"],
+                            border_radius=6, padding=ft.Padding.symmetric(horizontal=10, vertical=5), ink=not vm,
+                            on_click=None if vm else (lambda _e, m=mode: (data_mgr.set_spend_mode(m), render_all(), _reopen_settings())),
+                        )
+                          for mode in ("daily", "weekly")],
+                    ], spacing=6),
                     *([ft.Row([period_btn])] if period_btn else []),
                     ft.Row(
                         [
@@ -5985,6 +6225,8 @@ def main(page: ft.Page):
         def account_page() -> List[ft.Control]:
             return [
                 panel([users_ui.build_users_section(page, p, t, mobile=False, fs=fsz)]),
+                panel([app_lock.build_lock_section(page, data_mgr.base_dir, t, p, _reopen_settings),
+                       ft.Text(t("lock_shortcut"), size=fsz(10.5), color=p["muted"])], t("lock_title")),
                 panel([sync_ui.build_sync_section(page, p, t, mobile=False, fs=fsz)]),
             ]
 
@@ -6279,6 +6521,9 @@ def main(page: ft.Page):
         state["todo_folder"] = ""
         state["todo_new_folder"] = ""
         state["todo_subs"] = {"items": [], "new": ""}
+        draft = state.pop("todo_photos", None)
+        if draft:
+            data_mgr.delete_photo_files(draft["added"])  # picked but never saved
 
     def _parse_todo_amount(raw: str) -> float:
         raw = (raw or "").replace(",", ".").strip()
@@ -6364,13 +6609,13 @@ def main(page: ft.Page):
 
         def _do(_e):
             page.pop_dialog()
-            data_mgr.delete_todo(task["id"])
-            if state["editing_todo_id"] == task["id"]:
+            editing = state["editing_todo_id"] == task["id"]
+            if editing:
                 reset_todo_form()
-                render_data_change()  # the form shows the deleted task: rebuild the whole tab
-            else:
-                refill_todo_list(money_changed=True)
-            show_toast(t("todo_toast_deleted"), kind="warn")
+            # The form showed the deleted task, or it comes back by undo: rebuild the whole tab then.
+            refresh = render_data_change if editing else (lambda: refill_todo_list(money_changed=True))
+            delete_with_undo(lambda: data_mgr.delete_todo(task["id"]), t("todo_toast_deleted"), refresh,
+                             kind="warn", photos=task.get("photos"))
 
         page.show_dialog(
             ft.AlertDialog(
@@ -6405,6 +6650,8 @@ def main(page: ft.Page):
             render_data_change()
             return
         binding = todo_auto.bound()
+        box = cal_live.get("box")
+        build_todo_calendar_tab()  # a ticked or moved task looks different there too
         build_todo_tab()  # builds a fresh tree; todo_live now points at its list and header
         todo_auto.rebind(binding)
         fresh, fresh_head = todo_live["list"], todo_live["head"]
@@ -6424,6 +6671,10 @@ def main(page: ft.Page):
             old.update()
             if old_head is not None:
                 old_head.update()
+            if box is not None:
+                box.content = cal_live["cal"]
+                cal_live["box"] = box
+                box.update()
         except Exception:
             render_data_change()
 
@@ -6635,6 +6886,16 @@ def main(page: ft.Page):
             field=lambda **kw: make_textfield(disabled=vm, **kw), size=ic_sc,
         )
 
+        # one list per task being edited: it survives the form being rebuilt while filling it in
+        draft = state.get("todo_photos")
+        if draft is None or draft["task"] != state["editing_todo_id"]:
+            if draft is not None:
+                data_mgr.delete_photo_files(draft["added"])  # left unsaved
+            saved = next((x for x in data_mgr.todo_tasks if x.get("id") == state["editing_todo_id"]), None)
+            draft = state["todo_photos"] = {"task": state["editing_todo_id"],
+                                            "photos": list(clean_photos((saved or {}).get("photos"))), "added": []}
+        photo_box = build_photo_box(page, data_mgr, t, p, draft["photos"], draft["added"], show_toast, read_only=vm)
+
         def on_submit_todo(_e=None):
             if vm:
                 return
@@ -6662,7 +6923,7 @@ def main(page: ft.Page):
                 return
             folder = (state["todo_new_folder"] or "").strip() or state["todo_folder"]
             payload = {"title": title, "note": state["todo_note"], "amount": amount, "due_date": due,
-                       "start_date": start, "folder": folder, "subtasks": subs.values()}
+                       "start_date": start, "folder": folder, "subtasks": subs.values(), "photos": list(draft["photos"])}
             on = state["todo_notify_on"]
             try:
                 notify_d, notify_t = clean_notify({
@@ -6683,6 +6944,7 @@ def main(page: ft.Page):
             except ValueError as err:
                 show_alert(t("todo_add_header"), str(err))
                 return
+            state["todo_photos"] = None  # saved: they belong to the task now
             if in_calendar:
                 close_calendar_form()  # back to the chosen day's tasks
             else:
@@ -6729,6 +6991,7 @@ def main(page: ft.Page):
             ft.Row([folder_dd]),
             new_folder_tf,
             note_tf,
+            photo_box,
             ft.FilledButton(
                 content=ft.Text(t("todo_btn_save") if is_edit else t("todo_btn_add"), size=fsc(12.5), weight=ft.FontWeight.BOLD),
                 bgcolor=p["success"] if is_edit else p["primary"],
@@ -6749,19 +7012,29 @@ def main(page: ft.Page):
             )
         return form_items
 
+    def quick_task_field() -> ft.TextField:
+        """A title and Enter: a task with nothing else to fill in."""
+        def add(e):
+            title = (e.control.value or "").strip()
+            if not title or data_mgr.view_mode:
+                return
+            data_mgr.add_todo({"title": title})
+            e.control.value = ""
+            render_data_change()
+            show_toast(t("todo_toast_added"), kind="ok")
+
+        return make_textfield(hint_text=t("plan_quick_add"), disabled=data_mgr.view_mode, on_submit=add)
+
+    def new_task(_e=None, due: str = "") -> None:
+        if data_mgr.view_mode:
+            return
+        reset_todo_form(due=due)
+        state["cal_adding"] = True
+        render_active_tab(push=True)
+
     def build_todo_tab() -> ft.Control:
         p = pal()
         vm = data_mgr.view_mode
-        is_edit = state["editing_todo_id"] is not None
-        form_items = build_todo_form()
-        left_col = ft.Container(
-            width=sc(360),
-            content=make_card(
-                padding=14,
-                border_color=p["primary"] if is_edit else p["border"],
-                content=ft.Column(form_items, horizontal_alignment=ft.CrossAxisAlignment.STRETCH, spacing=8, scroll=ft.ScrollMode.AUTO),
-            ),
-        )
 
         # --- list with minimizable Open / Done sections ---
         open_tasks, done_tasks = data_mgr.todo_sections()
@@ -6925,15 +7198,20 @@ def main(page: ft.Page):
             header_items.append(make_pill(t("todo_pending", amount=fmt_money(pending)), p["badge_want_bg"], p["badge_want_fg"], font_size=11))
         todo_head = ft.Row(header_items, vertical_alignment=ft.CrossAxisAlignment.CENTER)
         todo_live["head"] = todo_head
-        right_col = ft.Column(
+        add_row = ft.Row([
+            ft.Container(quick_task_field(), expand=True),
+            ft.FilledButton(content=ft.Text(t("plan_new_task"), size=fsc(12), weight=ft.FontWeight.BOLD), bgcolor=p["primary"],
+                            color=contrast_text_for_bg(p["primary"]), disabled=vm, height=sc(CONTROL_H), on_click=new_task,
+                            style=ft.ButtonStyle(shape=ft.RoundedRectangleBorder(radius=6))),
+        ], spacing=6)
+        return ft.Column(
             [
-                make_card(padding=ft.Padding(14, 10, 14, 10), content=todo_head),
+                make_card(padding=ft.Padding(14, 10, 14, 10), content=ft.Column([todo_head, add_row], spacing=8, tight=True)),
                 make_card(padding=10, expand=True, content=todo_auto.wrap(todo_list)),
             ],
             spacing=8,
             expand=True,
         )
-        return ft.Row([left_col, ft.Container(width=10), right_col], spacing=0, expand=True, vertical_alignment=ft.CrossAxisAlignment.STRETCH)
 
     def build_todo_calendar_tab() -> ft.Control:
         p = pal()
@@ -6957,7 +7235,15 @@ def main(page: ft.Page):
 
         def _select(iso: str):
             state["cal_selected"] = iso
+            state["planner_day"] = True
             render_active_tab(push=True)
+
+        def _move_here(task_id: int, iso: str):
+            if data_mgr.move_todo_to_day(task_id, date.fromisoformat(iso)) is None:
+                return
+            state["cal_selected"] = iso
+            render_data_change()
+            show_toast(t("plan_toast_moved", date=nice_date(lang, date.fromisoformat(iso))), kind="ok")
 
         def chip(task: Dict[str, Any]) -> ft.Control:
             done = bool(task.get("done"))
@@ -6993,16 +7279,20 @@ def main(page: ft.Page):
 
         days_pick = None if vm else DayRange(page, p, _add_range)
 
+        weeks = calendar.Calendar(firstweekday=0).monthdatescalendar(year, month)
+        # the month fills the window: what is left under the headings is shared between its weeks
+        tall = max(sc(78), ((page.height or 0) - sc(265)) / len(weeks) - 4)
+
         def day_cell(d: Optional[date], reserve: float, room: float) -> ft.Control:
             """``reserve``: the space this week's bars take under the day number (chips go below it);
             ``room``: the bar space of the busiest week, which sets the same height for every week."""
             if d is None:
-                return ft.Container(expand=True, height=sc(92) + room, margin=2)
+                return ft.Container(expand=True, height=max(tall, sc(58) + room), margin=2)
             iso = d.isoformat()
             tasks = [tk for tk in by_date.get(iso, []) if span_of(tk) is None]
             is_today = d == today
             is_sel = iso == sel_iso
-            shown = tasks[:2]
+            shown = tasks[:max(2, int((max(tall, sc(58) + room) - reserve - sc(46)) / sc(19)))]
             # Chips and bars run to the cell's edge; only the day number is inset.
             body: List[ft.Control] = [
                 ft.Container(
@@ -7028,7 +7318,7 @@ def main(page: ft.Page):
                 body.append(ft.Container(padding=ft.Padding(4, 0, 0, 0), content=ft.Text(t("todo_cal_more", n=len(tasks) - len(shown)), size=fsc(10.5), color=p["text"])))
             cell = ft.Container(
                 expand=True,
-                height=sc(92) + room,
+                height=max(tall, sc(58) + room),
                 margin=2,
                 bgcolor=with_alpha(p["primary"], 0.10) if is_sel else (weekend_fill(p, p["surface_alt"]) if is_weekend(d) else p["surface_alt"]),
                 border=ft.Border.all(2 if is_sel else 1, p["primary"] if is_sel else p["border"]),
@@ -7038,9 +7328,13 @@ def main(page: ft.Page):
                 on_click=lambda _e, i=iso: _select(i),
                 content=ft.Column(body, spacing=2, tight=True, horizontal_alignment=ft.CrossAxisAlignment.STRETCH),
             )
-            return days_pick.wrap(iso, cell) if days_pick else cell
+            if not days_pick:
+                return cell
+            wrapper = days_pick.wrap(iso, cell)
+            # a task from the list dropped on the day gets that date
+            wrapper.content = drop_here(wrapper.content, lambda tid, i=iso: _move_here(tid, i), p, auto=todo_auto)
+            return wrapper
 
-        weeks = calendar.Calendar(firstweekday=0).monthdatescalendar(year, month)
         wd = SHORT_WEEKDAYS.get(lang, SHORT_WEEKDAYS["en"])
         grid: List[ft.Control] = [
             ft.Row(
@@ -7089,24 +7383,21 @@ def main(page: ft.Page):
             state["cal_adding"] = True
             render_active_tab(push=True)
 
-        if state["cal_adding"] and not vm:
-            # adding a task: the form takes the panel's place until it is saved or cancelled
-            day_panel = ft.Container(
-                width=sc(360),
-                content=make_card(
-                    padding=14,
-                    content=ft.Column(build_todo_form(in_calendar=True), horizontal_alignment=ft.CrossAxisAlignment.STRETCH, spacing=8, scroll=ft.ScrollMode.AUTO),
-                ),
-            )
-            return ft.Row([cal_card, ft.Container(width=10), day_panel], spacing=0, expand=True, vertical_alignment=ft.CrossAxisAlignment.STRETCH)
+        def _whole_list(_e):
+            state["planner_day"] = False
+            render_active_tab(push=True)
 
         day_panel = ft.Container(
-            width=sc(360),
+            expand=True,
             content=make_card(
                 padding=12,
                 content=ft.Column(
                     [
-                        ft.Text(nice_date(lang, sel_dt), size=fsc(14), weight=ft.FontWeight.BOLD, color=p["text"]),
+                        ft.Row([
+                            ft.IconButton(icon=ft.Icons.ARROW_BACK_ROUNDED, icon_size=ic_sc(17), icon_color=p["muted"],
+                                          tooltip=t("plan_all_tasks"), on_click=_whole_list),
+                            ft.Text(nice_date(lang, sel_dt), size=fsc(14), weight=ft.FontWeight.BOLD, color=p["text"], expand=True),
+                        ], spacing=4),
                         ft.ListView(controls=day_rows, spacing=6, expand=True),
                         ft.FilledButton(
                             content=ft.Text(t("todo_cal_add"), size=fsc(12), weight=ft.FontWeight.BOLD),
@@ -7124,23 +7415,167 @@ def main(page: ft.Page):
                 ),
             ),
         )
-        return ft.Row([cal_card, ft.Container(width=10), day_panel], spacing=0, expand=True, vertical_alignment=ft.CrossAxisAlignment.STRETCH)
+        state["cal_height"] = page.height
+        cal_live.update(cal=cal_card, day=day_panel)
+        return cal_card
+
+    def build_planner_tab() -> ft.Control:
+        """Tasks on the left (the list, the form, or one day), the calendar on the right."""
+        p = pal()
+        editing = state["editing_todo_id"] is not None
+        adding = bool(state["cal_adding"]) and not data_mgr.view_mode
+        build_todo_calendar_tab()
+        if editing or adding or state["planner_day"]:
+            todo_live["list"] = todo_live["head"] = None  # not on screen: a change redraws the page
+        if editing or adding:
+            left: ft.Control = make_card(
+                padding=14, expand=True, border_color=p["primary"] if editing else p["border"],
+                content=ft.Column(build_todo_form(in_calendar=not editing), horizontal_alignment=ft.CrossAxisAlignment.STRETCH,
+                                  spacing=8, scroll=ft.ScrollMode.AUTO))
+        elif state["planner_day"]:
+            left = cal_live["day"]
+        else:
+            left = build_todo_tab()
+        box = ft.Container(content=cal_live["cal"], expand=True)
+        cal_live["box"] = box
+        return ft.Row(
+            [ft.Container(width=min(sc(390), max(300, (page.width or 1536) * 0.3)),
+                          content=ft.Column([left], expand=True, horizontal_alignment=ft.CrossAxisAlignment.STRETCH)), box],
+            spacing=10, expand=True, vertical_alignment=ft.CrossAxisAlignment.STRETCH)
+
+    def build_home_tab() -> ft.Control:
+        """Today: what was spent and has to be paid, what has to be done, what was eaten."""
+        p = pal()
+        lang = data_mgr.language
+        vm = data_mgr.view_mode
+        today = date.today()
+        iso = today.isoformat()
+
+        def section(title: str, rows: List[ft.Control], empty: str = "") -> ft.Control:
+            body = rows or [ft.Text(empty, size=fsc(12), color=p["muted"])]
+            return make_card(padding=12, content=ft.Column(
+                [ft.Text(title, size=fsc(13.5), weight=ft.FontWeight.BOLD, color=p["text"]), *body],
+                spacing=8, horizontal_alignment=ft.CrossAxisAlignment.STRETCH, tight=True))
+
+        def line(icon: str, title: str, note: str, end: ft.Control, on_click=None) -> ft.Control:
+            return ft.Container(
+                ink=on_click is not None, on_click=on_click, border_radius=8, padding=ft.Padding(8, 6, 6, 6),
+                bgcolor=p["surface_alt"],
+                content=ft.Row([
+                    ft.Icon(icon, size=ic_sc(17), color=p["muted"]),
+                    ft.Column([ft.Text(title, size=fsc(12.5), color=p["text"], max_lines=1, overflow=ft.TextOverflow.ELLIPSIS),
+                               ft.Text(note, size=fsc(10.5), color=p["muted"], max_lines=1, overflow=ft.TextOverflow.ELLIPSIS)],
+                              spacing=0, tight=True, expand=True),
+                    end,
+                ], spacing=8, vertical_alignment=ft.CrossAxisAlignment.CENTER))
+
+        def money_text(value: float) -> ft.Text:
+            return ft.Text(fmt_money(value), size=fsc(12.5), weight=ft.FontWeight.BOLD, color=p["text"])
+
+        # --- money ---
+        def edit_entry(item: Dict[str, Any]):
+            switch_tab(0)
+            load_entry_for_edit(item)
+
+        spent = [e for e in data_mgr.entries if str(e.get("date", "")) == iso and e.get("recurring_id") is None]
+        spent_rows = [
+            line(CATEGORY_ICONS.get(str(e.get("category", "Other")), ft.Icons.RECEIPT_LONG_OUTLINED), str(e.get("description", "")),
+                 tr_category(lang, str(e.get("category", "Other"))), money_text(entry_amount(e)),
+                 None if data_mgr.entries_locked else (lambda _e, it=e: edit_entry(it)))
+            for e in spent
+        ]
+
+        def mark_paid(entry_id: int):
+            if vm:
+                return
+            data_mgr.toggle_recurring_entry_paid(entry_id)
+            render_data_change()
+
+        unpaid = sorted((e for e in data_mgr.entries if e.get("recurring_id") is not None and not e.get("paid")),
+                        key=lambda e: str(e.get("date", "")))
+        coming_rows = [
+            line(ft.Icons.AUTORENEW_ROUNDED, str(e.get("description", "")),
+                 f"{nice_date(lang, e.get('date', ''))} · {fmt_money(entry_amount(e))}",
+                 ft.OutlinedButton(content=ft.Text(t("home_mark_paid"), size=fsc(11)), disabled=vm,
+                                   on_click=lambda _e, i=e["id"]: mark_paid(i)))
+            for e in unpaid[:6]
+        ]
+        if len(unpaid) > 6:
+            coming_rows.append(ft.TextButton(content=ft.Text(t("todo_cal_more", n=len(unpaid) - 6), size=fsc(11.5)),
+                                             on_click=lambda _e: switch_tab(0)))
+        money_col: List[ft.Control] = [
+            section(t("home_spent_today"), spent_rows, t("home_spent_none")),
+            ft.FilledButton(content=titled(ft.Icons.ADD_ROUNDED, ft.Text(t("form_add_entry"), size=fsc(12), weight=ft.FontWeight.BOLD), ic_sc(16)),
+                            bgcolor=p["primary"], color=contrast_text_for_bg(p["primary"]), disabled=data_mgr.entries_locked,
+                            height=sc(CONTROL_H), on_click=open_new_entry, style=ft.ButtonStyle(shape=ft.RoundedRectangleBorder(radius=6))),
+            section(t("home_coming_up"), coming_rows, t("home_coming_none")),
+        ]
+
+        # --- tasks ---
+        by_date = data_mgr.todo_tasks_by_date()
+        overdue = sorted((tk for tk in data_mgr.todo_tasks if data_mgr.is_todo_overdue(tk, today)), key=lambda tk: str(tk.get("due_date")))
+        seen = {tk["id"] for tk in overdue}
+        due_today = [tk for tk in by_date.get(iso, []) if tk["id"] not in seen]
+        seen |= {tk["id"] for tk in due_today}
+        coming: List[ft.Control] = []
+        for ahead in range(1, 8):
+            day = today + timedelta(days=ahead)
+            for tk in by_date.get(day.isoformat(), []):
+                if tk["id"] in seen or tk.get("done"):
+                    continue
+                seen.add(tk["id"])
+                coming.append(line(ft.Icons.EVENT_OUTLINED, str(tk.get("title", "")), nice_date(lang, day), ft.Container(),
+                                   None if vm else (lambda _e, task=tk: load_todo_for_edit(task))))
+        task_col: List[ft.Control] = [
+            section(t("home_tasks_today"), [build_todo_row(tk) for tk in [*overdue, *due_today]], t("home_tasks_none")),
+            quick_today_field(),
+            section(t("home_next_7"), coming, t("home_next_none")),
+        ]
+
+        # --- food and what is owed ---
+        food_col: List[ft.Control] = []
+        if food.enabled:
+            food_col += build_food_view(page, data_mgr, food, "glance", p=p, t=t, on_changed=render_data_change, mobile=False, size=fsc).controls
+        waiting = owed(data_mgr)
+        if waiting:
+            rows = [
+                line(ft.Icons.FOLDER_SPECIAL_OUTLINED, project["name"], t("home_owed_count", n=waiting[project["share"]["trip"]]),
+                     ft.OutlinedButton(content=ft.Text(t("home_open"), size=fsc(11)),
+                                       on_click=lambda _e, pid=project["id"]: open_project_view_dialog(pid)))
+                for project in data_mgr.projects
+                if project.get("share") and project["share"].get("trip") in waiting
+            ]
+            food_col.append(section(t("home_you_owe"), rows))
+
+        def column(items: List[ft.Control]) -> ft.Column:
+            return ft.Column(items, spacing=10, expand=True, scroll=ft.ScrollMode.AUTO,
+                             horizontal_alignment=ft.CrossAxisAlignment.STRETCH)
+
+        return ft.Row([column(money_col), column(task_col), *([column(food_col)] if food_col else [])],
+                      spacing=12, expand=True, vertical_alignment=ft.CrossAxisAlignment.STRETCH)
+
+    def quick_today_field() -> ft.TextField:
+        def add(e):
+            title = (e.control.value or "").strip()
+            if not title or data_mgr.view_mode:
+                return
+            data_mgr.add_todo({"title": title, "due_date": date.today().isoformat()})
+            render_data_change()
+            show_toast(t("todo_toast_added"), kind="ok")
+
+        return make_textfield(hint_text=t("home_quick_add"), disabled=data_mgr.view_mode, on_submit=add)
 
     # --- Render & Shell Assembly ---
 
     def build_tab_by_index(idx: int, summary: Optional[Dict[str, Any]] = None) -> ft.Control:
+        if idx == IDX_HOME:
+            return build_home_tab()
         if idx == 0:
             return build_transactions_tab()
-        if idx == 1:
-            return build_recurring_tab()
-        if idx == 2:
-            return build_impulse_tab(summary=summary)
         if idx == 3:
-            return build_savings_tab(summary=summary)
+            return build_goals_tab(summary=summary)
         if idx == IDX_TODO:
-            return build_todo_tab()
-        if idx == IDX_CAL:
-            return build_todo_calendar_tab()
+            return build_planner_tab()
         if idx in FOOD_VIEWS:
             return build_food_view(page, data_mgr, food, FOOD_VIEWS[idx], p=pal(), t=t, on_changed=render_data_change, mobile=False, size=fsc)
         return build_analytics_tab(summary=summary)
@@ -7148,9 +7583,20 @@ def main(page: ft.Page):
     def render_active_tab(summary: Optional[Dict[str, Any]] = None, push: bool = False):
         idx = state["active_tab"]
         slot = tab_slots[idx]
+        old = dict(rec_live)
         view = build_tab_by_index(idx, summary=summary)
-        if idx not in FOOD_VIEWS or not keep_scroll(slot.content, view):
+        bills = idx == 0 and state["money_view"] == "bills"
+        if (bills and drawn.get(0) == "bills" and slot.content is not None and old
+                and len(slot.content.controls) == len(view.controls) == 2):
+            # the list of bills stays where it was scrolled: it is refilled, and the right side swapped
+            fresh = dict(rec_live)
+            slot.content.controls[1].content = view.controls[1].content
+            old["list"].controls = list(fresh["list"].controls)
+            old["right"].controls = [*fresh["right"].controls[:-1], old["list"]]
+            rec_live.update(right=old["right"], list=old["list"])
+        elif idx in (0, 4, IDX_TODO) or not keep_scroll(slot.content, view):
             slot.content = view
+        drawn[idx] = "bills" if bills else ""
         tab_versions[idx] = state["data_version"]
         if push:
             try:
@@ -7166,25 +7612,8 @@ def main(page: ft.Page):
             show_toast(t("dlg_new_month_title") + f": {old_m} → {new_m}", kind="info", duration_sec=5.0)
 
     def refresh_rec_view() -> None:
-        """Redraw the Recurring tab without moving its list: the old form, header and list are refilled
-        from a freshly built tab. Falls back to rebuilding the tab when it is not on screen."""
-        old = dict(rec_live)
-        if not old or state["active_tab"] != 1:
-            render_active_tab(push=True)
-            return
-        build_recurring_tab()  # builds a fresh tree; rec_live now points at its parts
-        fresh = dict(rec_live)
-        old["left"].content = fresh["left"].content
-        old["list"].controls = list(fresh["list"].controls)
-        old["right"].controls = [*fresh["right"].controls[:-1], old["list"]]
-        rec_live.update(old)
-        tab_versions[1] = state["data_version"]
-        try:
-            old["left"].update()
-            old["right"].update()
-            old["list"].update()
-        except Exception:
-            render_active_tab(push=True)
+        """The bill form or the list of bills changed: draw Money again, scrolled as it was."""
+        render_active_tab(push=True)
 
     def render_data_change():
         _render_data_change()
@@ -7206,13 +7635,6 @@ def main(page: ft.Page):
         except Exception:
             pass
         idx = state["active_tab"]
-        if idx == 1 and rec_live:
-            refresh_rec_view()
-            try:
-                sidebar_container.update()
-            except Exception:
-                page.update()
-            return
         render_active_tab(summary=s, push=False)
         try:
             sidebar_container.update()
@@ -7224,7 +7646,7 @@ def main(page: ft.Page):
         food.reload()  # a restored backup replaces the file
         tell_set_aside(page, food, t)
         if state["active_tab"] in FOOD_VIEWS and not food.enabled:
-            state["active_tab"] = 0
+            state["active_tab"] = IDX_HOME
         state["data_version"] += 1
         active_idx = state["active_tab"]
         for i, slot in enumerate(tab_slots):
@@ -7233,24 +7655,55 @@ def main(page: ft.Page):
                 slot.content = None
                 tab_versions[i] = -1
         s = data_mgr.compute_summary()
-        sidebar_container.visible = current_section() == "finance"
+        sidebar_container.visible = kpi_visible()
         top_bar_slot.content = build_top_bar()
         build_view_banner()
-        sidebar_container.width = round(SIDEBAR_WIDTH * (0.4 + 0.6 * data_mgr.ui_scale))
         render_sidebar(summary=s)
-        render_tab_bar()
+        render_section_switch()
         render_active_tab(summary=s, push=False)
         page.update()
 
     # Global Keyboard Shortcuts (Ctrl+F, Ctrl+S, Ctrl++/-/0, Esc)
+    def lock_now() -> None:
+        extra = [ft.TextButton(content=ft.Text(t("users_switch")), on_click=lambda _e: users_ui.open_switcher(page, pal(), t))
+                 ] if users_ui.several(page) else []
+        controller = getattr(page, "_budget_sync", None)
+        check = controller.engine.password_is_right if controller and controller.engine.account else None
+        app_lock.show_lock(page, data_mgr.base_dir, t, pal(), extra, check)
+
+    minimised_at = [0.0]
+
+    def on_window_event(e) -> None:
+        kind = str(getattr(e, "type", "")).lower()
+        if "minimize" in kind:
+            minimised_at[0] = time.monotonic()
+        elif "restore" in kind and minimised_at[0]:
+            if time.monotonic() - minimised_at[0] >= app_lock.RELOCK_AFTER:
+                lock_now()
+            minimised_at[0] = 0.0
+
+    page.window.on_event = on_window_event
+
     async def on_keyboard_event(e: ft.KeyboardEvent):
+        if app_lock.locked(page):
+            return  # no shortcuts behind the lock
         key_u = (e.key or "").upper()
+        if e.ctrl and key_u == "L":
+            lock_now()
+            return
         if e.ctrl:
             if key_u == "S":
                 do_manual_save()
+            elif key_u == "N":
+                open_new_entry()
             elif key_u == "F":
                 if state["active_tab"] != 0:
                     switch_tab(0)
+                if state["money_view"] == "bills" or "search" in data_mgr.hidden_panels:
+                    if "search" in data_mgr.hidden_panels:
+                        data_mgr.toggle_panel("search")
+                    state["money_view"] = "ledger"
+                    render_active_tab(push=True)
                 sf = state.get("search_field")
                 if sf is not None:
                     try:
@@ -7264,8 +7717,13 @@ def main(page: ft.Page):
             elif key_u in ("0", "NUMPAD 0"):
                 reset_ui_scale()
         elif key_u == "ESCAPE":
+            if (state["active_tab"] == 0 and state.get("tx_panel") in ("form", "bill") and state["editing_entry_id"] is None
+                    and state["editing_rec_id"] is None):
+                close_entry_panel()
+                return
             changed = False
             if state["editing_entry_id"] is not None:
+                state["tx_panel"] = "overview"
                 reset_tx_form()
                 changed = True
             if state["editing_rec_id"] is not None:
@@ -7286,7 +7744,9 @@ def main(page: ft.Page):
     page.on_keyboard_event = on_keyboard_event
 
     def on_window_resize(_e):
-        if state["active_tab"] in (0, 2) and (is_narrow() != state.get("narrow") or (state["active_tab"] == 0 and (side_panel_fits() != state["has_side"] or wide_screen() != state.get("wide")))):
+        if state["active_tab"] in (0, 3) and (is_narrow() != state.get("narrow") or (state["active_tab"] == 0 and (side_panel_fits() != state["has_side"] or wide_screen() != state.get("wide")))):
+            render_active_tab(push=True)
+        elif state["active_tab"] == IDX_TODO and abs((page.height or 0) - (state.get("cal_height") or 0)) > 20:
             render_active_tab(push=True)
 
     page.on_resize = on_window_resize
@@ -7300,21 +7760,17 @@ def main(page: ft.Page):
 
     # Mount Root Layout
     apply_page_theme()
-    right_workspace = ft.Column(
-        [tab_bar_slot, tab_stack],
+    workspace = ft.Column(
+        [top_bar_slot, view_banner_slot, sidebar_container, tab_stack],
         spacing=0,
         expand=True,
+        horizontal_alignment=ft.CrossAxisAlignment.STRETCH,
     )
-    main_split = ft.Row(
-        [sidebar_container, right_workspace],
+    root = ft.Row(
+        [section_switch_slot, workspace],
         spacing=0,
         expand=True,
         vertical_alignment=ft.CrossAxisAlignment.STRETCH,
-    )
-    root = ft.Column(
-        [top_bar_slot, view_banner_slot, main_split],
-        spacing=0,
-        expand=True,
     )
     page.add(root)
     # open where the app was closed (render_all steps back from Food if it has been switched off since)
@@ -7322,9 +7778,9 @@ def main(page: ft.Page):
     valid = range(len(tab_slots))
     for section, idx in (place.get("section_tab") or {}).items():
         if section in state["section_tab"] and idx in valid:
-            state["section_tab"][section] = idx
+            state["section_tab"][section] = MERGED.get(idx, idx)
     if place.get("tab") in valid:
-        state["active_tab"] = place["tab"]
+        state["active_tab"] = MERGED.get(place["tab"], place["tab"])
     render_all()
 
 
@@ -7342,7 +7798,9 @@ def main(page: ft.Page):
         apply_page_theme()
         render_all()
 
-    if sync_ui.start(page, data_mgr, t, after_sync, palette=pal).signed_in:
+    controller = sync_ui.start(page, data_mgr, t, after_sync, palette=pal)
+    controller.on_shared = lambda lines: show_toast("\n".join(lines[:4]), kind="info", duration_sec=6)
+    if controller.signed_in:
         render_all()  # show the top bar button
     if not data_mgr.onboarding_completed:
         open_onboarding_dialog()
@@ -7353,6 +7811,8 @@ def main(page: ft.Page):
         old_m, new_m = data_mgr.rollover_notice
         data_mgr.rollover_notice = None
         announce_new_period(old_m, new_m)
+    page._budget_locked = False  # a rebuilt app (another user) starts afresh
+    lock_now()  # last, so it lies over anything that popped up while opening
 
 
 if __name__ == "__main__":

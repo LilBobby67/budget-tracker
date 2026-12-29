@@ -116,6 +116,35 @@ NOTES: Dict[str, Dict[str, List[str]]] = {
             "На телефоне: дата выбирается одним нажатием.",
         ],
     },
+    "2.25.0": {
+        "en": [
+            'PC: a new layout, with a menu on the left, a Today page, and Money, Savings & wishlist, Planner, Meals and Body & progress.',
+            'PC: the money figures are one slim bar; the arrow opens all of them.',
+            'PC: drag a task from the list onto a calendar day to give it that date.',
+            'PC: now also has shared projects, receipt scanning, task photos and a PIN lock.',
+            'Phone: Done and Tomorrow on a task notification no longer open the app.',
+            'Phone: a notification stays after you tap it, until you swipe it away or use a button.',
+            'Phone: Settings has a button that shows this note again.',
+        ],
+        "et": [
+            'Arvutis: uus kujundus: menüü vasakul, leht Täna ning Raha, Säästud ja soovid, Planeerija, Toidukorrad ja Keha ja areng.',
+            'Arvutis: rahanäitajad on ühel kitsal ribal; nool avab need kõik.',
+            'Arvutis: lohista ülesanne loendist kalendripäevale, et anda sellele kuupäev.',
+            'Arvutis on nüüd ka jagatud projektid, tšeki skannimine, ülesannete fotod ja PIN-lukk.',
+            'Telefonis: ülesande teate nupud Tehtud ja Homme ei ava enam rakendust.',
+            'Telefonis: teade jääb pärast puudutamist alles, kuni pühid selle ära või kasutad nuppu.',
+            'Telefonis: Seadetes on nupp, mis näitab seda teadet uuesti.',
+        ],
+        "ru": [
+            'ПК: новый дизайн: меню слева, страница «Сегодня», а также «Деньги», «Накопления и желания», «Планировщик», «Питание» и «Тело и прогресс».',
+            'ПК: денежные показатели собраны в одну узкую строку; стрелка открывает все.',
+            'ПК: перетащите задачу из списка на день календаря, чтобы назначить дату.',
+            'ПК: теперь тоже есть общие проекты, сканирование чеков, фото задач и PIN-код.',
+            'Телефон: кнопки «Готово» и «Завтра» в уведомлении о задаче больше не открывают приложение.',
+            'Телефон: уведомление остаётся после нажатия, пока вы не смахнёте его или не нажмёте кнопку.',
+            'Телефон: в настройках есть кнопка, чтобы снова показать это сообщение.',
+        ],
+    },
 }
 
 
@@ -167,6 +196,20 @@ def show_once(page: ft.Page, root: str, data_mgr: Any, t: Callable[..., str], p:
     versions = [v for v, _ in due(root, bool(getattr(data_mgr, "onboarding_completed", True)), version, notes)]
     if not versions:
         return False
+    _open(page, data_mgr, t, p, version, versions, notes)
+    return True
+
+
+def show_again(page: ft.Page, data_mgr: Any, t: Callable[..., str], p: Optional[Dict[str, str]] = None,
+               version: str = APP_VERSION, notes: Optional[Dict[str, Dict[str, List[str]]]] = None) -> None:
+    """Settings: the latest note once more. A build without its own note shows the newest one there is."""
+    notes = NOTES if notes is None else notes
+    latest = max([v for v in notes if _key(v) <= _key(version)] or notes, key=_key)
+    _open(page, data_mgr, t, p, latest, [latest], notes)
+
+
+def _open(page: ft.Page, data_mgr: Any, t: Callable[..., str], p: Optional[Dict[str, str]], version: str,
+          versions: List[str], notes: Dict[str, Dict[str, List[str]]]) -> None:
     lang = getattr(data_mgr, "language", "en")
     p = p or {}
     color = p.get("text")
@@ -185,4 +228,3 @@ def show_once(page: ft.Page, root: str, data_mgr: Any, t: Callable[..., str], p:
         content=ft.Column(body, spacing=8, tight=True, width=340),
         actions=[ft.FilledButton(content=ft.Text(t("whatsnew_ok")), on_click=lambda _e: page.pop_dialog())],
     ))
-    return True

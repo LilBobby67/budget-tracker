@@ -196,9 +196,11 @@ def test_a_tapped_notification_leads_to_what_it_is_about(tmp_path):
 
     assert tap(planned.payload) == [("open", task["id"])]
     assert tap(planned.payload, "open") == [("open", task["id"])]
-    assert tap(planned.payload, "tomorrow") == ["todo", "changed", "moved"]
-    assert tap(planned.payload, "done") == ["todo", ("done", task["id"])] and m.todo_tasks[0]["done"]
-    assert tap(planned.payload, "done") == ["todo"] and m.todo_tasks[0]["done"]  # a second tap does not reopen it
+    assert tap(planned.payload, "tomorrow") == ["changed", "moved"]  # nothing on screen is moved
+    day_after = (date.today() + timedelta(days=2)).isoformat()  # it was shown tomorrow
+    assert m.todo_tasks[0]["notify_date"] == day_after
+    assert tap(planned.payload, "done") == [("done", task["id"])] and m.todo_tasks[0]["done"]
+    assert tap(planned.payload, "done") == [] and m.todo_tasks[0]["done"]  # a second tap does not reopen it
 
     other = dict(json.loads(planned.payload), who="someone")
     assert tap(json.dumps(other)) == [] and tap("") == []
@@ -208,3 +210,13 @@ def test_a_tapped_notification_leads_to_what_it_is_about(tmp_path):
                             ({"kind": "bill"}, ("money", 1)), ({"kind": "payday"}, ("money", 0)),
                             ({"kind": "purchase"}, ("money", 3))):
         assert tap(json.dumps(dict(about, who=who))) == [expected]
+
+
+def test_a_tomorrow_press_that_arrives_a_day_later_still_means_that_day(tmp_path):
+    m = _manager(tmp_path)
+    today = date.today()
+    task = m.add_todo({"title": "Call", "notify_date": today.isoformat(), "notify_time": "09:00"})
+    reminders.snooze_tomorrow(m, task, (today - timedelta(days=1)).isoformat())  # pressed yesterday, app closed
+    assert m.todo_tasks[0]["notify_date"] == today.isoformat()
+    reminders.snooze_tomorrow(m, m.todo_tasks[0], (today - timedelta(days=5)).isoformat())  # an old one, pressed now
+    assert m.todo_tasks[0]["notify_date"] == (today + timedelta(days=1)).isoformat()

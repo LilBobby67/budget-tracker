@@ -76,6 +76,7 @@ def test_desktop_entry_form_uses_shared_validation(storage_dir, price, saved):
                 return control
         raise AssertionError("entry form not found")
 
+    open_entry_form(page)
     fields = [c for c in walk(page.controls) if isinstance(c, ft.TextField)]
     handler = submit_button().on_click
     state = inspect.getclosurevars(handler).nonlocals["state"]
@@ -150,40 +151,54 @@ def desktop_tab_buttons(page):
     for control in walk([page.controls]):
         handler = getattr(control, "on_click", None)
         code = getattr(handler, "__code__", None)
-        if code and "switch_tab" in code.co_freevars and handler.__defaults__:
+        if code and "switch_tab" in code.co_freevars and handler.__defaults__ and isinstance(handler.__defaults__[0], int):
             found[handler.__defaults__[0]] = handler
     return found
 
 
-def desktop_section(page, key):
-    for control in walk([page.controls]):
-        handler = getattr(control, "on_click", None)
-        code = getattr(handler, "__code__", None)
-        if code and "switch_section" in code.co_freevars and handler.__defaults__ == (key,):
-            handler(None)
+def desktop_button(page, name):
+    """The first control whose click handler is the function called ``name``."""
+    return next(c for c in walk(page.controls) if getattr(getattr(c, "on_click", None), "__name__", "") == name)
+
+
+def show_all_bills(page):
+    """Money's list of recurring bills, in place of the transactions."""
+    for control in walk(page.controls):
+        code = getattr(getattr(control, "on_click", None), "__code__", None)
+        if code and "show_bills" in code.co_freevars:
+            control.on_click(None)
             return
-    raise AssertionError(f"no {key} section button")
+    raise AssertionError("no All bills button")
+
+
+def open_entry_form(page):
+    """The desktop entry form is closed until "New entry" is pressed."""
+    button = next(c for c in walk(page.controls) if getattr(getattr(c, "on_click", None), "__name__", "") == "open_new_entry")
+    button.on_click(None)
+
+
+def desktop_section(page, key):
+    """Go to a section: the menu lists every screen, so this opens the section's first one."""
+    desktop_tab_buttons(page)[{"finance": 0, "todo": 5, "food": 7}[key]](None)
 
 
 def test_every_desktop_tab_builds_and_the_todo_form_shows_notification_fields(storage_dir):
     page = fake_page()
     budget_desktop_ui.main(page)
     finance = desktop_tab_buttons(page)
-    assert sorted(finance) == [0, 1, 2, 3, 4]
+    assert sorted(finance) == [0, 3, 4, 5, 11]  # the menu holds every screen
     for index in sorted(finance):
         finance[index](None)
         assert list(walk([page.controls]))
     desktop_section(page, "todo")
     buttons = desktop_tab_buttons(page)
-    assert sorted(buttons) == [5, 6]  # only the open section's tabs are shown
-    for index in sorted(buttons):
-        buttons[index](None)
-        assert list(walk([page.controls]))
+    buttons[5](None)
+    assert list(walk([page.controls]))
     desktop_section(page, "finance")
-    assert sorted(desktop_tab_buttons(page)) == [0, 1, 2, 3, 4]
     desktop_section(page, "todo")
     buttons = desktop_tab_buttons(page)
-    buttons[5](None)  # To-Do: switch the notification option on and look for its date and time
+    buttons[5](None)  # Planner: a new task, with the notification option on, shows its date and time
+    desktop_button(page, "new_task").on_click(None)
     box = next(c for c in walk([page.controls]) if isinstance(c, ft.Checkbox) and c.on_change is not None)
     box.value = True
     box.on_change(MagicMock(control=box))
@@ -197,10 +212,11 @@ def test_desktop_recurring_edit_keeps_its_list(storage_dir, monkeypatch):
         m.add_recurring_bill({"description": f"Bill {n}", "price": 10 + n, "start_date": "2026-01-01"})
     page = fake_page()
     budget_desktop_ui.main(page)
-    desktop_tab_buttons(page)[1](None)
+    desktop_tab_buttons(page)[0](None)
+    show_all_bills(page)
 
     def bills_list():
-        return next(c for c in walk([page.controls]) if isinstance(c, ft.ListView) and len(c.controls) == 3)
+        return next(c for c in walk([page.controls]) if isinstance(c, ft.Column) and c.scroll and len(c.controls) == 3)
 
     before = bills_list()
     edit = next(c for c in walk(before) if isinstance(c, ft.IconButton) and c.icon == ft.Icons.EDIT_OUTLINED)
@@ -425,3 +441,30 @@ def test_phone_task_popup_keeps_extras_behind_chips(storage_dir, monkeypatch):
     saved = bdm.BudgetDataManager(base_dir=str(storage_dir)).todo_tasks[-1]
     assert (saved["title"], saved["amount"], saved["folder"]) == ("Buy paint", 12.0, "Home")
 
+
+
+def test_today_page_shows_bills_and_tasks_and_marks_a_bill_paid(storage_dir, monkeypatch):
+    monkeypatch.setattr(ft.BaseControl, "update", lambda self: None)  # no real page behind the controls
+    m = bdm.BudgetDataManager(base_dir=str(storage_dir))
+    m.add_recurring_bill({"description": "Rent", "price": 100, "start_date": "2026-01-01"})
+    m.sync_recurring_bills_for_current_month()
+    m.add_todo({"title": "Water the plants", "due_date": date.today().isoformat()})
+    page = fake_page()
+    budget_desktop_ui.main(page)
+    desktop_tab_buttons(page)[11](None)
+    shown = texts(page.controls[0])
+    assert "Rent" in shown and "Water the plants" in shown
+    paid = next(c for c in walk(page.controls) if isinstance(c, ft.OutlinedButton) and "Mark paid" in texts(c))
+    paid.on_click(None)
+    assert all(e.get("paid") for e in bdm.BudgetDataManager(base_dir=str(storage_dir)).entries if e.get("recurring_id"))
+    assert "All bills are paid." in texts(page.controls[0])
+
+
+def test_a_task_dropped_on_a_day_moves_there_and_keeps_its_length(storage_dir):
+    m = bdm.BudgetDataManager(base_dir=str(storage_dir))
+    loose = m.add_todo({"title": "Loose"})
+    span = m.add_todo({"title": "Trip", "start_date": "2026-03-02", "due_date": "2026-03-04"})
+    assert m.move_todo_to_day(loose["id"], date(2026, 3, 10))["due_date"] == "2026-03-10"
+    moved = m.move_todo_to_day(span["id"], date(2026, 3, 30))
+    assert (moved["start_date"], moved["due_date"]) == ("2026-03-30", "2026-04-01")
+    assert m.move_todo_to_day(span["id"], date(2026, 3, 30)) is None  # already there

@@ -1804,7 +1804,7 @@ class _Screen:
         simple = self.store.simple() and self.store.data["targets"]["kcal"]
         dash: List[ft.Control] = [ft.Container(self.summary_wide(), expand=not simple)]
         if self.store.data["water_on"]:
-            dash.append(ft.Container(self.water_card(), width=self.size(330)))
+            dash.append(ft.Container(self.water_card(), width=min(self.size(330), (self.page.width or 1380) * 0.24)))
         if simple:  # the gauges are narrow: the week so far fills the rest of the row
             dash.append(ft.Container(self.week_so_far(), expand=True))
         first, second = ([self.meal_card(m) for m in group] for group in (("breakfast", "dinner"), ("lunch", "snack")))
@@ -1877,7 +1877,7 @@ class _Screen:
             planning = [(ft.Icons.EVENT_REPEAT, "food_prep", lambda e: self.prep_dialog(recipe, food)),
                         (ft.Icons.ADD_SHOPPING_CART, "food_shop", lambda e: self.shop(recipe))]
         pin_icon = ft.Icons.PUSH_PIN if pinned else ft.Icons.PUSH_PIN_OUTLINED
-        if self.mobile:  # one line each: the rest is in the menu, with its names written out
+        if self.mobile or getattr(self, "compact", False):  # one line each: the rest is in a menu, with its names
             if pinned:
                 label.controls[0] = ft.Row(
                     [ft.Icon(ft.Icons.PUSH_PIN, size=self.size(13), color=self.p["primary_text"]),
@@ -2131,6 +2131,75 @@ class _Screen:
                 spacing=4,
             ))
         return [self.section(self.t("food_my_meals"), rows, self.t("food_no_meals"))]
+
+    # --- PC pages that hold two views at once ---
+
+    def meals_wide(self) -> ft.Control:
+        """PC: the day's meals, with the saved foods, recipes and meals beside them (under them when narrow)."""
+        if (self.page.width or 1380) < self.size(1150):
+            day, saved = self.today(), self.side_list()
+            return self.scroller([*day.controls, *saved.controls])
+        return ft.Row(
+            [ft.Container(self.today(), expand=True), ft.Container(self.side_list(), width=self.size(320))],
+            spacing=12, expand=True, vertical_alignment=ft.CrossAxisAlignment.STRETCH)
+
+    def side_list(self) -> ft.Control:
+        recipes = {f"r:{r['id']}": r for r in self.store.data["recipes"]}
+        holder = ft.Column(spacing=10, tight=True, horizontal_alignment=ft.CrossAxisAlignment.STRETCH)
+
+        def fill(query: str = "") -> None:
+            wanted = query.strip().casefold()
+            match = lambda items: [f for f in items if wanted in f["name"].casefold()]
+            self.compact = True  # a narrow column: each row's actions go into its menu
+            holder.controls = [
+                self.section(self.t("food_my_foods"), [self.food_row(f) for f in match(self.store.own_foods())], self.t("food_no_foods")),
+                self.section(self.t("food_my_recipes"), [self.food_row(f, recipes[f["key"]]) for f in match(self.store.recipe_foods())],
+                             self.t("food_no_recipes")),
+                *([] if wanted else self.meal_list()),
+            ]
+            self.compact = False
+
+        def search(e) -> None:
+            fill(e.control.value or "")
+            holder.update()
+
+        fill()
+        bar = ft.Row(
+            [self.button(self.t("food_new_food"), lambda e: self.edit_food(), filled=True, icon=ft.Icons.ADD),
+             self.button(self.t("food_new_recipe"), lambda e: self.edit_recipe(), icon=ft.Icons.MENU_BOOK_OUTLINED)],
+            wrap=True, spacing=8, run_spacing=8,
+        )
+        box = self.field(self.t("food_search_mine"), dense=True, on_change=search)
+        return self.scroller([bar, box, *self.batch_list(), holder])
+
+    def health_wide(self) -> ft.Control:
+        """PC: eating statistics and the body side by side, under one choice of period."""
+        stats = self.store.stats(self.store.period)
+        if stats["logged"]:
+            eating = [*self.overview(stats), self.muted(self.t("food_st_note"), 10.5)]
+            breakdowns = self.breakdowns(stats)
+        else:
+            eating, breakdowns = [self.muted(self.t("food_st_empty"))], []
+        tracked = bool(self.store.data["mood_track"])
+        pause = [card for card in [self.break_card()] if card]
+        first = [self.calories_card(), *eating, *breakdowns]
+        second = [self.weight_card(), *self.activity_card(stacked=True), *self.activity_history()]
+        third = [*([self.mood_card(stacked=True), self.mood_history()] if tracked else []), self.bmi_card(), *pause, self.plan_card()]
+        columns = ft.Row(
+            [ft.Container(self.scroller(c), expand=True) for c in (first, second, third)],
+            spacing=12, expand=True, vertical_alignment=ft.CrossAxisAlignment.STRETCH)
+        return ft.Column([self.period_picker(), columns], spacing=10, expand=True, horizontal_alignment=ft.CrossAxisAlignment.STRETCH)
+
+    def glance(self) -> ft.Control:
+        """For the PC's Today page: today's figures, water and what was planned."""
+        self.store.day = date.today().isoformat()
+        planned = self.planned_card()
+        return ft.Column([
+            self.summary(),
+            *([self.water_card()] if self.store.data["water_on"] else []),
+            *([planned] if planned else []),
+            self.button(self.t("food_add"), lambda e: self.add_food(), icon=ft.Icons.ADD),
+        ])
 
     # --- view: progress ---
 
@@ -2652,7 +2721,8 @@ def build_food_view(
     if store.finish_break():
         page.show_dialog(ft.SnackBar(content=ft.Text(t("break_over", kcal=_num(store.data["targets"]["kcal"])))))
     screen = _Screen(page, data_mgr, store, p, t, mobile, size, on_changed)
-    return {"today": screen.today, "library": screen.library, "progress": screen.progress, "body": screen.body}[view]()
+    return {"today": screen.today, "library": screen.library, "progress": screen.progress, "body": screen.body,
+            "meals": screen.meals_wide, "health": screen.health_wide, "glance": screen.glance}[view]()
 
 
 def tell_set_aside(page: ft.Page, store: Nutrition, t: Callable[..., str]) -> None:

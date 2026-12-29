@@ -169,7 +169,7 @@ def show_lock(page: ft.Page, folder: str, t: Callable[..., str], p: Dict[str, st
         alignment=ft.MainAxisAlignment.CENTER, scroll=ft.ScrollMode.ADAPTIVE,
     )
     page.show_dialog(ft.AlertDialog(
-        modal=True, bgcolor=p["bg"], inset_padding=ft.Padding(0, 0, 0, 0), content_padding=ft.Padding(0, 0, 0, 0),
+        modal=True, bgcolor=p["bg"], barrier_color=p["bg"],  # nothing shows round it when a window grows inset_padding=ft.Padding(0, 0, 0, 0), content_padding=ft.Padding(0, 0, 0, 0),
         shape=ft.RoundedRectangleBorder(radius=0), on_dismiss=back_pressed,
         content=ft.Container(content=body, alignment=ft.Alignment.CENTER, width=page.width or 400,
                              height=page.height or 800),

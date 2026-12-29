@@ -89,6 +89,35 @@ v2.15.1 fixes a crash when searching for an ingredient while making a recipe (se
   ready-made and price notes only show once a ready-made food is picked or a price typed.
 - Not yet seen on a real phone.
 
+## PC: phone features brought over (after v2.24.0, not released)
+
+The PC app now has: shared projects (invite codes, splitting, paying, member removal, news as a
+toast), receipt scan from a picture file, task photos, PIN lock (on opening, after a minute
+minimised, Ctrl+L), undo after deletes, category auto-fill, the daily/weekly figure, and the
+one-tap date picker. `photos_ui.py` holds the PC photo block.
+
+Left out on purpose as touch or phone things: swipe between tabs, the + that hides on scroll,
+system notification buttons, taking a photo with the camera.
+
+PC layout redesign (released in v2.25.0): left menu with seven screens, a header per screen and
+the money figures as one slim bar on Today, Money and Analytics (the arrow opens all eight).
+- Today (`IDX_HOME`): today's purchases and unpaid bills, today's and the next tasks, food and water, what you owe.
+- Money: transactions table; the right panel switches between Purchase and Recurring bill; "All bills" shows the
+  bill list in place of the transactions.
+- Savings & wishlist: savings and impulse control on one page.
+- Planner: task list, form or chosen day on the left, calendar on the right (multi-day tasks inside the day boxes);
+  a task dragged from the list onto a day gets that date (`move_todo_to_day`).
+- Meals: the day with saved foods beside it. Body & progress: eating statistics and body figures together.
+Old tab numbers still work: `MERGED` in `budget_desktop_ui.py` sends them to the page that now holds them.
+Mockups: the private artifact "Quillo PC redesign". Copies of the files from before each step are in
+`../pc_before_redesign/` and `../pc_before_merge/`.
+On PC the Extra income form starts closed (its button opens it).
+
+Android notifications (released in v2.25.0, untried on a phone): a tap opens the app and leaves the
+notification in the shade; a task's Done and Tomorrow buttons remove it without opening the app. With the app
+closed, Android keeps the press and it is applied at the next opening, so a "Tomorrow" reminder is only planned
+then. Scheduling it at once would need a changed copy of the flet-notifications Dart code.
+
 ## Setup
 
 The budget data and `API.env` are not in the repository (it is public). Data comes over with the app's sync;

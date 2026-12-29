@@ -112,8 +112,8 @@ def test_desktop_food_tabs_build_with_data(tmp_path, monkeypatch):
     budget_desktop_ui.main(page)
     desktop_section(page, "food")
     buttons = desktop_tab_buttons(page)
-    assert sorted(buttons) == [7, 8, 9, 10]
-    for index in sorted(buttons):
+    assert sorted(buttons) == [0, 3, 4, 5, 7, 10, 11]
+    for index in (7, 10):
         buttons[index](None)
         assert list(walk([page.controls]))
 
@@ -130,15 +130,15 @@ def test_calorie_chart_returns_to_this_week_after_a_tab_switch(tmp_path, monkeyp
     def titles():
         return [c.value for c in walk([page.controls]) if isinstance(c, ft.Text) and c.value in ("This week", "Last week")]
 
-    desktop_tab_buttons(page)[9](None)
+    desktop_tab_buttons(page)[10](None)
     back = next(c for c in walk([page.controls]) if isinstance(c, ft.IconButton) and c.icon == ft.Icons.CHEVRON_LEFT_ROUNDED
                 and "go" in getattr(c.on_click, "__qualname__", "") and "calories" in c.on_click.__qualname__)
     back.on_click(None)
-    assert titles() == ["Last week"]
+    assert titles()[0] == "Last week"  # the first is the calorie chart's; the activity history has its own
 
     desktop_tab_buttons(page)[7](None)
-    desktop_tab_buttons(page)[9](None)
-    assert titles() == ["This week"]
+    desktop_tab_buttons(page)[10](None)
+    assert titles()[0] == "This week"
 
 
 def test_statistics_cover_finished_days(tmp_path):
@@ -471,11 +471,11 @@ def test_both_apps_open_where_they_were_closed(tmp_path, monkeypatch):
     page = fake_page()
     budget_desktop_ui.main(page)
     desktop_section(page, "food")
-    desktop_tab_buttons(page)[9](None)  # Food > Eating
+    desktop_tab_buttons(page)[10](None)  # Body & progress
 
     again = fake_page()
     budget_desktop_ui.main(again)
-    assert sorted(desktop_tab_buttons(again)) == [7, 8, 9, 10]
+    assert sorted(desktop_tab_buttons(again)) == [0, 3, 4, 5, 7, 10, 11]
     assert any(c.value == "This week" for c in walk([again.controls]) if isinstance(c, ft.Text))
 
     save_place(str(tmp_path), {"section": "food", "tab": 3, "todo": "calendar", "food": "library"})

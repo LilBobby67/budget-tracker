@@ -4713,6 +4713,28 @@ class BudgetDataManager:
         return task
 
     @_transaction("continue")
+    def move_todo_to_day(self, task_id: int, day: date) -> Optional[Dict[str, Any]]:
+        """Give an open task a date. A multi-day task starts that day and keeps its length; its
+        notification date moves by the same number of days."""
+        task = self._todo_by_id(task_id)
+        if task is None or self.view_mode or task.get("done"):
+            return None
+        due = parse_iso_date(str(task.get("due_date") or ""))
+        start = parse_iso_date(str(task.get("start_date") or "")) if due else None
+        first = start or due
+        if first == day:
+            return None
+        task["due_date"] = (day + (due - first) if due else day).isoformat()
+        if start:
+            task["start_date"] = day.isoformat()
+        notify = parse_iso_date(str(task.get("notify_date") or ""))
+        if notify and first:
+            task["notify_date"] = (notify + (day - first)).isoformat()
+        self._sync_todo_bill(task)
+        self.save_config()
+        return task
+
+    @_transaction("continue")
     def move_todo_to_today(self, task_id: int, today: Optional[date] = None) -> Optional[Dict[str, Any]]:
         """Put an overdue open task on today. A multi-day task starts today and keeps its length; its
         notification date moves by the same number of days."""

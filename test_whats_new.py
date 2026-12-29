@@ -2,6 +2,7 @@ from unittest.mock import MagicMock
 
 import flet as ft
 
+import types
 import whats_new
 
 NOTES = {"1.0.0": {"en": ["old"]}, "2.0.0": {"en": ["two"], "et": ["kaks"]}, "3.0.0": {"en": ["three"]}}
@@ -58,3 +59,10 @@ def _walk(node):
                 yield from _walk(c)
         elif child is not None and not isinstance(child, str):
             yield from _walk(child)
+
+
+def test_show_again_repeats_the_latest_note():
+    page = MagicMock()
+    whats_new.show_again(page, types.SimpleNamespace(language="en"), lambda k, **kw: f"{k} {kw}", version="2.0.5",
+                         notes={"1.0.0": {"en": ["a"]}, "2.0.0": {"en": ["b"]}, "3.0.0": {"en": ["c"]}})
+    assert "2.0.0" in page.show_dialog.call_args[0][0].title.controls[-1].value
