@@ -503,6 +503,10 @@ def main(page: ft.Page):
     root_dir = profiles.storage_root(is_mobile)
     data_mgr = BudgetDataManager(base_dir=profiles.data_dir(root_dir), is_mobile=is_mobile)
     page._budget_root = root_dir
+    from app_version import TEST_BUILD
+    if TEST_BUILD and is_mobile:  # TEMPORARY, test branch only
+        import photo_check
+        photo_check.run(root_dir)
     page._budget_restart = lambda: main(page)
     # a Settings panel left open by a user switch no longer holds the back button
     page._budget_settings_open = False
