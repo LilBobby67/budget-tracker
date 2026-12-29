@@ -658,8 +658,18 @@ class _Screen:
 
     def confirm_delete_food(self, entry: Dict[str, Any]) -> None:
         def confirm(e) -> None:
-            self.store.delete_entry(self.store.day, entry["id"])
+            day = self.store.day
+            place = next((i for i, x in enumerate(self.store.entries(day)) if x["id"] == entry["id"]), 0)
+            self.store.delete_entry(day, entry["id"])
             self.close()
+
+            def undo(_e=None) -> None:
+                self.store.restore_entry(day, entry, place)
+                self.on_changed()
+
+            self.page.show_dialog(ft.SnackBar(
+                content=ft.Text(f"{self.t('toast_removed')}: {entry['name']}"), duration=6000, persist=False,
+                action=ft.SnackBarAction(label=self.t("btn_undo"), on_click=undo)))
 
         self.dialog(ft.Icons.DELETE_OUTLINE_ROUNDED, entry["name"],
                     [self.text(self.t("food_entry_delete_confirm"))], self.t("food_delete"), confirm)

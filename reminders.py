@@ -484,6 +484,28 @@ def sync(page: ft.Page, data_mgr: Any, t: Callable[..., str]) -> None:
     page.run_task(replace)
 
 
+def announce(page: ft.Page, t: Callable[..., str], title: str, body: str) -> None:
+    """A notification now, on the phone, for something that arrived with a sync."""
+    if not _can_notify(page):
+        return
+
+    async def show() -> None:
+        try:
+            import flet_notifications as fn
+
+            channel = fn.NotificationChannel(
+                id=CHANNEL_ID, name=t("rem_channel"), description=t("rem_channel_help"),
+                importance=fn.AndroidImportance.HIGH, play_sound=True, enable_vibration=True,
+            )
+            await _service(page).show(
+                abs(hash((title, body))) % 2**30, title=title, body=body,
+                options=fn.NotificationOptions(android=fn.AndroidOptions(channel=channel)))
+        except Exception:
+            pass  # the in-app message has said it already
+
+    page.run_task(show)
+
+
 def startup(page: ft.Page, data_mgr: Any, t: Callable[..., str], toast: Callable,
             actions: Optional[Actions] = None, popup: bool = True) -> None:
     sync(page, data_mgr, t)

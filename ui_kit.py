@@ -9,9 +9,10 @@ import os
 import json
 
 import asyncio
+import calendar
 import re
 from datetime import date, time
-from typing import List, Callable, Dict, Optional, Tuple
+from typing import Any, List, Callable, Dict, Optional, Tuple
 
 import colorsys
 import flet as ft
@@ -604,6 +605,121 @@ def months_picker(choice: Dict, labels, title: str, p: Dict[str, str], size: flo
         spacing=6,
         horizontal_alignment=ft.CrossAxisAlignment.STRETCH,
     )
+
+
+def day_picker(page, value: date, title: str, months, weekdays, p: Dict[str, str], today_label: str, cancel_label: str,
+               on_pick: Callable[[date], None], weekend: str = "", scale: Callable[[Any], Any] = lambda c: c,
+               first_year: int = 2000, last_year: int = 2055) -> ft.AlertDialog:
+    """A month of days where one tap picks the day and closes the calendar. Arrows step a month or a year."""
+    shown = [value.year, value.month]
+    done = [False]
+    body = ft.Column([], spacing=2, tight=True, width=300)
+    body._ui_scale_cap = 1.15  # seven days across: no room to grow further
+
+    def pick(day: Optional[date]) -> None:
+        if done[0]:  # a second tap while closing must not close the form underneath
+            return
+        done[0] = True
+        page.pop_dialog()
+        if day is not None:
+            on_pick(day)
+
+    def step(months_on: int) -> None:
+        year, month0 = divmod(shown[0] * 12 + shown[1] - 1 + months_on, 12)
+        if first_year <= year <= last_year:
+            shown[:] = [year, month0 + 1]
+            fill()
+            body.update()
+
+    def arrow(icon: str, months_on: int) -> ft.Control:
+        return ft.IconButton(icon=icon, icon_size=22, icon_color=p["text"], width=36, height=36, padding=0,
+                             on_click=lambda e: step(months_on))
+
+    def cell(day: date) -> ft.Control:
+        if day.month != shown[1]:
+            return ft.Container(expand=True, height=38)
+        on, now = day == value, day == date.today()
+        color = contrast_text_for_bg(p["primary"]) if on else (weekend if weekend and day.weekday() >= 5 else p["text"])
+        return ft.Container(
+            expand=True, height=38, border_radius=19, alignment=ft.Alignment.CENTER, ink=True, data=day.isoformat(),
+            bgcolor=p["primary"] if on else None,
+            border=ft.Border.all(1.5, p["primary"]) if now and not on else None,
+            content=ft.Text(str(day.day), size=13, color=color, weight=ft.FontWeight.BOLD if on or now else None),
+            on_click=lambda e, d=day: pick(d),
+        )
+
+    def fill() -> None:
+        year, month = shown
+        weeks = calendar.Calendar(firstweekday=0).monthdatescalendar(year, month)
+        blank = [ft.Row([ft.Container(expand=True, height=38)], spacing=0)] * (6 - len(weeks))  # the height stays put
+        body.controls = [scale(c) for c in [
+            ft.Row([
+                arrow(ft.Icons.KEYBOARD_DOUBLE_ARROW_LEFT_ROUNDED, -12),
+                arrow(ft.Icons.CHEVRON_LEFT_ROUNDED, -1),
+                ft.Text(f"{months[month - 1]} {year}", size=14, weight=ft.FontWeight.BOLD, color=p["text"], expand=True,
+                        text_align=ft.TextAlign.CENTER),
+                arrow(ft.Icons.CHEVRON_RIGHT_ROUNDED, 1),
+                arrow(ft.Icons.KEYBOARD_DOUBLE_ARROW_RIGHT_ROUNDED, 12),
+            ], spacing=0, vertical_alignment=ft.CrossAxisAlignment.CENTER),
+            ft.Row([ft.Text(name, size=11, weight=ft.FontWeight.BOLD, expand=True, text_align=ft.TextAlign.CENTER,
+                            color=weekend if weekend and i >= 5 else p["muted"]) for i, name in enumerate(weekdays)], spacing=0),
+            *[ft.Row([cell(d) for d in week], spacing=0) for week in weeks],
+            *blank,
+        ]]
+
+    fill()
+    dialog = ft.AlertDialog(
+        bgcolor=p["surface"], inset_padding=ft.Padding(16, 24, 16, 24), content_padding=ft.Padding(10, 8, 10, 0),
+        title=scale(ft.Text(title, size=14, weight=ft.FontWeight.BOLD, color=p["muted"])),
+        content=body,
+        actions=[scale(ft.TextButton(content=ft.Text(cancel_label), on_click=lambda e: pick(None))),
+                 scale(ft.TextButton(content=ft.Text(today_label), on_click=lambda e: pick(date.today())))],
+    )
+    page.show_dialog(dialog)
+    return dialog
+
+
+def camera_dialog(page, p: Dict[str, str], t: Callable[..., str], on_shot: Callable[[bytes], None],
+                  sharp: bool = False) -> None:
+    """The phone's camera in a popup. ``sharp`` asks for more pixels, for small print."""
+    import flet_camera as fc  # only the phone build has it
+
+    camera = fc.Camera(expand=True)
+    status = ft.Text("", size=12, color=p["danger_text"])
+
+    async def shoot(_ev=None):
+        try:
+            raw = await camera.take_picture()
+        except Exception as err:
+            status.value = str(err)
+            page.update()
+            return
+        page.pop_dialog()
+        on_shot(raw)
+
+    async def start():
+        try:
+            found = await camera.get_available_cameras()
+            if not found:
+                raise RuntimeError(t("todo_photo_no_camera"))
+            back = next((c for c in found if c.lens_direction == fc.CameraLensDirection.BACK), found[0])
+            await camera.initialize(back, fc.ResolutionPreset.VERY_HIGH if sharp else fc.ResolutionPreset.HIGH, enable_audio=False)
+        except Exception as err:
+            status.value = str(err)
+            page.update()
+
+    page.show_dialog(ft.AlertDialog(
+        bgcolor=p["surface"], content_padding=8,
+        content=ft.Column([
+            ft.Container(camera, width=min(page.width or 400, 520) - 60, height=min((page.height or 800) * 0.55, 480),
+                         border_radius=10, clip_behavior=ft.ClipBehavior.HARD_EDGE, bgcolor="#000000"),
+            status,
+        ], tight=True, spacing=6),
+        actions=[ft.TextButton(content=ft.Text(t("cal_cancel")), on_click=lambda _ev: page.pop_dialog()),
+                 ft.FilledButton(content=ft.Text(t("todo_photo_take")), icon=ft.Icons.CAMERA_ALT_OUTLINED, bgcolor=p["primary"],
+                                 color=contrast_text_for_bg(p["primary"]), on_click=shoot)],
+    ))
+    page.run_task(start)
 
 
 def color_picker(current: str, on_pick: Callable[[str], None], p: Dict[str, str], size: float = 24) -> ft.Row:

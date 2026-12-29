@@ -30,6 +30,10 @@ import sync_engine
 import sync_ui
 import users_ui
 from app_version import APP_VERSION
+import receipt_scan
+from shared_projects import owed
+from shared_ui import build_join, build_shared
+from receipt_ui import build_receipt_settings, receipt_scan_error
 from data_ui import attach, build_backup_section, build_exchange_section, convert_foreign
 from nutrition_data import Nutrition
 from nutrition_ui import build_food_settings, build_food_view, open_add_food, tell_set_aside
@@ -67,7 +71,8 @@ from ui_kit import (
     REMINDER_HUE,
     date_badge,
     TimeField,
-    picker_locale,
+    day_picker,
+    camera_dialog,
     CATEGORY_COLORS,
     build_scaled_text_theme,
     field_border,
@@ -84,7 +89,10 @@ from ui_kit import (
     toggle_mark, tr_plain, with_emoji,
 )
 
+import app_lock
 from budget_data_manager import (
+    BudgetError,
+    shrink_photo,
     entry_amount,
     entry_day,
     BudgetDataManager,
@@ -498,6 +506,9 @@ def _apply_win32_dwm_titlebar(hwnd: int, is_dark: bool, caption_hex: str, text_h
 SETTINGS_SLIDE_MS = 260  # the Settings panel sliding up or down
 
 
+FAB_BACK_AFTER = 1.2  # seconds after a list stops before the + button returns
+
+
 def main(page: ft.Page):
     is_mobile = page.platform in (ft.PagePlatform.ANDROID, ft.PagePlatform.IOS)
     root_dir = profiles.storage_root(is_mobile)
@@ -662,7 +673,7 @@ def main(page: ft.Page):
         page.title = t("app_title")
         sync_windows_titlebar(p, is_effective_dark(), page.title)
 
-    def show_toast(message: str, kind: str = "ok"):
+    def show_toast(message: str, kind: str = "ok", on_undo: Optional[Callable[[], None]] = None):
         p = pal()
         if kind == "warn":
             bg, fg = p["toast_warn_bg"], p["toast_warn_fg"]
@@ -686,10 +697,44 @@ def main(page: ft.Page):
             ),
             bgcolor=bg,
             open=True,
-            duration=2600,
+            duration=6000 if on_undo else 2600,
+            action=ft.SnackBarAction(label=t("btn_undo"), text_color=fg, on_click=lambda _e: on_undo())
+            if on_undo else None,
+            persist=False,  # one with a button would otherwise stay until pressed
         )
         page.overlay.append(sb)
         page.update()
+
+    def delete_with_undo(do: Callable[[], Any], message: str, refresh: Callable[[], None], kind: str = "warn",
+                         photos: Optional[List[str]] = None) -> Any:
+        """Delete, say so, and offer to take it back. Returns what ``do`` returned."""
+        kept: Dict[str, bytes] = {}
+        for name in photos or []:  # their files go with the task, so hold on to them
+            try:
+                with open(data_mgr.photo_path(name), "rb") as f:
+                    kept[name] = f.read()
+            except OSError:
+                pass
+        before = data_mgr.undo_point()
+        result = do()
+        if not result:
+            return result
+        after = data_mgr.undo_point()
+
+        def undo() -> None:
+            try:
+                if not data_mgr.undo(before, after):
+                    return
+            except BudgetError:
+                return  # already told
+            for name, raw in kept.items():
+                with open(data_mgr.photo_path(name), "wb") as f:
+                    f.write(raw)
+            refresh()
+
+        refresh()
+        show_toast(message, kind=kind, on_undo=undo)
+        return result
 
     def open_sheet(body: ft.Control, max_height: Optional[int] = None, on_dismiss=None):
         """Open a clean native mobile BottomSheet with safe area & keyboard avoidance."""
@@ -825,34 +870,12 @@ def main(page: ft.Page):
                     page.update()
 
             def open_picker(self, _e=None):
-                cur_dt = parse_iso_date(self._value) or date.today()
-                today_dt = date.today()
-
-                def on_picked(ev):
-                    raw = getattr(ev.control, "value", None)
-                    picked = None
-                    if isinstance(raw, datetime):
-                        picked = raw.astimezone().date() if raw.tzinfo is not None else raw.date()
-                    elif isinstance(raw, date):
-                        picked = raw
-                    elif isinstance(raw, str) and len(raw.strip()) >= 10:
-                        picked = parse_iso_date(raw.strip()[:10])
-                    if picked is not None:
-                        self.set_date(picked.isoformat(), update_ui=True)
-
-                picker = ft.DatePicker(
-                    value=datetime(cur_dt.year, cur_dt.month, cur_dt.day, 12, 0),
-                    first_date=datetime(2000, 1, 1),
-                    last_date=datetime(2055, 12, 31),
-                    current_date=datetime(today_dt.year, today_dt.month, today_dt.day, 12, 0),
-                    locale=picker_locale(lang),
-                    entry_mode=ft.DatePickerEntryMode.CALENDAR,
-                    help_text=help_text or label,
-                    cancel_text=t("cal_cancel"),
-                    confirm_text=t("cal_confirm"),
-                    on_change=on_picked,
+                day_picker(
+                    page, parse_iso_date(self._value) or date.today(), help_text or label,
+                    FULL_MONTHS.get(lang, FULL_MONTHS["en"]), SHORT_WEEKDAYS.get(lang, SHORT_WEEKDAYS["en"]), p,
+                    t("todo_cal_today"), t("cal_cancel"), lambda day: self.set_date(day.isoformat()),
+                    weekend=weekend_text(p), scale=scale_control_tree,
                 )
-                page.show_dialog(picker)
 
         handle = _DateFieldHandle(value)
         box.on_click = handle.open_picker
@@ -1350,6 +1373,68 @@ def main(page: ft.Page):
         build_section_switch()
         update_fab()
 
+    scrolled = {"at": None, "travel": 0.0, "turn": 0}  # where the list was, how far it went one way
+
+    def show_fab(on: bool) -> None:
+        fab = page.floating_action_button
+        if fab is not None and fab.visible != on:
+            fab.visible = on
+            try:
+                fab.update()
+            except Exception:
+                pass  # not on the page (any more)
+
+    async def show_fab_later(turn: int) -> None:
+        await asyncio.sleep(FAB_BACK_AFTER)
+        if scrolled["turn"] == turn:  # nothing has scrolled since
+            show_fab(True)
+
+    def on_list_scroll(e) -> None:
+        """The + button steps aside on the way down and returns on the way up, or a moment after the list stops."""
+        kind, at = str(getattr(e, "event_type", "")).lower(), getattr(e, "pixels", None)
+        scrolled["turn"] += 1
+        # Measured from where the list was: the steps between two reports are often only a pixel or two
+        moved = at - scrolled["at"] if at is not None and scrolled["at"] is not None else getattr(e, "scroll_delta", None) or 0
+        scrolled["at"] = at
+        if "start" not in kind:
+            if moved * scrolled["travel"] < 0:
+                scrolled["travel"] = 0.0
+            scrolled["travel"] += moved
+            if abs(scrolled["travel"]) > 8:
+                show_fab(scrolled["travel"] < 0)
+        if "end" in kind:
+            page.run_task(show_fab_later, scrolled["turn"])
+
+    def watch_scrolling(node: Any) -> None:
+        if isinstance(node, (ft.Column, ft.ListView)) and getattr(node, "scroll", None) is not None \
+                or isinstance(node, ft.ListView):
+            old = node.on_scroll
+            if not getattr(old, "_budget_watching", False):
+                def both(e, old=old):
+                    on_list_scroll(e)
+                    if old is not None:
+                        old(e)
+
+                both._budget_watching = True
+                node.on_scroll, node.scroll_interval = both, 50
+        for child in [*(getattr(node, "controls", None) or []), getattr(node, "content", None)]:
+            if isinstance(child, ft.Control):
+                watch_scrolling(child)
+
+    def swipe(e) -> None:
+        """A sideways swipe moves to the next tab of the section that is open."""
+        speed = getattr(e, "primary_velocity", None) or 0
+        bar = page.navigation_bar
+        if abs(speed) < 300 or bar is None:
+            return
+        step = -1 if speed > 0 else 1
+        here = bar.selected_index or 0
+        there = here + step
+        if not 0 <= there < len(bar.destinations):
+            return
+        bar.selected_index = there
+        bar.on_change(ft.ControlEvent(name="change", control=bar, data=str(there)))
+
     TX_PAGE_SIZE = 40
     SAV_PAGE_SIZE = 40
     tab_cache: Dict[int, ft.Control] = {}
@@ -1376,6 +1461,8 @@ def main(page: ft.Page):
 
     def render_active_tab(force: bool = True):
         remember_place()  # every tab switch comes through here
+        show_fab(True)
+        scrolled.update(at=None, travel=0.0)
         key = (6 if selected_todo_tab == "calendar" else 5) if selected_section == "todo" else selected_tab_index
         if selected_section == "food":
             key = 7 + ("today", "library", "progress", "body").index(selected_food_tab)
@@ -1415,7 +1502,9 @@ def main(page: ft.Page):
         scaled = scale_control_tree(view)
         if on_screen and keep_scroll(shown, scaled):
             tab_cache[key] = shown
+            watch_scrolling(shown)
             return
+        watch_scrolling(scaled)
         tab_cache[key] = live_views[key] = scaled
         content_area.content = scaled
 
@@ -1615,9 +1704,8 @@ def main(page: ft.Page):
 
         def do_delete(e):
             page.pop_dialog()
-            data_mgr.delete_todo(task["id"])
-            show_toast(t("todo_toast_deleted"), kind="warn")
-            refresh_todo_in_place()
+            delete_with_undo(lambda: data_mgr.delete_todo(task["id"]), t("todo_toast_deleted"), refresh_todo_in_place,
+                             photos=task.get("photos"))
 
         page.show_dialog(
             ft.AlertDialog(
@@ -1894,45 +1982,8 @@ def main(page: ft.Page):
             paint_photos()
             page.update()
 
-        async def take_photo(_e=None):
-            import flet_camera as fc  # only the phone build has it
-
-            camera = fc.Camera(expand=True)
-            status = ft.Text("", size=12, color=p["danger_text"])
-
-            async def shoot(_ev=None):
-                try:
-                    raw = await camera.take_picture()
-                except Exception as err:
-                    status.value = str(err)
-                    page.update()
-                    return
-                page.pop_dialog()
-                keep_photos([raw])
-
-            async def start():
-                try:
-                    found = await camera.get_available_cameras()
-                    if not found:
-                        raise RuntimeError(t("todo_photo_no_camera"))
-                    back = next((c for c in found if c.lens_direction == fc.CameraLensDirection.BACK), found[0])
-                    await camera.initialize(back, fc.ResolutionPreset.HIGH, enable_audio=False)
-                except Exception as err:
-                    status.value = str(err)
-                    page.update()
-
-            page.show_dialog(ft.AlertDialog(
-                bgcolor=p["surface"], content_padding=8,
-                content=ft.Column([
-                    ft.Container(camera, width=min(page.width or 400, 520) - 60, height=min((page.height or 800) * 0.55, 480),
-                                 border_radius=10, clip_behavior=ft.ClipBehavior.HARD_EDGE, bgcolor="#000000"),
-                    status,
-                ], tight=True, spacing=6),
-                actions=[ft.TextButton(content=ft.Text(t("cal_cancel")), on_click=lambda _ev: page.pop_dialog()),
-                         ft.FilledButton(content=ft.Text(t("todo_photo_take")), icon=ft.Icons.CAMERA_ALT_OUTLINED, bgcolor=p["primary"],
-                                         color=contrast_text_for_bg(p["primary"]), on_click=shoot)],
-            ))
-            page.run_task(start)
+        def take_photo(_e=None):
+            camera_dialog(page, p, t, lambda raw: keep_photos([raw]))
 
         async def pick_photos(_e=None):
             picker = getattr(page, "_budget_photo_picker", None)
@@ -3467,9 +3518,8 @@ def main(page: ft.Page):
             def do_del(_ev):
                 page.pop_dialog()
                 page.pop_dialog()
-                data_mgr.delete_extra_income(item_id)
-                show_toast(t("toast_extra_inc_deleted"), kind="info")
-                refresh_all()
+                delete_with_undo(lambda: data_mgr.delete_extra_income(item_id), t("toast_extra_inc_deleted"),
+                                 refresh_all, kind="info")
 
             dlg = ft.AlertDialog(
                 title=heading(ft.Icons.DELETE_OUTLINE_ROUNDED, ft.Text(t("dlg_del_extra_inc_title"), color=p["danger_text"], weight=ft.FontWeight.BOLD)),
@@ -3962,6 +4012,7 @@ def main(page: ft.Page):
         projects_pill = ft.Container(
             content=ft.Icon(ft.Icons.FOLDER_SPECIAL_OUTLINED, size=18, color=p["muted"]),
             tooltip=t("proj_btn"),
+            badge=str(sum(owed(data_mgr).values()) or "") or None,  # shares still to pay
             bgcolor=p["surface"],
             border=ft.Border.all(1, p["border"]),
             border_radius=8,
@@ -5608,10 +5659,8 @@ def main(page: ft.Page):
 
         def do_del(e):
             page.pop_dialog()
-            removed = data_mgr.delete_savings_entry(item.get("id"))
-            if removed:
-                show_toast(t("sav_toast_deleted", cur=cur, amount=f"{amt:,.2f}"), kind="info")
-                refresh_all()
+            delete_with_undo(lambda: data_mgr.delete_savings_entry(item.get("id")),
+                             t("sav_toast_deleted", cur=cur, amount=f"{amt:,.2f}"), refresh_all, kind="info")
 
         dlg = ft.AlertDialog(
             title=heading(ft.Icons.DELETE_OUTLINE_ROUNDED, ft.Text(t("sav_del_title"), color=p["text"])),
@@ -6806,11 +6855,9 @@ def main(page: ft.Page):
         cur = data_mgr.currency
 
         def do_delete(e):
-            deleted = data_mgr.delete_entry(item["id"])
             page.pop_dialog()
-            if deleted:
-                show_toast(t("toast_entry_deleted", desc=deleted.get("description", "")), kind="warn")
-                refresh_all()
+            delete_with_undo(lambda: data_mgr.delete_entry(item["id"]),
+                             t("toast_entry_deleted", desc=item.get("description", "")), refresh_all)
 
         dlg = ft.AlertDialog(
             title=heading(ft.Icons.DELETE_OUTLINE_ROUNDED, ft.Text(t("dlg_del_confirm_title"), color=p["text"])),
@@ -7045,6 +7092,21 @@ def main(page: ft.Page):
         project_sel: List[Optional[int]] = [initial.get("project") if (is_edit or "project" in initial) else data_mgr.default_project_id()]
         project_row = build_project_chips(page, data_mgr, t, p, project_sel[0], lambda pid: project_sel.__setitem__(0, pid))
 
+        if not is_edit and not initial.get("category"):
+            # A name used before brings its category and need/want along, until one of them is picked by hand
+            hints, picked = data_mgr.history_hints(), [False]
+
+            def by_hand(_e=None):
+                picked[0] = True
+
+            def from_history(_e=None):
+                found = hints.get((desc_in.value or "").strip().casefold())
+                if found and not picked[0] and found[0] in CATEGORIES:
+                    cat_dd.value, nec_seg.selected = found[0], [found[1]]
+                    page.update()
+
+            cat_dd.on_select, nec_seg.on_change, desc_in.on_change = by_hand, by_hand, from_history
+
         async def save(e):
             try:
                 price = parse_amount((price_in.value or "").replace(",", "."))
@@ -7243,8 +7305,92 @@ def main(page: ft.Page):
                 add_btn.expand = True
                 actions = [ft.Row([wait_btn, add_btn], spacing=8)]
 
+        # Scan receipt: the photo fills the boxes below; nothing is saved until Add Entry.
+        scan_label = ft.Text(t("scan_button"), size=12.5, weight=ft.FontWeight.W_600)
+        scan_btn = ft.OutlinedButton(content=titled(ft.Icons.DOCUMENT_SCANNER_OUTLINED, scan_label, 18), height=44)
+
+        def scan_busy(busy: bool) -> None:
+            scan_btn.disabled = busy
+            scan_label.value = t("scan_reading" if busy else "scan_button")
+            page.update()
+
+        async def scan(raw: Optional[bytes]) -> None:
+            shrunk = shrink_photo(raw) if raw else None
+            if shrunk is None:
+                show_toast(t("todo_photo_bad"), kind="warn")
+                return
+            scan_busy(True)
+            try:
+                found = await asyncio.to_thread(
+                    receipt_scan.read_receipt, receipt_scan.load_key(data_mgr.base_dir), shrunk[0],
+                    "image/png" if shrunk[1] == "png" else "image/jpeg", CATEGORIES, fx.ENTRY_CURRENCIES, date.today())
+            except receipt_scan.ScanError as err:
+                scan_busy(False)
+                show_toast(receipt_scan_error(t, err), kind="warn")
+                return
+            price_in.value, price_in.error = f"{found['total']:.2f}", None
+            if "description" in found:
+                desc_in.value, desc_in.error = found["description"], None
+            if "currency" in found:
+                cur_dd.value = found["currency"]
+            if "category" in found:
+                cat_dd.value = found["category"]
+            if "necessity" in found:
+                nec_seg.selected = [found["necessity"]]
+            if "date" in found:
+                date_in.value = found["date"]
+            scan_busy(False)
+            show_toast(t("scan_done"), kind="ok")
+
+        async def scan_from_gallery(_e=None):
+            picker = getattr(page, "_budget_photo_picker", None)
+            if picker is None:
+                picker = ft.FilePicker()
+                page.services.append(picker)
+                page._budget_photo_picker = picker
+            try:
+                files = await picker.pick_files(file_type=ft.FilePickerFileType.IMAGE, allow_multiple=False, with_data=True)
+                if not files:
+                    return
+                raw = files[0].bytes
+                if raw is None and files[0].path:
+                    with open(files[0].path, "rb") as fh:
+                        raw = fh.read()
+            except Exception as err:
+                show_toast(str(err), kind="warn")
+                return
+            await scan(raw)
+
+        def start_scan(_e=None):
+            if not receipt_scan.load_key(data_mgr.base_dir):
+                page.pop_dialog()
+                show_toast(t("scan_need_key"), kind="info")
+                open_settings_sheet("receipt")
+                return
+            if importlib.util.find_spec("flet_camera") is None:  # no camera here: straight to the files
+                page.run_task(scan_from_gallery)
+                return
+
+            def choose(action):
+                def go(_ev=None):
+                    page.pop_dialog()
+                    action()
+                return go
+
+            page.show_dialog(ft.AlertDialog(
+                bgcolor=p["surface"], title=ft.Text(t("scan_button"), size=16, weight=ft.FontWeight.BOLD),
+                actions=[
+                    ft.TextButton(content=ft.Text(t("todo_photo_gallery")), on_click=choose(lambda: page.run_task(scan_from_gallery))),
+                    ft.FilledButton(content=ft.Text(t("todo_photo_camera")), bgcolor=p["primary"], color=contrast_text_for_bg(p["primary"]),
+                                    on_click=choose(lambda: camera_dialog(page, p, t, lambda raw: page.run_task(scan, raw), sharp=True))),
+                ],
+            ))
+
+        scan_btn.on_click = start_scan
+
         controls: List[ft.Control] = [
             *header,
+            *([] if is_edit else [scan_btn]),
             # what and how much
             ft.Row([edge_label(price_in, t("ph_price_plain")), cur_dd], spacing=8),
             edge_label(desc_in, t("csv_desc")),
@@ -7269,12 +7415,17 @@ def main(page: ft.Page):
         def close():
             page.pop_dialog()
 
+        waiting = owed(data_mgr)
         body = build_project_list(
             data_mgr, t, p, fmt_money,
             on_open=lambda pid: (close(), open_project_view_sheet(pid)),
             on_close=close,
+            note_for=lambda project: t("trip_to_pay", n=waiting[project["share"]["trip"]])
+            if project.get("share") and project["share"]["trip"] in waiting else "",
         )
-        sheet_ref.append(open_sheet(body))
+        join = build_join(page, data_mgr, t, p, lambda pid: (close(), refresh_all(), open_project_view_sheet(pid)))
+        sheet_ref.append(open_sheet(ft.Column([body, join], spacing=10, tight=True, scroll=ft.ScrollMode.ADAPTIVE,
+                                              horizontal_alignment=ft.CrossAxisAlignment.STRETCH)))
 
     def open_project_view_sheet(project_id: int):
         p = pal()
@@ -7283,6 +7434,7 @@ def main(page: ft.Page):
             page.pop_dialog()
             open_transaction_sheet(edit_item=item)
 
+        together = build_shared(page, data_mgr, t, p, project_id, show_toast, refresh_all, scale=scale_control_tree)
         body = build_project_view(
             page, data_mgr, t, p, project_id, fmt_money,
             on_edit=edit,
@@ -7290,6 +7442,7 @@ def main(page: ft.Page):
             on_close=lambda: page.pop_dialog(),
             date_field=lambda label, value: make_date_field(label, value, allow_clear=True),
             lang=data_mgr.language,
+            below_title=together,
         )
         open_sheet(ft.Column([body], scroll=ft.ScrollMode.ADAPTIVE, tight=True))
 
@@ -7657,10 +7810,9 @@ def main(page: ft.Page):
         desc = bill.get("description", "")
 
         def finish_delete(remove_month: bool):
-            data_mgr.delete_recurring_bill(bill_id, remove_from_month=remove_month)
             page.pop_dialog()
-            show_toast(t("toast_rec_deleted", desc=desc), kind="warn")
-            refresh_all()
+            delete_with_undo(lambda: data_mgr.delete_recurring_bill(bill_id, remove_from_month=remove_month),
+                             t("toast_rec_deleted", desc=desc), refresh_all)
 
         def on_confirm_template(e):
             page.pop_dialog()
@@ -7679,9 +7831,8 @@ def main(page: ft.Page):
                 )
                 page.show_dialog(dlg2)
             else:
-                data_mgr.delete_recurring_bill(bill_id, remove_from_month=False)
-                show_toast(t("toast_rec_deleted", desc=desc), kind="warn")
-                refresh_all()
+                delete_with_undo(lambda: data_mgr.delete_recurring_bill(bill_id, remove_from_month=False),
+                                 t("toast_rec_deleted", desc=desc), refresh_all)
 
         dlg = ft.AlertDialog(
             title=heading(ft.Icons.DELETE_OUTLINE_ROUNDED, ft.Text(t("dlg_del_rec_title"), color=p["text"])),
@@ -7870,12 +8021,10 @@ def main(page: ft.Page):
             proceed_daily()
 
     def on_remove_wishlist(wish_id: int):
-        data_mgr.delete_wishlist_item(wish_id)
-        refresh_all()
+        delete_with_undo(lambda: data_mgr.delete_wishlist_item(wish_id), t("toast_removed"), refresh_all)
 
     def on_remove_resisted(res_id: int):
-        data_mgr.delete_resisted_item(res_id)
-        refresh_all()
+        delete_with_undo(lambda: data_mgr.delete_resisted_item(res_id), t("toast_removed"), refresh_all)
 
     # --- Preset Manager Bottom Sheet ---
 
@@ -8407,6 +8556,10 @@ def main(page: ft.Page):
                 "sync": (t("sync_section"), lambda: [panel([sync_ui.build_sync_section(page, p, t, mobile=True)])]),
                 "backup": (t("data_section"), lambda: [panel([build_backup_section(page, data_mgr, t, refresh_all, mobile=True)])]),
                 "updates": (t("settings_cat_updates"), lambda: [panel([build_update_section(page, p, t, mobile=True)])]),
+                "lock": (t("lock_title"), lambda: [panel([app_lock.build_lock_section(
+                    page, data_mgr.base_dir, t, p, refresh_settings_in_place)], t("lock_title"))]),
+                "receipt": (t("scan_section"), lambda: [panel([build_receipt_settings(
+                    page, data_mgr.base_dir, t, p, show_toast, refresh_settings_in_place)], t("scan_section"))]),
             }
             if at["page"] in subpages:
                 _title, make = subpages[at["page"]]  # each box inside carries its own name
@@ -8440,11 +8593,15 @@ def main(page: ft.Page):
                     open_row("general", ft.Icons.LANGUAGE_ROUNDED, f"{language} • {data_mgr.currency}"),
                     open_row("look", ft.Icons.PALETTE_OUTLINED, look),
                     open_row("food", ft.Icons.RESTAURANT_ROUNDED, t("settings_on" if food.enabled else "settings_off")),
+                    open_row("receipt", ft.Icons.DOCUMENT_SCANNER_OUTLINED,
+                             t("settings_on" if receipt_scan.load_key(data_mgr.base_dir) else "settings_off")),
                     open_row("reminders", ft.Icons.NOTIFICATIONS_OUTLINED, t("settings_on" if data_mgr.reminders_on else "settings_off")),
                 ]),
                 *group(t("settings_cat_data"), [
                     open_row("users", ft.Icons.PEOPLE_OUTLINE_ROUNDED, users_ui._name(t, user) if user else ""),
                     open_row("sync", ft.Icons.SYNC_ROUNDED, account["email"] if account else t("settings_off")),
+                    open_row("lock", ft.Icons.LOCK_OUTLINE_ROUNDED,
+                             t("settings_on" if app_lock.is_on(data_mgr.base_dir) else "settings_off")),
                     open_row("backup", ft.Icons.BACKUP_OUTLINED),
                     open_row("updates", ft.Icons.SYSTEM_UPDATE_ROUNDED, t("upd_current", version=APP_VERSION)),
                 ]),
@@ -8525,7 +8682,8 @@ def main(page: ft.Page):
 
     onboarding_active: List[bool] = [False]
     rebuild_onboarding_ref: List[Optional[Callable[[], None]]] = [None]
-    main_shell = ft.Column([view_banner_slot, section_switch_slot, period_row_slot, content_area], expand=True, spacing=0)
+    swipe_area = ft.GestureDetector(content=content_area, on_horizontal_drag_end=swipe, expand=True)
+    main_shell = ft.Column([view_banner_slot, section_switch_slot, period_row_slot, swipe_area], expand=True, spacing=0)
 
     shown_width: List[Any] = [page.width]
 
@@ -8976,15 +9134,28 @@ def main(page: ft.Page):
 
     page.on_platform_brightness_change = on_brightness_change
 
+    left_at = [0.0]  # when the app was put away
+
+    def lock_now() -> None:
+        extra = [ft.TextButton(content=ft.Text(t("users_switch")),
+                               on_click=lambda _e: users_ui.open_switcher(page, pal(), t))] if users_ui.several(page) else []
+        controller = getattr(page, "_budget_sync", None)
+        check = controller.engine.password_is_right if controller and controller.engine.account else None
+        app_lock.show_lock(page, data_mgr.base_dir, t, pal(), extra, check)
+
     async def on_app_lifecycle(e):
         # Coming back from another app with the keyboard still open could leave the lower half of the
         # screen blank (the keyboard's space was never given back). Nudging the page padding by a
         # hair makes the app lay itself out again against the real screen size.
         if e.state in (ft.AppLifecycleState.HIDE, ft.AppLifecycleState.PAUSE):
+            left_at[0] = left_at[0] or time.monotonic()
             past_edit_ui.lock_when_leaving(data_mgr, on_past_locked)
             return
         if e.state not in (ft.AppLifecycleState.RESUME, ft.AppLifecycleState.SHOW):
             return
+        if left_at[0] and time.monotonic() - left_at[0] >= app_lock.RELOCK_AFTER:
+            lock_now()
+        left_at[0] = 0.0
         for pad in (0.5, 0):
             page.padding = pad
             page.update()
@@ -8994,6 +9165,9 @@ def main(page: ft.Page):
 
     def on_notification(payload: str, action: str) -> None:
         """A tap on a system notification, or on one of its buttons."""
+        if app_lock.locked(page):  # nothing opens over the lock: it waits for the PIN
+            page._budget_after_unlock = lambda: on_notification(payload, action)
+            return
         if data_mgr.damaged or not data_mgr.onboarding_completed:
             return
         if getattr(page, "_budget_settings_open", False):
@@ -9021,7 +9195,11 @@ def main(page: ft.Page):
         else:
             refresh_all()
 
-    sync_ui.start(page, data_mgr, t, after_sync, palette=pal)  # before the shell is mounted: it shows the button
+    def shared_news(lines: List[str]) -> None:
+        show_toast("\n".join(lines[:4]), kind="info")
+        reminders.announce(page, t, t("trip_news"), "\n".join(lines[:4]))
+
+    sync_ui.start(page, data_mgr, t, after_sync, palette=pal).on_shared = shared_news  # before the shell is mounted
     if not data_mgr.onboarding_completed:
         open_onboarding_screen()
     else:
@@ -9032,6 +9210,8 @@ def main(page: ft.Page):
             old_m, new_m = data_mgr.rollover_notice
             data_mgr.rollover_notice = None
             announce_new_period(old_m, new_m)
+    page._budget_locked = False  # a rebuilt app (another user) starts afresh
+    lock_now()  # last, so it lies over anything that popped up while opening
 
 
 if __name__ == "__main__":

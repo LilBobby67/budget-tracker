@@ -38,3 +38,6 @@ KEY_PASSWORD*.txt
 
 ext/dist/
 ext/build/
+# the user's own key for receipt scanning
+gemini_key.txt
+lock.json

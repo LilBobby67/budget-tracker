@@ -144,6 +144,7 @@ def build_project_view(
     date_field: Callable[[str, str], Any],
     lang: str = "en",
     fs: Callable[[float], float] = lambda x: x,
+    below_title: Optional[ft.Control] = None,
 ) -> ft.Control:
     """Everything in one project: totals, its switch and dates, then every purchase from all periods.
 
@@ -180,6 +181,8 @@ def build_project_view(
              ft.IconButton(icon=ft.Icons.CLOSE_ROUNDED, icon_color=p["muted"], on_click=lambda _e: on_close())],
             vertical_alignment=ft.CrossAxisAlignment.CENTER, spacing=4,
         ))
+        if below_title is not None:
+            out.append(below_title)
         out.append(ft.Text(
             t("proj_summary", count=summary["count"], total=fmt_money(summary["total"])),
             size=fs(15), weight=ft.FontWeight.W_600, color=p["text"],
@@ -222,7 +225,9 @@ def build_project_view(
                 else:
                     rebuild()
 
-            deletable = not rows
+            # only when it would work: no purchases, and not shared (that one is left first)
+            delete_btn = ft.TextButton(t("proj_delete"), icon=ft.Icons.DELETE_OUTLINE_ROUNDED, on_click=delete,
+                                       style=ft.ButtonStyle(color=p["danger_text"]))
             settings = ft.Column(
                 [
                     name_tf,
@@ -238,13 +243,7 @@ def build_project_view(
                         icon=ft.Icons.ARCHIVE_OUTLINED,
                         on_click=lambda _e: (save_settings(closed=True), rebuild()),
                     ),
-                    ft.TextButton(
-                        t("proj_delete") if deletable else t("proj_delete_blocked"),
-                        icon=ft.Icons.DELETE_OUTLINE_ROUNDED,
-                        disabled=not deletable,
-                        on_click=delete,
-                        style=ft.ButtonStyle(color=p["danger_text"]),
-                    ),
+                    delete_btn,
                 ],
                 spacing=6, tight=True, visible=False,
             )
@@ -252,6 +251,7 @@ def build_project_view(
 
             def toggle_settings(_e=None):
                 settings.visible = not settings.visible
+                delete_btn.visible = not rows and not project.get("share")  # sharing may have changed since
                 try:
                     settings.update()
                 except Exception:
@@ -328,13 +328,33 @@ def build_project_list(
     on_close: Callable[[], None],
     *,
     fs: Callable[[float], float] = lambda x: x,
+    note_for: Callable[[dict], str] = lambda _project: "",
 ) -> ft.Control:
     """All projects with their totals; tapping one opens its view."""
+    name_tf = ft.TextField(hint_text=t("proj_name"), dense=True, expand=True, text_size=fs(13), color=p["text"])
+    adding = ft.Row(spacing=6, visible=False, vertical_alignment=ft.CrossAxisAlignment.CENTER)
+
+    def create(_e=None) -> None:
+        project = data_mgr.add_project(name_tf.value or "")
+        if project is not None:
+            on_open(project["id"])
+
+    def toggle(_e=None) -> None:
+        adding.visible = not adding.visible
+        try:
+            adding.update()
+        except Exception:
+            pass
+
+    name_tf.on_submit = create
+    adding.controls = [name_tf, ft.FilledTonalButton(t("proj_add_btn"), on_click=create)]
+    plus = [] if data_mgr.view_mode else [
+        ft.IconButton(icon=ft.Icons.ADD_ROUNDED, icon_color=p["primary_text"], tooltip=t("proj_add"), on_click=toggle)]
     out: List[ft.Control] = [ft.Row(
-        [ft.Text(t("proj_title"), size=fs(18), weight=ft.FontWeight.BOLD, color=p["text"], expand=True),
+        [ft.Text(t("proj_title"), size=fs(18), weight=ft.FontWeight.BOLD, color=p["text"], expand=True), *plus,
          ft.IconButton(icon=ft.Icons.CLOSE_ROUNDED, icon_color=p["muted"], on_click=lambda _e: on_close())],
         vertical_alignment=ft.CrossAxisAlignment.CENTER,
-    )]
+    ), adding]
     if not data_mgr.projects:
         out.append(ft.Text(t("proj_empty"), size=fs(13), color=p["muted"]))
     ordered = [pr for pr in data_mgr.projects if not pr.get("closed")] + [pr for pr in data_mgr.projects if pr.get("closed")]
@@ -345,6 +365,7 @@ def build_project_list(
             out.append(ft.Text(t("proj_archived"), size=fs(11.5), weight=ft.FontWeight.W_700, color=p["muted"]))
         summary = data_mgr.project_summary(project["id"])
         default = data_mgr.project_is_default(project)
+        note = note_for(project)
         out.append(ft.Container(
             content=ft.Row(
                 [
@@ -353,7 +374,9 @@ def build_project_list(
                                  size=fs(14), weight=ft.FontWeight.W_600, color=p["text"], max_lines=1,
                                  overflow=ft.TextOverflow.ELLIPSIS),
                          ft.Text(t("proj_summary", count=summary["count"], total=fmt_money(summary["total"])),
-                                 size=fs(11.5), color=p["muted"])],
+                                 size=fs(11.5), color=p["muted"]),
+                         *([ft.Text(note, size=fs(11.5), weight=ft.FontWeight.W_700, color=p["danger_text"])]
+                           if note else [])],
                         spacing=2, expand=True,
                     ),
                     ft.Icon(ft.Icons.CHEVRON_RIGHT_ROUNDED, color=p["muted"]),

@@ -610,6 +610,15 @@ class Nutrition:
                              name=name.strip() or entry["name"], meal=meal, grams=_round(grams))
         self.save()
 
+    def restore_entry(self, day: str, entry: Dict[str, Any], place: int) -> None:
+        """Put a deleted entry back where it was; nothing happens if it is there already."""
+        rows = list(self.entries(day))
+        if any(e["id"] == entry["id"] for e in rows):
+            return
+        rows.insert(min(place, len(rows)), dict(entry))
+        self.data["log"][day] = rows
+        self.save()
+
     def delete_entry(self, day: str, entry_id: int) -> None:
         left = [e for e in self.entries(day) if e["id"] != entry_id]
         if left:

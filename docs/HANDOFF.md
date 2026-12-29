@@ -371,3 +371,38 @@ popups. The food and purchase `dialog` helpers pick by `has_inputs`. The new-pro
 All strings in both languages were reread and the unnatural ones rewritten. Russian shows its own units
 (`nutrition_ui.RUSSIAN_UNITS`). Phone clipping at large text or long labels is fixed on the Food day (buttons,
 meal headers) and folder tiles. Not yet read by a native speaker.
+
+## Pillow in the Android build
+
+Task photos are shrunk and turned by Pillow, which the APK only has if `requirements.txt` lists it. It was
+missing in v2.22.0 and v2.23.0: the phone kept photos at full size and took only JPEG and PNG. Photos added
+on those versions stay as they were.
+
+## Receipt scanning, phone (v2.24.0)
+
+`receipt_scan.py` sends a shrunk photo to Gemini's Interactions API (`store: false`) with the user's own key,
+kept in `gemini_key.txt` in the profile folder (git-ignored, not in backup or sync). It only fills the Add Entry
+form. Google's terms allow only paid (billing-enabled) use when an app is offered to people in the EEA, the UK
+or Switzerland: settle that before releasing it to others.
+
+## Phone comforts (v2.24.0)
+
+- The + button hides while a list is scrolled down. Sideways swipes change the bottom tabs.
+- Undo after deleting (`undo_point` / `undo`, `delete_with_undo` in `flet_app.py`; food log in `nutrition_ui.py`).
+- A new purchase takes category and need/want from the last one with the same description.
+- Optional PIN (`app_lock.py`, `lock.json`, per user and device, never synced). A screen lock, not encryption.
+  A forgotten PIN: the recovery code, or (signed in to sync) the account password.
+- A calmer home card was compared and turned down: the old one stays.
+- Fixed on the way: `sync_ui.start` replaced the app's lifecycle handler, so it never ran.
+
+## Shared projects, phone (v2.24.0)
+
+`shared_projects.py` / `shared_ui.py`. A project with `share` is published to three Supabase tables
+(`trips`, `trip_members`, `trip_items`, sealed with a key carried in the invite code). **`supabase/schema.sql`
+has to be run again in the SQL Editor before this works.** Publishing mirrors this account's purchases of the
+project; it runs after each sync and when the project is opened. Next steps discussed: who paid for whom,
+then marking debts paid. The PC app publishes but has no screens for it.
+Splitting (table `trip_debts`): the buyer asks members for shares of a purchase; a share costs nothing until the
+debtor taps Paid, then it is their expense and the buyer's extra income (`settle_debt`, once per debt, remembered
+in `settled_debts`). Other currencies are not converted. No push: each side learns of it at its next sync.
+The trip's creator can remove a person; `trip_removed` then stops that account rejoining with the old code.

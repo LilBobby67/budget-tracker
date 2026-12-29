@@ -2,12 +2,14 @@
 from __future__ import annotations
 
 import asyncio
+import inspect
 from datetime import datetime
 from typing import Any, Callable, Dict, Optional
 
 import flet as ft
 
 import sync_crypto
+import shared_projects
 import sync_engine
 from budget_data_manager import contrast_text_for_bg
 from sync_cloud import CloudError
@@ -40,6 +42,7 @@ class SyncController:
         self.last_pull = 0.0
         self.stopped = False
         self.drop_told: Optional[list] = None  # the data loss last shown, so the loop does not show it again
+        self.on_shared: Optional[Callable[[list], None]] = None  # news from shared projects
 
     def stop(self) -> None:
         """The app is being rebuilt for another user."""
@@ -132,6 +135,7 @@ class SyncController:
                         self.data.load_month(viewed)
                     self.refresh()
                 self.synced = self.engine.snapshot()
+                await self._publish_shared()
                 self.last_pull = asyncio.get_running_loop().time()
                 self.drop_told = None
                 self._set("done", datetime.now().strftime("%H:%M"))
@@ -148,6 +152,27 @@ class SyncController:
             except Exception:  # never let a background task take the app down
                 self._set("failed")
             return False
+
+    async def _publish_shared(self) -> None:
+        """Send this account's purchases to the projects it shares. A failure waits for the next sync."""
+        try:
+            mine = [] if self.data.view_mode else shared_projects.to_publish(self.data)
+            trips = shared_projects.Trips(self.engine)
+            await asyncio.to_thread(trips.publish_all, mine)
+            news: list = []
+            settled = len(self.data.settled_debts)
+            for share, _items in mine:
+                try:
+                    view = await asyncio.to_thread(trips.refresh, share, None)
+                except shared_projects.Removed:
+                    continue  # its screen says so and tidies up
+                news += shared_projects.settle(self.data, share, view, self.t)
+            if len(self.data.settled_debts) != settled and not self._dialog_open():
+                self.refresh()
+            if news and self.on_shared is not None:
+                self.on_shared(news)
+        except CloudError:
+            pass
 
     async def loop(self) -> None:
         while not self.stopped:
@@ -177,7 +202,11 @@ def start(
     controller = SyncController(page, data_mgr, t, refresh, palette)
     page._budget_sync = controller
 
+    before = getattr(page, "on_app_lifecycle_state_change", None)  # the app's own handler keeps working
+
     async def on_lifecycle(e) -> None:
+        if inspect.iscoroutinefunction(before):
+            await before(e)
         if "resume" in str(getattr(e, "state", "")).lower():
             await controller.run()
             controller.tell_signed_out()

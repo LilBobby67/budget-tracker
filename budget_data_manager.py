@@ -14,6 +14,7 @@ import io
 import uuid
 from datetime import date, datetime, timedelta
 from functools import lru_cache
+import hashlib
 import json
 import math
 import os
@@ -2051,6 +2052,7 @@ class BudgetDataManager:
         self.presets: List[Dict[str, Any]] = []
         self.wishlist: List[Dict[str, Any]] = []
         self.projects: List[Dict[str, Any]] = []
+        self.settled_debts: List[str] = []  # shared-project debts already entered in this budget
         self.recurring_bills: List[Dict[str, Any]] = []
         self.todo_tasks: List[Dict[str, Any]] = []
         self.savings_entries: List[Dict[str, Any]] = []
@@ -2766,6 +2768,7 @@ class BudgetDataManager:
             "folder_emojis",
             "presets",
             "projects",
+            "settled_debts",
             "wishlist",
             "purchases",
             "recurring_bills",
@@ -2856,6 +2859,7 @@ class BudgetDataManager:
                         p for p in (cfg.get("projects") if isinstance(cfg.get("projects"), list) else [])
                         if isinstance(p, dict) and isinstance(p.get("id"), int) and str(p.get("name", "")).strip()
                     ]
+                    self.settled_debts = [str(x) for x in cfg.get("settled_debts") or []]
                     self.recurring_bills = (
                         cfg.get("recurring_bills", []) if isinstance(cfg.get("recurring_bills"), list) else []
                     )
@@ -2946,6 +2950,7 @@ class BudgetDataManager:
         self.presets = copy.deepcopy(DEFAULT_PRESETS)
         self.wishlist = []
         self.projects = []
+        self.settled_debts = []
         self.recurring_bills = []
         self.todo_tasks = []
         self.savings_entries = []
@@ -3090,6 +3095,7 @@ class BudgetDataManager:
             "folder_emojis": self.folder_emojis,
             "presets": self.presets,
             "projects": self.projects,
+            "settled_debts": self.settled_debts,
             "wishlist": self.wishlist,
             "recurring_bills": self.recurring_bills,
             "todo_tasks": self.todo_tasks,
@@ -5225,6 +5231,94 @@ class BudgetDataManager:
         self.save_config()
         return target
 
+    @_transaction()
+    def set_project_share(self, project_id: int, share: Optional[Dict[str, str]]) -> None:
+        """Mark a project as shared with other accounts, or (None) as this account's own again."""
+        target = self.get_project(project_id)
+        if target is None:
+            return
+        if share:
+            target["share"] = dict(share)
+        else:
+            target.pop("share", None)
+        self.save_config()
+
+    UNDO_LISTS = ("entries", "extra_incomes", "resisted", "recurring_bills", "todo_tasks", "savings_entries", "wishlist")
+
+    def undo_point(self) -> Dict[str, Any]:
+        """The records a delete can touch, as they are now. Take one before and one after, then ``undo``."""
+        point: Dict[str, Any] = {name: copy.deepcopy(getattr(self, name)) for name in self.UNDO_LISTS}
+        point["dismissed"] = list(self.dismissed_recurring_ids)
+        point["period"] = (self.current_month, self.active_display_month)
+        return point
+
+    @_transaction("abort")
+    def undo(self, before: Dict[str, Any], after: Dict[str, Any]) -> bool:
+        """Put back what changed between the two points; anything changed since stays as it is."""
+        if before["period"] != (self.current_month, self.active_display_month) or self.entries_locked:
+            return False
+        for name in self.UNDO_LISTS:
+            records = list(getattr(self, name))
+            then = {r.get("id"): r for r in after[name]}
+            for place, old in enumerate(before[name]):
+                key = old.get("id")
+                here = next((i for i, r in enumerate(records) if r.get("id") == key), None)
+                if key not in then and here is None:
+                    records.insert(min(place, len(records)), copy.deepcopy(old))
+                elif key in then and then[key] != old and here is not None and records[here] == then[key]:
+                    records[here] = copy.deepcopy(old)
+            setattr(self, name, records)
+        added = set(after["dismissed"]) - set(before["dismissed"])
+        self.dismissed_recurring_ids = [x for x in self.dismissed_recurring_ids if x not in added]
+        self.save_config()
+        self.save_current_month()
+        return True
+
+    def history_hints(self) -> Dict[str, Tuple[str, str]]:
+        """Description (lower case) -> category and need/want of the newest purchase called that."""
+        hints: Dict[str, Tuple[str, str]] = {}
+        newest: Dict[str, str] = {}
+        for key in self.list_available_months():
+            items = self.entries
+            if key != self.active_display_month:
+                try:
+                    data = self.store.read(self.get_month_file_path(key))
+                except DamagedFile:
+                    continue
+                items = data.get("entries", []) if isinstance(data, dict) else []
+            for e in items:
+                if not isinstance(e, dict) or e.get("recurring_id") is not None:
+                    continue
+                word, day = str(e.get("description", "")).strip().casefold(), str(e.get("date", ""))
+                if word and day >= newest.get(word, ""):
+                    newest[word] = day
+                    hints[word] = (str(e.get("category", "Other")), str(e.get("necessity", "Essential")))
+        return hints
+
+    @_transaction("abort")
+    def settle_debt(self, key: str, paying: bool, amount: float, description: str, category: str = "Other") -> bool:
+        """Enter a repaid share once: an expense for the one paying, extra income for the one paid back.
+        The record's id comes from ``key``, so two devices that both enter it make the same one."""
+        if self.view_mode or key in self.settled_debts:
+            return False
+        digest = hashlib.sha256(key.encode("utf-8")).hexdigest()
+        number, uid = 10**9 + int(digest[:10], 16), "debt-" + digest[:27]
+        today = date.today()
+        day = (today if self.period_start <= today <= self.period_end else self.period_start).isoformat()
+        records = self.entries if paying else self.extra_incomes
+        if _money(amount) > 0 and not any(r.get("uid") == uid for r in records):
+            record = {"id": number, "uid": uid, "currency": self.currency, "date": day}
+            if paying:
+                records.insert(0, {**record, "description": description, "category": category,
+                                   "type": "Everyday Expense", "necessity": "Essential",
+                                   "price": _money(amount), "comment": ""})
+            else:
+                records.append({**record, "amount": _money(amount), "tag": "Refund", "comment": description})
+            self.save_current_month()
+        self.settled_debts.append(key)
+        self.save_config()
+        return True
+
     def project_entries(self, project_id: int) -> List[Dict[str, Any]]:
         """Every purchase with this project from all periods, newest first. ``editable`` is true
         only for the period that is open for changes."""
@@ -5268,7 +5362,8 @@ class BudgetDataManager:
     @_transaction()
     def delete_project(self, project_id: int) -> bool:
         """Only a project without purchases can go: purchases in past periods keep its number."""
-        if self.get_project(project_id) is None or self.project_entries(project_id):
+        target = self.get_project(project_id)
+        if target is None or target.get("share") or self.project_entries(project_id):  # leave a shared one first
             return False
         self.projects = [p for p in self.projects if p.get("id") != project_id]
         self.save_config()

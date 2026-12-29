@@ -91,6 +91,19 @@ class SyncEngine:
         self._connect(email, session, _unwrap(unlock, row["key_wrap"]))
         return None
 
+    def password_is_right(self, password: str) -> bool:
+        """Whether this is the password of the account this device syncs with. Changes nothing here."""
+        account = self.account
+        if account is None:
+            return False
+        auth, _unlock = crypto.derive(account["email"], password)
+        try:
+            return self.cloud.sign_in(account["email"], auth)["user_id"] == account["user_id"]
+        except CloudError as err:
+            if err.code == "bad_login":
+                return False
+            raise
+
     def _connect(self, email: str, session: Dict[str, str], data_key: bytes) -> None:
         # Signing in again to the same account (after a password change) keeps what was synced,
         # so deletions made meanwhile are still known and nothing has to be asked. Not if the

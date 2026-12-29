@@ -1,5 +1,7 @@
 # Redesign concept: "calm ledger"
 
+**Discarded on 2026-12-29:** the owner kept it as inspiration only. Do not build it or wait for a decision on it.
+
 Proposed on 2026-12-15. **Nothing is approved or built**: this is a concept for the owner to look at. Do not change
 code for it until the owner asks. The idea is a new look and layout with **exactly the same functionality**.
 

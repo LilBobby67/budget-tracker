@@ -23,7 +23,7 @@ LOCAL_ONLY = {
 }
 CONFIG_RECORDS = ("presets", "projects", "wishlist", "purchases", "recurring_bills", "todo_tasks", "savings_entries")
 PERIOD_RECORDS = ("entries", "extra_incomes", "resisted")
-SETS = ("recurring_groups", "todo_folders", "dismissed_recurring_ids")
+SETS = ("recurring_groups", "todo_folders", "dismissed_recurring_ids", "settled_debts")
 MAPS = ("category_limits", "folder_colors", "folder_emojis")
 # Values that only make sense together.
 GROUPS = (("active_period_start", "active_period_end", "planned_next_payday", "last_active_month"),)

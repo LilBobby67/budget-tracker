@@ -90,6 +90,32 @@ NOTES: Dict[str, Dict[str, List[str]]] = {
             "Более естественные тексты на эстонском и русском.",
         ],
     },
+    "2.24.0": {
+        "en": [
+            "Phone: share a project with other people, split a purchase between you and mark shares as paid.",
+            "Phone: scan a receipt to fill in a purchase (needs your own Gemini key, set in Settings).",
+            "Phone: an optional PIN for opening the app, under Settings.",
+            "Phone: Undo after deleting. A purchase you have made before fills in its category.",
+            "Phone: swipe between tabs, and the + button steps aside while you scroll.",
+            "Phone: choosing a date takes one tap.",
+        ],
+        "et": [
+            "Telefonis: jaga projekti teistega, jaga ostu summa omavahel ja märgi osad makstuks.",
+            "Telefonis: skanni tšekk, et ost täituks ise (vajab sinu enda Gemini võtit, mille lisad seadetes).",
+            "Telefonis: soovi korral küsib rakendus avamisel PIN-koodi (seadetes).",
+            "Telefonis: kustutamise saab tagasi võtta. Varem tehtud ostu kategooria täitub ise.",
+            "Telefonis: vaheta vahelehti pühkides; + nupp läheb kerimise ajaks eest ära.",
+            "Telefonis: kuupäeva valimiseks piisab ühest puudutusest.",
+        ],
+        "ru": [
+            "На телефоне: делитесь проектом с другими, делите покупку между участниками и отмечайте доли оплаченными.",
+            "На телефоне: отсканируйте чек, чтобы покупка заполнилась сама (нужен ваш ключ Gemini, в настройках).",
+            "На телефоне: по желанию PIN-код при открытии приложения (в настройках).",
+            "На телефоне: удаление можно отменить. Категория знакомой покупки заполняется сама.",
+            "На телефоне: вкладки переключаются свайпом, а кнопка + уходит при прокрутке.",
+            "На телефоне: дата выбирается одним нажатием.",
+        ],
+    },
 }
 
 

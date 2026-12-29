@@ -88,6 +88,10 @@ class Cloud:
             if "same_password" not in str(err):  # a repeated attempt: already in place
                 raise
 
+    def rest(self, session: Dict[str, str], method: str, path: str, body: Any = None, prefer: str = "") -> Any:
+        """A call to one of the shared-project tables."""
+        return _request(method, "/rest/v1/" + path, body, token=session["access_token"], prefer=prefer)
+
     def fetch(self, session: Dict[str, str]) -> Optional[Dict[str, Any]]:
         user = urllib.parse.quote(session["user_id"])
         rows = _request("GET", f"/rest/v1/vaults?user_id=eq.{user}&select=*", token=session["access_token"])
