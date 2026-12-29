@@ -18,6 +18,12 @@ def m(tmp_path):
     return bdm.BudgetDataManager(base_dir=str(tmp_path))
 
 
+def test_phone_build_installs_pillow():
+    """The APK installs from requirements.txt alone; without Pillow the phone keeps photos at full size."""
+    with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "requirements.txt"), encoding="utf-8") as f:
+        assert any(line.strip().lower().startswith("pillow") for line in f)
+
+
 def _files(m):
     return sorted(os.listdir(m.photo_dir)) if os.path.isdir(m.photo_dir) else []
 

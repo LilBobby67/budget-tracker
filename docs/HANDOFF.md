@@ -371,3 +371,9 @@ popups. The food and purchase `dialog` helpers pick by `has_inputs`. The new-pro
 All strings in both languages were reread and the unnatural ones rewritten. Russian shows its own units
 (`nutrition_ui.RUSSIAN_UNITS`). Phone clipping at large text or long labels is fixed on the Food day (buttons,
 meal headers) and folder tiles. Not yet read by a native speaker.
+
+## Pillow in the Android build
+
+Task photos are shrunk and turned by Pillow, which the APK only has if `requirements.txt` lists it. It was
+missing in v2.22.0 and v2.23.0: the phone kept photos at full size and took only JPEG and PNG. Photos added
+on those versions stay as they were.
